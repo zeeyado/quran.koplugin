@@ -1219,7 +1219,7 @@ local function applyMonkeyPatches(quran)
                 -- plain call, never wrapped in and/or: such an
                 -- expression truncates multiple returns to ONE value
                 -- (surah/ayah arrived nil on device, round 23)
-                local kind, s, a = marker.wants(q, link.xpointer)
+                local kind, s, a = marker.wants(q, link.xpointer, link)
                 if kind then
                     marker.show(q, s, a)
                     return true

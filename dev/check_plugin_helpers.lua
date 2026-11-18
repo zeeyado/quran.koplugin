@@ -837,6 +837,43 @@ do
     mset.quran_marker_override = true
     eq((QM.wants(mq, "endnotes.xhtml#trans-2-255")), "note",
         "marker: override setting captures baked noterefs")
+    -- A link that ends at an ayah is ours only when the tapped element is
+    -- an ayah marker. The juz links of a book's own contents page end the
+    -- same way; taken for markers, a tap on a juz did nothing.
+    do
+        local elements = {
+            marker = '<a class="ayah-mark-link" href="#_doc_fragment_3_ ayah-2-1"><inlineBox><span class="ayah-number">1</span></inlineBox></a>',
+            juz = '<a href="#_doc_fragment_3_ ayah-2-142">juz 2</a>',
+            two = '<a class="x ayah-mark-link y" href="#ayah-2-1">1</a>',
+            near = '<a class="ayah-mark-links" href="#ayah-2-1">1</a>',
+            other = '<span class="ayah-mark-link">1</span>',
+        }
+        local lq = { settings = mq.settings, ui = { document = {
+            getHTMLFromXPointer = function(_doc, xp) return elements[xp] end,
+        } } }
+        eq(QM.linkClass(lq, { a_xpointer = "marker" }), "ayah-mark-link", "marker-link: the class of an ayah marker's link")
+        eq(QM.linkClass(lq, { a_xpointer = "juz" }), "", "marker-link: a link without a class gives an empty class")
+        eq(QM.linkClass(lq, { a_xpointer = "other" }), nil, "marker-link: an element that is no link is not named")
+        eq(QM.linkClass(lq, {}), nil, "marker-link: no element, no class")
+        eq(QM.linkClass(mq, { a_xpointer = "marker" }), nil, "marker-link: no document, no class")
+        eq((QM.wants(lq, "#_doc_fragment_3_ ayah-2-1", { a_xpointer = "marker" })), "mark",
+            "marker-link: a tap on an ayah marker is ours")
+        eq(QM.wants(lq, "#_doc_fragment_3_ ayah-2-142", { a_xpointer = "juz" }), nil,
+            "marker-link: a juz link of the contents page is NOT ours (the reader follows it)")
+        eq((QM.wants(lq, "#ayah-2-1", { a_xpointer = "two" })), "mark",
+            "marker-link: the class among other classes still counts")
+        eq(QM.wants(lq, "#ayah-2-1", { a_xpointer = "near" }), nil,
+            "marker-link: a class that only begins alike does not count")
+        eq((QM.wants(lq, "#ayah-2-1", {})), "mark",
+            "marker-link: when the element cannot be named, the target decides, as before")
+        eq((QM.wants(lq, "#ayah-2-1")), "mark",
+            "marker-link: no link table at all: as before")
+        local throwing = { settings = mq.settings, ui = { document = {
+            getHTMLFromXPointer = function() error("boom") end,
+        } } }
+        eq((QM.wants(throwing, "#ayah-2-1", { a_xpointer = "marker" })), "mark",
+            "marker-link: an engine error falls back on the target")
+    end
     mset.quran_marker_tap = "bogus"
     eq(QM.mode(mq), "off", "marker: unknown mode value degrades to off")
     mset.quran_marker_tap = "translation"
@@ -7715,11 +7752,11 @@ do
     local msrc = io.open(PLUGIN_DIR .. "/main.lua"):read("*a")
     eq(msrc:find("ReaderLink.onGotoLink = function", 1, true) ~= nil, true,
         "nd26-pin: Patch 6 wraps ReaderLink.onGotoLink")
-    eq(msrc:find("marker.wants(q, link.xpointer)", 1, true) ~= nil, true,
-        "nd26-pin: matching runs on the RAW xpointer")
+    eq(msrc:find("marker.wants(q, link.xpointer, link)", 1, true) ~= nil, true,
+        "nd26-pin: matching runs on the RAW xpointer, with the link table")
     -- round 23 regression: `marker and marker.wants(...)` truncated the
     -- multi-return to ONE value (surah/ayah arrived nil on device)
-    eq(msrc:find("local kind, s, a = marker.wants(q, link.xpointer)",
+    eq(msrc:find("local kind, s, a = marker.wants(q, link.xpointer, link)",
         1, true) ~= nil, true,
         "nd26-pin: wants called plainly, never inside and/or")
     eq(msrc:find("marker and marker.wants", 1, true), nil,

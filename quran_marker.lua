@@ -58,9 +58,9 @@ end
 -- kind "mark" = an ayah-mark-link self-href (#ayah-S-A, with or
 -- without a CREngine fragment prefix); kind "note" = a baked endnote
 -- noteref target (…#trans-S-A / …#tafsir-S-A). nil = not ours.
--- Suffix-matched: endnote back-links do not exist in the EPUBs, so the
--- only in-book hrefs ending in these shapes are the marker anchors and
--- the baked noterefs.
+-- Suffix-matched. Other links of a book end in the first shape too (the
+-- juz links of its contents page, a link back from a note): wants()
+-- tells those apart by the tapped link's own element.
 function M.parseHref(href)
     if type(href) ~= "string" then return end
     local s, a = href:match("ayah%-(%d+)%-(%d+)$")
@@ -72,15 +72,39 @@ function M.parseHref(href)
     if s then return "note", tonumber(s), tonumber(a) end
 end
 
+--- The class of the tapped link's own element ("ayah-mark-link" on an
+-- ayah marker, "" on a link without one), or nil when the reader could
+-- not name the element (no link table, an engine without the call).
+function M.linkClass(quran, link)
+    local doc = quran and quran.ui and quran.ui.document
+    local xp = type(link) == "table" and link.a_xpointer or nil
+    if not (doc and xp and doc.getHTMLFromXPointer) then return nil end
+    local ok, html = pcall(doc.getHTMLFromXPointer, doc, xp, 0, false)
+    if not ok or type(html) ~= "string" then return nil end
+    local tag = html:match("^%s*(<[aA]%f[%s>][^>]*>)")
+    if not tag then return nil end
+    return tag:match('class="([^"]*)"') or ""
+end
+
 --- Whether the onGotoLink patch should intercept this href. Returns
 -- kind, surah, ayah or nil. Marker anchors ("mark") are ALWAYS ours on
 -- a quran book — even with the layer Off the tap must be swallowed
 -- (show() does nothing then), or the stock footnote heuristic pops the
 -- ayah block up. Baked noterefs ("note") stay the book's own popup
 -- unless the layer is on AND the override setting captures them.
-function M.wants(quran, href)
+-- `link` is the reader's link table. Other links end at an ayah too (the
+-- juz links of the book's own contents page, a link back from a note):
+-- when the reader can name the tapped element and it is not an ayah
+-- marker, the tap is not ours and the reader follows the link.
+function M.wants(quran, href, link)
     local kind, s, a = M.parseHref(href)
     if not kind then return end
+    if kind == "mark" then
+        local class = M.linkClass(quran, link)
+        if class and not (" " .. class .. " "):find(" ayah-mark-link ", 1, true) then
+            return
+        end
+    end
     if kind == "note" then
         if M.mode(quran) == "off" then return end
         if not M.overrideBaked(quran) then return end
