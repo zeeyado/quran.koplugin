@@ -60,7 +60,7 @@ The EPUBs themselves (and manual asset ZIPs, as a fallback) live on the
 One KOReader setting the plugin needs for footer juz' display:
 Status bar → Status bar items → check **External content**.
 
-**Setup** (Top Menu → Tool icon → Quran → Setup) looks after two things:
+**Setup** (Top Menu → Tool icon → Quran → Setup) looks after three things:
 
 - **The book's own style and fonts.** A Quran book needs KOReader's
   "Embedded Style" and "Embedded Fonts" switched on. If they are off when
@@ -68,6 +68,12 @@ Status bar → Status bar items → check **External content**.
   switches both on for that book and tells you. It does this once per
   book and never changes your defaults; switch them off again and it
   stays off.
+- **The font weight.** The Quran fonts have one weight. If your default
+  "Font Weight" is not 0, KOReader would draw a new Quran book with
+  thinner or thicker lines than the font has. The plugin sets the weight
+  to 0 for that book and tells you. A weight a book already has is never
+  changed, and the Setup menu shows the open book's weight and sets it
+  to 0 on a tap.
 - **Gestures.** Give the quick panel, go to ayah, the Explorer and the
   other actions a gesture, or remove one, without leaving the plugin.
 

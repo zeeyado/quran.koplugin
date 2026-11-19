@@ -1173,7 +1173,8 @@ eq(#pos_items, 6, "uap: 6 items (no asbab, no qul db here)")
 
 -- gotoAyah convention routing through the UAP "Go to" row
 package.preload["ui/event"] = function()
-    return { new = function(_, ...) return {} end }
+    -- an event as KOReader makes one: the handler's name and the arguments
+    return { new = function(_, name, ...) return { handler = "on" .. tostring(name), args = { ... } } end }
 end
 package.loaded["ui/event"] = nil
 local jump_log = {}
@@ -7854,10 +7855,41 @@ do
         .. "\nreturn { isQuran = isQuranMeta, ours = isOurSubject, ourBook = isOurBook,"
         .. " effective = effective, on = styleOn,"
         .. " opfPath = containerOpfPath, opfMeta = opfMeta, early = earlyPlan,"
-        .. " ready = readyPlan, FLAG = FLAG, STYLE = STYLE_KEY, FONTS = FONTS_KEY }\n"))()
+        .. " ready = readyPlan, FLAG = FLAG, STYLE = STYLE_KEY, FONTS = FONTS_KEY,"
+        .. " WEIGHT = WEIGHT_KEY, inherited = inheritedWeight, weightText = weightText,"
+        .. " noticeParts = noticeParts }\n"))()
     eq(SG.STYLE, "copt_embedded_css", "guard: KOReader's per-book key for Embedded Style")
     eq(SG.FONTS, "copt_embedded_fonts", "guard: KOReader's per-book key for Embedded Fonts")
     eq(SG.FLAG, "quran_style_guard", "guard: the plugin's own mark in the book's settings")
+    eq(SG.WEIGHT, "copt_font_base_weight", "guard: KOReader's per-book key for the font weight")
+
+    -- 2026-11-19: the font weight. A new book takes the reader's default
+    -- weight; the Quran fonts have one weight, so any other is calculated
+    -- (the owner's default of -0.5 made a new book look thin and broken).
+    eq(SG.inherited(nil, -0.5), -0.5, "guard-weight: a new book would take the reader's default weight")
+    eq(SG.inherited(nil, 1), 1, "guard-weight: a heavier default counts as well")
+    eq(SG.inherited(nil, 0), nil, "guard-weight: a default of 0 needs nothing")
+    eq(SG.inherited(nil, nil), nil, "guard-weight: no default is KOReader's stock 0")
+    eq(SG.inherited(-0.5, -0.5), nil, "guard-weight: a weight saved in the book is the book's own")
+    eq(SG.inherited(0, 1), nil, "guard-weight: a saved 0 is the book's own too")
+    eq(SG.inherited(nil, "bold"), nil, "guard-weight: an odd default type is ignored")
+    eq(SG.weightText(-0.5), "-0.5", "guard-weight: a lighter weight in a sentence")
+    eq(SG.weightText(1), "+1", "guard-weight: a heavier weight in a sentence")
+    eq(SG.weightText(1.25), "+1.25", "guard-weight: a quarter step")
+    do
+        local st, w = SG.noticeParts({ state = "fixed", notice = true }, true, true)
+        eq(st, true, "guard-notice: a mark from before the weight was guarded means the style")
+        eq(w, nil, "guard-notice: and no weight")
+        st, w = SG.noticeParts({ state = "fixed", weight = -0.5 }, true, true)
+        eq(st, false, "guard-notice: a weight-only fix says nothing about the style")
+        eq(w, -0.5, "guard-notice: and names the weight the book would have taken")
+        st, w = SG.noticeParts({ state = "fixed", style = true, weight = 1 }, true, true)
+        eq(st, true, "guard-notice: both fixed: the style part")
+        eq(w, 1, "guard-notice: both fixed: the weight part")
+        st, w = SG.noticeParts({ state = "fixed", style = true, weight = 1 }, false, false)
+        eq(st, false, "guard-notice: a style that is off again is not claimed")
+        eq(w, nil, "guard-notice: nor a weight that is not 0 any more")
+    end
 
     -- the plugin's broad metadata test, kept in step with its detection
     eq(SG.isQuran("Quran", nil), true, "guard: subject Quran counts for the detection")
@@ -7983,6 +8015,24 @@ do
     eq(early({ guard_on = false, default_css = 0, default_fonts = 0,
                props = { keywords = "Quran" } }), "skip",
         "guard-early: the guard's own switch off means nothing happens")
+    eq(early({ default_weight = -0.5 }), "peek",
+        "guard-early: a default weight and a book never opened: look inside the file")
+    eq(early({ default_weight = -0.5, props = { keywords = "Quran" } }), "fix",
+        "guard-early: a Quran book that would take a default weight is fixed")
+    eq(early({ default_weight = -0.5, props = { keywords = "Fiction" } }), "skip",
+        "guard-early: another book keeps the reader's default weight")
+    eq(early({ default_weight = -0.5, saved_weight = -0.5, props = { keywords = "Quran" } }), "skip",
+        "guard-early: a weight saved in the book is left alone")
+    eq(early({ default_weight = 1, saved_weight = 0, props = { keywords = "Quran" } }), "skip",
+        "guard-early: a book with its own 0 needs nothing")
+    eq(early({ default_weight = 0, props = { keywords = "Quran" } }), "skip",
+        "guard-early: a default weight of 0 needs nothing")
+    eq(early({ default_weight = -0.5, flag = { state = "ok" }, props = { keywords = "Quran" } }), "skip",
+        "guard-early: a book seen before is the reader's, whatever the default weight")
+    eq(early({ guard_on = false, default_weight = -0.5, props = { keywords = "Quran" } }), "skip",
+        "guard-early: the guard's switch off covers the weight")
+    eq(early({ default_weight = -0.5, paged = true, props = { keywords = "Quran" } }), "skip",
+        "guard-early: a paged document is left alone with a default weight too")
 
     -- once the book is ready
     eq(SG.ready({ state = "fixed", notice = true }, 1, 1, true, true), "notice",
@@ -8003,6 +8053,18 @@ do
     eq(SG.ready(nil, 0, 0, true, false), "skip", "guard-ready: a book that is not ours is never fixed")
     eq(SG.ready(nil, 1, 1, true, false), "skip", "guard-ready: nor marked")
     eq(SG.ready(nil, 0, 0, true, nil), "skip", "guard-ready: unknown counts as not ours")
+    eq(SG.ready(nil, 1, 1, true, true, -0.5), "weight",
+        "guard-ready: first meeting, style on, an inherited weight: set it to 0")
+    eq(SG.ready(nil, 1, 1, false, true, -0.5), "mark",
+        "guard-ready: with the guard off the weight is left and the book remembered")
+    eq(SG.ready(nil, 0, 0, true, true, -0.5), "fix",
+        "guard-ready: style off and an inherited weight: the fix takes both")
+    eq(SG.ready({ state = "ok" }, 1, 1, true, true, -0.5), "skip",
+        "guard-ready: a book seen before keeps its weight")
+    eq(SG.ready(nil, 1, 1, true, false, -0.5), "skip",
+        "guard-ready: a book that is not ours keeps its weight")
+    eq(SG.ready({ state = "fixed", notice = true, weight = -0.5 }, 1, 1, true, true), "notice",
+        "guard-ready: a weight fixed before loading tells the reader")
 
     -- the module itself, with stand-ins for the book's settings
     local QS = dofile(PLUGIN_DIR .. "/quran_setup.lua")
@@ -8054,10 +8116,11 @@ do
     local NOVEL_OPF = "<dc:subject>Fiction</dc:subject><dc:description>A tale</dc:description>"
     local saved_arch = package.loaded["ffi/archiver"]
     local saved_grs = G_reader_settings
-    local function defaults(css, fonts)
+    local function defaults(css, fonts, weight)
         G_reader_settings = { readSetting = function(_, k)
             if k == "copt_embedded_css" then return css end
             if k == "copt_embedded_fonts" then return fonts end
+            if k == "copt_font_base_weight" then return weight end
         end }
     end
     local function doc(file) return { file = file, info = { has_pages = false } } end
@@ -8166,6 +8229,59 @@ do
     opens = 0
     eq(load(fakeSettings()).copt_embedded_css, nil, "guard-load: stock defaults change nothing")
     eq(opens, 0, "guard-load: stock defaults never look into a file")
+
+    -- the font weight, before loading
+    package.loaded["ffi/archiver"] = fakeArchiver({
+        { "META-INF/container.xml", CONTAINER }, { "OEBPS/package.opf", QURAN_OPF } })
+    do
+        defaults(nil, nil, -0.5)
+        opens = 0
+        local cache = os.tmpname()
+        local fh = assert(io.open(cache, "w")); fh:write("x"); fh:close()
+        local d = load(fakeSettings({ cache_file_path = cache }))
+        eq(opens, 1, "guard-weight-load: a new book under a default weight is looked into once")
+        eq(d.copt_font_base_weight, 0, "guard-weight-load: a new Quran book gets the weight 0")
+        eq(d.quran_style_guard.state, "fixed", "guard-weight-load: the book is marked as fixed")
+        eq(d.quran_style_guard.notice, true, "guard-weight-load: a notice is owed")
+        eq(d.quran_style_guard.weight, -0.5, "guard-weight-load: the mark keeps the weight it would have taken")
+        eq(d.quran_style_guard.style, nil, "guard-weight-load: the style was on, so the mark does not claim it")
+        eq(d.copt_embedded_css, 1, "guard-weight-load: the style stays on")
+        local still = io.open(cache)
+        if still then still:close() end
+        eq(still ~= nil, true, "guard-weight-load: the page cache is kept (only a style fix drops it)")
+        os.remove(cache)
+    end
+    do
+        defaults(0, 0, 1)
+        local d = load(fakeSettings())
+        eq(d.copt_font_base_weight, 0, "guard-weight-load: style off and a default weight: the weight is set")
+        eq(d.copt_embedded_css, 1, "guard-weight-load: and the style switched on")
+        eq(d.quran_style_guard.style, true, "guard-weight-load: the mark names the style")
+        eq(d.quran_style_guard.weight, 1, "guard-weight-load: and the weight")
+    end
+    do
+        defaults(nil, nil, -0.5)
+        local d = load(fakeSettings({ copt_font_base_weight = -0.5, doc_props = { keywords = "Quran" } }))
+        eq(d.copt_font_base_weight, -0.5, "guard-weight-load: a weight saved in the book is never changed")
+        eq(d.quran_style_guard, nil, "guard-weight-load: and the book gets no mark before loading")
+        d = load(fakeSettings({ copt_embedded_css = 0, copt_embedded_fonts = 0, copt_font_base_weight = 1,
+            doc_props = { keywords = "Quran" } }))
+        eq(d.copt_embedded_css, 1, "guard-weight-load: a style fix still happens beside a saved weight")
+        eq(d.copt_font_base_weight, 1, "guard-weight-load: and leaves that weight alone")
+        eq(d.quran_style_guard.weight, nil, "guard-weight-load: the mark then names no weight")
+        eq(d.quran_style_guard.style, true, "guard-weight-load: only the style")
+    end
+    package.loaded["ffi/archiver"] = fakeArchiver({
+        { "META-INF/container.xml", CONTAINER }, { "OEBPS/package.opf", NOVEL_OPF } })
+    do
+        defaults(nil, nil, -0.5)
+        local d = load(fakeSettings())
+        eq(d.copt_font_base_weight, nil, "guard-weight-load: another new book keeps the reader's default weight")
+        eq(d.quran_style_guard, nil, "guard-weight-load: and gets no mark")
+        d = load(fakeSettings(), nil, { settings = fakeSettings({ style_guard = false }) })
+        eq(d.copt_font_base_weight, nil, "guard-weight-load: the guard's switch off stops the weight fix")
+    end
+    defaults(nil, nil)
 
     -- the real archive reader on real books, where KOReader and the
     -- sister repo's sample books are present
@@ -8363,6 +8479,119 @@ do
     eq(QS.styleState({}), "none", "setup: no reader at all reads as none")
     eq(QS.switchOn({}), false, "setup: switching on without a book does nothing")
 
+    -- the font weight, once the book is ready (a book the early look
+    -- could not recognise, such as our older books without a subject)
+    do  -- (a block of its own: the main chunk is near Lua's limit of locals)
+    local function weightReader(weight, saved, flag)
+        local q, c = reader(1, 1, flag)
+        q.ui.document.configurable.font_base_weight = weight
+        if saved ~= nil then q.ui.doc_settings._d.copt_font_base_weight = saved end
+        local events = {}
+        q.ui.handleEvent = function(_, ev)
+            events[#events + 1] = ev
+            if ev.handler == "onSetFontBaseWeight" then
+                q.ui.document.configurable.font_base_weight = ev.args[1]
+            end
+        end
+        return q, c, events
+    end
+    do
+        shown = {}
+        newSession()
+        local q, c, events = weightReader(-0.5)
+        eq(QS.weightState(q), -0.5, "setup: the open book's weight is read")
+        eq(QS.onReaderReady(q), nil, "guard-weight-late: an inherited weight does not reopen the book")
+        eq(c.reloaded, 0, "guard-weight-late: nothing is reopened")
+        eq(q.ui.doc_settings._d.copt_font_base_weight, 0, "guard-weight-late: 0 is saved in the book's settings")
+        eq(q.ui.doc_settings._d.quran_style_guard.state, "fixed", "guard-weight-late: the book is marked as fixed")
+        eq(q.ui.doc_settings._d.quran_style_guard.weight, -0.5, "guard-weight-late: the mark keeps the old weight")
+        eq(q.ui.doc_settings._d.quran_style_guard.notice, nil, "guard-weight-late: no notice is owed (it is given now)")
+        eq(#events, 0, "guard-weight-late: the change waits for the book's start-up to end")
+        runTicks()
+        eq(#events, 1, "guard-weight-late: then KOReader's own event is sent once")
+        eq(events[1].handler, "onSetFontBaseWeight", "guard-weight-late: the font weight event")
+        eq(events[1].args[1], 0, "guard-weight-late: with the weight 0")
+        eq(QS.weightState(q), 0, "guard-weight-late: the book then has the weight 0")
+        eq(#shown, 1, "guard-weight-late: the reader is told")
+        eq(shown[1].text:find("default font weight is -0.5", 1, true) ~= nil, true,
+            "guard-weight-late: the notice names the weight the book would have taken")
+        eq(shown[1].text:find("own style and fonts", 1, true), nil,
+            "guard-weight-late: and says nothing about the style")
+        eq(shown[1].text:find("\226\128\148", 1, true), nil, "guard-weight-late: no em dash in the notice")
+        QS.onReaderReady(q); runTicks()
+        eq(#events, 1, "guard-weight-late: the next opening changes nothing")
+        eq(#shown, 1, "guard-weight-late: and says nothing")
+    end
+    do
+        -- a weight saved in the book is the book's own
+        shown = {}
+        local q2, _c2, ev2 = weightReader(-0.5, -0.5)
+        eq(QS.onReaderReady(q2), nil, "guard-weight-late: a saved weight reports nothing")
+        runTicks()
+        eq(#ev2, 0, "guard-weight-late: a weight saved in the book is never changed")
+        eq(q2.ui.doc_settings._d.quran_style_guard.state, "ok", "guard-weight-late: the book is remembered as met")
+        eq(#shown, 0, "guard-weight-late: and nothing is said")
+    end
+    do
+        -- the guard's switch off
+        local q3, _c3, ev3 = weightReader(1)
+        q3.settings = fakeSettings({ style_guard = false })
+        QS.onReaderReady(q3); runTicks()
+        eq(#ev3, 0, "guard-weight-late: the guard's switch off leaves an inherited weight")
+    end
+    do
+        -- another book left meanwhile
+        newSession()
+        local q4, _c4, ev4 = weightReader(1)
+        QS.onReaderReady(q4)
+        q4.ui.document = { file = "/books/other.epub", configurable = {} }
+        runTicks()
+        eq(#ev4, 0, "guard-weight-late: another book open by then is not changed")
+    end
+    do
+        -- a notice owed from before loading: weight alone, and both
+        shown = {}
+        local q5 = weightReader(0, 0, { state = "fixed", notice = true, weight = 1 })
+        QS.onReaderReady(q5); runTicks()
+        eq(#shown, 1, "guard-weight-ready: a weight fixed before loading is told")
+        eq(shown[1].text:find("default font weight is +1", 1, true) ~= nil, true,
+            "guard-weight-ready: with the weight")
+        eq(shown[1].text:find("own style and fonts", 1, true), nil, "guard-weight-ready: the style is not claimed")
+        shown = {}
+        local q6 = weightReader(0, 0, { state = "fixed", notice = true, style = true, weight = 1 })
+        QS.onReaderReady(q6); runTicks()
+        eq(shown[1].text:find("own style and fonts", 1, true) ~= nil
+            and shown[1].text:find("default font weight is +1", 1, true) ~= nil, true,
+            "guard-weight-ready: both fixed: one notice says both")
+        shown = {}
+        local q7 = weightReader(1, 1, { state = "fixed", notice = true, weight = 1 })
+        QS.onReaderReady(q7); runTicks()
+        eq(#shown, 0, "guard-weight-ready: no notice when the weight is not 0 after all")
+        eq(QS.weightState({}), nil, "setup: no reader at all has no weight")
+        eq(QS.resetWeight({}), false, "setup: setting the weight without a book does nothing")
+    end
+    end
+    -- style off AND an inherited weight, after loading: one reopen takes both
+    do
+        shown = {}
+        newSession()
+        local q, c = reader(0, 0, nil, true)
+        q.ui.document.configurable.font_base_weight = -0.5
+        eq(QS.onReaderReady(q), "reopening", "guard-weight-late: style off and an inherited weight reopen once")
+        eq(q.ui.document.configurable.font_base_weight, 0, "guard-weight-late: the weight goes along")
+        eq(q.ui.doc_settings._d.copt_font_base_weight, 0, "guard-weight-late: and is saved")
+        eq(q.ui.doc_settings._d.quran_style_guard.weight, -0.5, "guard-weight-late: the mark names it for the notice")
+        eq(q.ui.doc_settings._d.quran_style_guard.style, true, "guard-weight-late: and the style")
+        runTicks()
+        eq(c.reloaded, 1, "guard-weight-late: one reopen")
+        -- the reader's own tap on the style row leaves the weight alone
+        newSession()
+        local q2 = reader(0, 0, { state = "ok" }, false)
+        q2.ui.document.configurable.font_base_weight = 1
+        QS.switchOn(q2); runTicks()
+        eq(q2.ui.document.configurable.font_base_weight, 1, "setup: the style row's tap leaves the weight alone")
+    end
+
     -- the Setup menu
     do
         shown = {}
@@ -8371,8 +8600,33 @@ do
                                        flush = function() end } }
         local item = QS.menuItem(q)
         eq(item.text, "Setup", "setup-menu: the row is called Setup")
-        eq(#item.sub_item_table, 3, "setup-menu: three rows")
-        local style, auto, ges = item.sub_item_table[1], item.sub_item_table[2], item.sub_item_table[3]
+        eq(#item.sub_item_table, 4, "setup-menu: four rows")
+        local style, weight, auto, ges = item.sub_item_table[1], item.sub_item_table[2],
+            item.sub_item_table[3], item.sub_item_table[4]
+        -- the weight row
+        eq(weight.text_func(), "This book's font weight: 0", "setup-menu: a book at 0 says so")
+        local before = #shown
+        weight.callback({})
+        eq(#shown, before + 1, "setup-menu: a tap on a book at 0 only says so")
+        shown = {}
+        q.ui.document.configurable.font_base_weight = -0.5
+        local wevents = {}
+        q.ui.handleEvent = function(_, ev)
+            wevents[#wevents + 1] = ev
+            q.ui.document.configurable.font_base_weight = ev.args[1]
+        end
+        eq(weight.text_func(), "This book's font weight: -0.5 (tap to set 0)",
+            "setup-menu: another weight is shown with what a tap does")
+        local updated = 0
+        weight.callback({ updateItems = function() updated = updated + 1 end })
+        eq(#wevents, 1, "setup-menu: a tap sends KOReader's font weight event at once")
+        eq(wevents[1].args[1], 0, "setup-menu: with the weight 0")
+        eq(q.ui.doc_settings._d.copt_font_base_weight, 0, "setup-menu: and saves it in the book's settings")
+        eq(updated, 1, "setup-menu: the row is drawn anew")
+        eq(weight.text_func(), "This book's font weight: 0", "setup-menu: then it reads 0")
+        eq(#shown, 0, "setup-menu: the reader's own tap needs no notice")
+        eq(q.ui.doc_settings._d.quran_style_guard.state, "fixed", "setup-menu: the book's mark is left as it was")
+        eq(weight.enabled_func(), true, "setup-menu: the weight row is live in a Quran book")
         eq(style.text_func(), "This book's style and fonts: off (tap to switch on)",
             "setup-menu: an off book says so")
         eq(style.enabled_func(), true, "setup-menu: the row is live in a Quran book")
@@ -8386,6 +8640,8 @@ do
         eq(#shown, 1, "setup-menu: a tap on an on book only says so")
         eq(c.reloaded, 1, "setup-menu: and reopens nothing")
         q._is_quran_book = false
+        eq(weight.enabled_func(), false, "setup-menu: the weight row is greyed out outside a Quran book")
+        eq(weight.text_func(), "This book's font weight (open a Quran book)", "setup-menu: and says why")
         eq(style.enabled_func(), false, "setup-menu: greyed out outside a Quran book")
         eq(style.text_func(), "This book's style and fonts (open a Quran book)",
             "setup-menu: and says why")

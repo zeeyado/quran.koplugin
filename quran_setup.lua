@@ -29,13 +29,25 @@ What the guard does, once per book:
     own settings. From then on the guard never touches that book: a
     later manual "off" is the reader's choice.
 
+The font weight (2026-11-19). The Quran fonts have one weight. With a font
+weight other than 0, KOReader calculates thinner or thicker lines, and a
+reader can make such a weight the default for new books (found by the
+owner: a default of -1/2 made every new Quran book look thin and broken,
+while books opened earlier kept their own 0). So, in the same step and
+under the same rules: a Quran book that has no weight of its own yet and
+would take such a default gets the weight 0 in its own settings, and the
+reader is told. A weight the book already has saved is never touched: it
+may be the reader's choice for that book. The Setup menu shows the open
+book's weight and sets it to 0 on a tap.
+
 "One of ours" is narrower than the plugin's book detection: a subject
 that is exactly "Quran" (the line our builder writes), or a book the
 detection knows by its structure alone. A book that merely mentions the
 Quran in its subject or description is left to its reader.
 
-The guard only ever switches things ON, only in the book's own settings,
-and never changes the reader's defaults.
+The guard only ever switches the style and the fonts ON and sets an
+inherited weight to 0, only in the book's own settings, and never changes
+the reader's defaults.
 
 Check 2, gestures: the screen lives in quran_gestures.lua; this file only
 gives it a row in the Setup menu.
@@ -53,6 +65,9 @@ local M = {}
 -- KOReader's own per-book keys for the two switches (0 = off, 1 = on)
 local STYLE_KEY = "copt_embedded_css"
 local FONTS_KEY = "copt_embedded_fonts"
+-- KOReader's per-book key for the font weight: a step away from the
+-- font's own weight (0 = as drawn)
+local WEIGHT_KEY = "copt_font_base_weight"
 -- Our mark in the book's own settings: the guard has seen this book
 local FLAG = "quran_style_guard"
 
@@ -96,6 +111,21 @@ local function styleOn(css, fonts)
     return css == 1 and fonts == 1
 end
 
+-- The font weight a book would INHERIT: the reader's default, when the
+-- book has no weight of its own saved and the default is a number other
+-- than 0. nil when there is nothing to do. A weight saved in the book is
+-- the book's own (a book opened before keeps it) and is never changed.
+local function inheritedWeight(saved, default)
+    if saved ~= nil then return nil end
+    if type(default) == "number" and default ~= 0 then return default end
+    return nil
+end
+
+-- A weight as the reader sees it in a sentence: "-0.5", "+1"
+local function weightText(w)
+    return string.format("%+g", w)
+end
+
 -- The package file's path, from META-INF/container.xml
 local function containerOpfPath(xml)
     if type(xml) ~= "string" then return nil end
@@ -116,16 +146,19 @@ end
 
 -- What to do before a book is loaded.
 --   "skip": nothing (guard off, a paged document, a book seen before, or
---           a book that will open with both switches on)
---   "fix":  one of ours and it would open with the style or fonts off
---   "peek": it would open with them off and KOReader holds no metadata
+--           a book that will open with both switches on and with no
+--           inherited weight)
+--   "fix":  one of ours and it would open with the style or fonts off,
+--           or with an inherited font weight
+--   "peek": it would open that way and KOReader holds no metadata
 --           for it yet: look inside the file to see whether it is ours
 -- o = { guard_on, paged, flag, saved_css, saved_fonts, default_css,
---       default_fonts, props }
+--       default_fonts, saved_weight, default_weight, props }
 local function earlyPlan(o)
     if not o.guard_on or o.paged or o.flag ~= nil then return "skip" end
     if styleOn(effective(o.saved_css, o.default_css),
-               effective(o.saved_fonts, o.default_fonts)) then
+               effective(o.saved_fonts, o.default_fonts))
+        and inheritedWeight(o.saved_weight, o.default_weight) == nil then
         return "skip"
     end
     if type(o.props) == "table" then
@@ -138,14 +171,30 @@ end
 --   "notice": the guard fixed this book (before loading, or before the
 --             reopen it asked for): tell the reader, once
 --   "mark":   one of ours, first meeting, both switches on: remember it
+--   "weight": one of ours, first meeting, both switches on, but the book
+--             took an inherited font weight: set it to 0 (no reopening)
 --   "fix":    one of ours, first meeting, style or fonts off: switch on
 --             and open the book again
 --   "skip":   seen before, not ours, or the guard is off
-local function readyPlan(flag, css, fonts, guard_on, ours)
+-- `weight` = inheritedWeight(...) for the open book (nil: nothing to do)
+local function readyPlan(flag, css, fonts, guard_on, ours, weight)
     if type(flag) == "table" and flag.notice then return "notice" end
     if flag ~= nil or not ours then return "skip" end
-    if styleOn(css, fonts) then return "mark" end
+    if styleOn(css, fonts) then
+        if weight ~= nil and guard_on then return "weight" end
+        return "mark"
+    end
     return guard_on and "fix" or "skip"
+end
+
+-- What the notice says: the style part, the weight part, or both.
+-- `flag` is the mark of a fixed book ({ style = true, weight = <old> });
+-- a mark from before the weight was guarded names neither and means the
+-- style. `style_ok` and `weight_ok`: is it still true now?
+local function noticeParts(flag, style_ok, weight_ok)
+    local style = flag.style or flag.weight == nil
+    return (style and style_ok) and true or false,
+        (flag.weight ~= nil and weight_ok) and flag.weight or nil
 end
 -- [/style-guard]
 
@@ -211,30 +260,58 @@ function M.beforeLoad(quran, doc_settings, document)
         saved_fonts = doc_settings:readSetting(FONTS_KEY),
         default_css = G and G:readSetting(STYLE_KEY),
         default_fonts = G and G:readSetting(FONTS_KEY),
+        saved_weight = doc_settings:readSetting(WEIGHT_KEY),
+        default_weight = G and G:readSetting(WEIGHT_KEY),
         props = doc_settings:readSetting("doc_props"),
     })
     if plan == "peek" then
         plan = isOurSubject((peekEpub(document.file))) and "fix" or "skip"
     end
     if plan ~= "fix" then return end
+    local style_off = not styleOn(
+        effective(doc_settings:readSetting(STYLE_KEY), G and G:readSetting(STYLE_KEY)),
+        effective(doc_settings:readSetting(FONTS_KEY), G and G:readSetting(FONTS_KEY)))
+    local weight = inheritedWeight(doc_settings:readSetting(WEIGHT_KEY),
+        G and G:readSetting(WEIGHT_KEY))
     doc_settings:saveSetting(STYLE_KEY, 1)
     doc_settings:saveSetting(FONTS_KEY, 1)
-    doc_settings:saveSetting(FLAG, { state = "fixed", notice = true })
-    -- A page cache built while the style was off would bring the old
-    -- layout back; KOReader removes the same file when it resets a book.
-    local cache = doc_settings:readSetting("cache_file_path")
-    if type(cache) == "string" and cache ~= "" then os.remove(cache) end
-    logger.info("quran.koplugin: style guard: embedded style and fonts switched on before loading", document.file)
+    if weight ~= nil then doc_settings:saveSetting(WEIGHT_KEY, 0) end
+    doc_settings:saveSetting(FLAG, {
+        state = "fixed", notice = true,
+        style = style_off or nil, weight = weight,
+    })
+    if style_off then
+        -- A page cache built while the style was off would bring the old
+        -- layout back; KOReader removes the same file when it resets a book.
+        local cache = doc_settings:readSetting("cache_file_path")
+        if type(cache) == "string" and cache ~= "" then os.remove(cache) end
+        logger.info("quran.koplugin: style guard: embedded style and fonts switched on before loading", document.file)
+    end
+    if weight ~= nil then
+        logger.info("quran.koplugin: style guard: font weight " .. weightText(weight)
+            .. " (the reader's default) set to 0 before loading", document.file)
+    end
 end
 
-local function showNotice()
+-- Tell the reader what was done: the style part, the weight part (with
+-- the weight the book would have taken), or both.
+local function showNotice(style, weight)
+    local parts = {}
+    if style then
+        parts[#parts + 1] = _("This Quran book needs its own style and fonts. They were off, so the Quran plugin switched them on for this book.")
+            .. "\n\n" .. _("If you switch them off again (bottom menu, last tab), the plugin leaves it that way.")
+    end
+    if weight ~= nil then
+        parts[#parts + 1] = string.format(
+            _("Your default font weight is %s. The Quran font has one weight, and any other makes its lines thinner or thicker than they are drawn. So the Quran plugin set the weight to 0 for this book."),
+            weightText(weight))
+            .. "\n\n" .. _("If you set another weight for this book (bottom menu, Font Weight), the plugin leaves it that way.")
+    end
+    if #parts == 0 then return end
     local UIManager = require("ui/uimanager")
     local InfoMessage = require("ui/widget/infomessage")
     UIManager:nextTick(function()
-        UIManager:show(InfoMessage:new{
-            text = _("This Quran book needs its own style and fonts. They were off, so the Quran plugin switched them on for this book.")
-                .. "\n\n" .. _("If you switch them off again (bottom menu, last tab), the plugin leaves it that way."),
-        })
+        UIManager:show(InfoMessage:new{ text = table.concat(parts, "\n\n") })
     end)
 end
 
@@ -262,11 +339,19 @@ function M.switchOn(quran, automatic)
     local ui = quran.ui
     local doc, doc_settings = ui and ui.document, ui and ui.doc_settings
     if not (doc and doc_settings and doc.configurable) then return false end
+    -- the automatic fix takes an inherited weight along (the book is
+    -- about to be opened again anyway); the menu's row leaves it alone
+    local weight = automatic and inheritedWeight(
+        doc_settings:readSetting(WEIGHT_KEY), doc.configurable.font_base_weight) or nil
     doc.configurable.embedded_css = 1
     doc.configurable.embedded_fonts = 1
     doc_settings:saveSetting(STYLE_KEY, 1)
     doc_settings:saveSetting(FONTS_KEY, 1)
-    doc_settings:saveSetting(FLAG, { state = "fixed", notice = true })
+    if weight ~= nil then
+        doc.configurable.font_base_weight = 0
+        doc_settings:saveSetting(WEIGHT_KEY, 0)
+    end
+    doc_settings:saveSetting(FLAG, { state = "fixed", notice = true, style = true, weight = weight })
     local reopened = reopenedBooks()
     if type(ui.reloadDocument) ~= "function" or (automatic and reopened[doc.file]) then
         logger.info("quran.koplugin: style guard: embedded style and fonts switched on for the next opening", doc.file)
@@ -300,16 +385,19 @@ function M.onReaderReady(quran)
     local flag = doc_settings:readSetting(FLAG)
     local props = type(ui.doc_props) == "table" and ui.doc_props or {}
     local plan = readyPlan(flag, doc.configurable.embedded_css, doc.configurable.embedded_fonts,
-        guardOn(quran), isOurBook(quran._is_quran_book, props.keywords, props.description))
+        guardOn(quran), isOurBook(quran._is_quran_book, props.keywords, props.description),
+        inheritedWeight(doc_settings:readSetting(WEIGHT_KEY), doc.configurable.font_base_weight))
     if plan == "notice" then
         flag.notice = nil
         doc_settings:saveSetting(FLAG, flag)
         -- say it only if it is true (something else may have undone it)
-        if styleOn(doc.configurable.embedded_css, doc.configurable.embedded_fonts) then
-            showNotice()
-        end
+        showNotice(noticeParts(flag,
+            styleOn(doc.configurable.embedded_css, doc.configurable.embedded_fonts),
+            doc.configurable.font_base_weight == 0))
     elseif plan == "mark" then
         doc_settings:saveSetting(FLAG, { state = "ok" })
+    elseif plan == "weight" then
+        M.resetWeight(quran, true)
     elseif plan == "fix" then
         if M.switchOn(quran, true) == "reopening" then return "reopening" end
     end
@@ -322,6 +410,46 @@ function M.styleState(quran)
     local doc = quran.ui and quran.ui.document
     if not (quran._is_quran_book and doc and doc.configurable) then return "none" end
     return styleOn(doc.configurable.embedded_css, doc.configurable.embedded_fonts) and "on" or "off"
+end
+
+--- Set the open book's font weight to 0, at once (KOReader's own event:
+--- it draws the pages anew, no reopening). Used by the check after
+--- loading (automatic = true: the book is marked and the reader is told)
+--- and by the Setup menu's row.
+--- @return true when it was set, false when there is no book
+function M.resetWeight(quran, automatic)
+    local ui = quran.ui
+    local doc, doc_settings = ui and ui.document, ui and ui.doc_settings
+    if not (doc and doc_settings and doc.configurable) then return false end
+    local old = doc.configurable.font_base_weight
+    doc_settings:saveSetting(WEIGHT_KEY, 0)
+    if automatic then
+        doc_settings:saveSetting(FLAG, { state = "fixed", weight = old })
+    end
+    logger.info("quran.koplugin: style guard: font weight " .. weightText(old) .. " set to 0", doc.file)
+    local UIManager = require("ui/uimanager")
+    local Event = require("ui/event")
+    local function apply()
+        -- still the same open book? (the reader may have left meanwhile)
+        if ui.document == doc then ui:handleEvent(Event:new("SetFontBaseWeight", 0)) end
+    end
+    if automatic then
+        -- after the book's own start-up has run to its end
+        UIManager:nextTick(apply)
+        showNotice(false, old)
+    else
+        apply()
+    end
+    return true
+end
+
+--- The open book's font weight for the Setup menu: nil when no Quran book
+--- is open, else the number (0 = as the font is drawn).
+function M.weightState(quran)
+    local doc = quran.ui and quran.ui.document
+    if not (quran._is_quran_book and doc and doc.configurable) then return nil end
+    local w = doc.configurable.font_base_weight
+    return type(w) == "number" and w or 0
 end
 
 -- ---------------------------------------------------------------------
@@ -375,8 +503,35 @@ function M.menuItem(quran)
                 end,
             },
             {
-                text = _("Switch them on automatically"),
-                help_text = _("When the plugin first meets a Quran book of this project with its style or fonts off, it switches both on for that book and tells you. It does this once per book and never changes your defaults for other books. Switch them off again and the plugin leaves that book alone."),
+                text_func = function()
+                    local w = M.weightState(quran)
+                    if w == nil then
+                        return _("This book's font weight (open a Quran book)")
+                    elseif w == 0 then
+                        return _("This book's font weight: 0")
+                    end
+                    return string.format(_("This book's font weight: %s (tap to set 0)"), weightText(w))
+                end,
+                help_text = _("The Quran fonts have one weight. With any other font weight than 0 (bottom menu, Font Weight), KOReader calculates thinner or thicker lines than the font draws."),
+                enabled_func = function() return M.weightState(quran) ~= nil end,
+                keep_menu_open = true,
+                callback = function(touchmenu_instance)
+                    local w = M.weightState(quran)
+                    if w ~= nil and w ~= 0 then
+                        M.resetWeight(quran)
+                        if touchmenu_instance and touchmenu_instance.updateItems then
+                            touchmenu_instance:updateItems()
+                        end
+                    else
+                        UIManager:show(InfoMessage:new{
+                            text = _("This book's font weight is 0. Nothing to do."),
+                        })
+                    end
+                end,
+            },
+            {
+                text = _("Set them right automatically"),
+                help_text = _("When the plugin first meets a Quran book of this project with its style or fonts off, it switches both on for that book. When a new Quran book would take a default font weight other than 0, it sets the weight to 0 for that book. It tells you, does this once per book and never changes your defaults for other books. Change them again and the plugin leaves that book alone."),
                 checked_func = function() return guardOn(quran) end,
                 callback = function()
                     quran.settings:saveSetting("style_guard", not guardOn(quran))
