@@ -8600,9 +8600,20 @@ do
                                        flush = function() end } }
         local item = QS.menuItem(q)
         eq(item.text, "Setup", "setup-menu: the row is called Setup")
-        eq(#item.sub_item_table, 4, "setup-menu: four rows")
+        eq(#item.sub_item_table, 5, "setup-menu: five rows")
         local style, weight, auto, ges = item.sub_item_table[1], item.sub_item_table[2],
-            item.sub_item_table[3], item.sub_item_table[4]
+            item.sub_item_table[3], item.sub_item_table[5]
+        do
+            -- the switch of the note popup's fonts
+            local pf = item.sub_item_table[4]
+            eq(pf.checked_func(), true, "setup-menu: the popup fonts are on by default")
+            pf.callback()
+            eq(q.settings._d.popup_script_fonts, false, "setup-menu: unticking saves the popup fonts off")
+            eq(pf.checked_func(), false, "setup-menu: and shows unticked")
+            pf.callback()
+            eq(pf.checked_func(), true, "setup-menu: ticking brings them back")
+            eq(pf.text:find("\226\128\148", 1, true), nil, "setup-menu: no em dash in the row")
+        end
         -- the weight row
         eq(weight.text_func(), "This book's font weight: 0", "setup-menu: a book at 0 says so")
         local before = #shown
@@ -9142,6 +9153,195 @@ do
     package.loaded["dispatcher"].menuTextFunc = nil
     G_reader_settings = saved_grs
     UIMg.show, UIMg.close = saved_show, saved_close
+end
+
+-- 2026-11-19: the fonts of KOReader's note popup (quran_popupfont.lua).
+-- The popup is drawn by another engine than the book: all text in Noto
+-- Sans, Arabic, Bengali and Hindi letters from a fallback font, and two
+-- Arabic signs as empty boxes. While a Quran book is open the plugin
+-- wraps the runs of those scripts in spans and names KOReader's own
+-- fonts for them.
+do
+    local fh = assert(io.open(PLUGIN_DIR .. "/quran_popupfont.lua", "r"))
+    local psrc = fh:read("*a"); fh:close()
+    local a = psrc:find("-- [popup-font]", 1, true)
+    local b = psrc:find("-- [/popup-font]", 1, true)
+    eq(a ~= nil and b ~= nil and a < b, true, "popup-font: helper block markers present")
+    local PF = assert(loadstring(psrc:sub(a, b - 1)
+        .. "\nreturn { SCRIPTS = SCRIPTS, decode = decode, kindOf = kindOf, wrapText = wrapText,"
+        .. " markupEnd = markupEnd, wrap = wrapScripts, css = fontCss }\n"))()
+    local S = PF.SCRIPTS
+    local AR, BN, DV = '<span class="qpf-ar">', '<span class="qpf-bn">', '<span class="qpf-dv">'
+    local function wrap(html) return (PF.wrap(html, S)) end
+    local function names(html)
+        local _h, list = PF.wrap(html, S)
+        local t = {}
+        for _i, sc in ipairs(list) do t[#t + 1] = sc.class end
+        return table.concat(t, ",")
+    end
+    -- UTF-8
+    eq(select(1, PF.decode("a", 1)), 0x61, "popup-font: an ASCII letter")
+    eq(select(2, PF.decode("\216\167", 1)), 2, "popup-font: an Arabic letter is two bytes")
+    eq(select(1, PF.decode("\216\167", 1)), 0x0627, "popup-font: alef")
+    eq(select(1, PF.decode("\239\183\186", 1)), 0xFDFA, "popup-font: the sign of blessing is U+FDFA")
+    eq(select(1, PF.decode("\240\159\152\128", 1)), 0x1F600, "popup-font: a four-byte character")
+    eq(select(1, PF.decode("\255x", 1)), 0xFFFD, "popup-font: a byte that starts nothing is one unknown character")
+    eq(select(2, PF.decode("\255x", 1)), 1, "popup-font: of one byte")
+    eq(select(1, PF.decode("\216", 1)), 0xFFFD, "popup-font: a cut-off sequence does not raise")
+    eq(select(1, PF.decode("\245\128\128\128", 1)), 0xFFFD, "popup-font: a lead byte beyond Unicode is not read as three bytes")
+    -- kinds
+    eq(PF.kindOf(0x0627, S), 1, "popup-font: an Arabic letter is script 1")
+    eq(PF.kindOf(0xFDFA, S), 1, "popup-font: the sign of blessing is Arabic")
+    eq(PF.kindOf(0x06CC, S), 1, "popup-font: a Persian and Urdu letter is Arabic script")
+    eq(PF.kindOf(0x0995, S), 2, "popup-font: a Bengali letter")
+    eq(PF.kindOf(0x0915, S), 3, "popup-font: a Devanagari letter")
+    eq(PF.kindOf(0x20, S), 0, "popup-font: a space may stand inside a run")
+    eq(PF.kindOf(0x35, S), 0, "popup-font: a digit too")
+    eq(PF.kindOf(0x61, S), nil, "popup-font: a Latin letter ends a run")
+    eq(PF.kindOf(0x26, S), nil, "popup-font: an ampersand ends a run (it starts an entity)")
+    eq(PF.kindOf(0x3B, S), nil, "popup-font: a semicolon too (it ends an entity)")
+    eq(PF.kindOf(0xFEFF, S), nil, "popup-font: the byte order mark is no Arabic letter")
+    -- runs in a stretch of text
+    local ALEF, BA = "\216\167", "\216\168"
+    local SAW = "\239\183\186"
+    eq(wrap("The Prophet (" .. SAW .. ") said"), "The Prophet (" .. AR .. SAW .. "</span>) said",
+        "popup-font: the sign alone gets a span, the brackets stay outside")
+    eq(wrap(ALEF .. BA .. " " .. BA .. ALEF), AR .. ALEF .. BA .. " " .. BA .. ALEF .. "</span>",
+        "popup-font: two Arabic words are one run, with their space")
+    eq(wrap(" " .. ALEF .. BA .. ". "), " " .. AR .. ALEF .. BA .. "</span>. ",
+        "popup-font: spaces and punctuation at the ends stay outside")
+    eq(wrap(ALEF .. " word " .. BA), AR .. ALEF .. "</span> word " .. AR .. BA .. "</span>",
+        "popup-font: a Latin word between makes two runs")
+    eq(wrap(ALEF .. " 12 " .. BA), AR .. ALEF .. " 12 " .. BA .. "</span>",
+        "popup-font: digits between two Arabic words stay in the run")
+    eq(wrap(ALEF .. " &amp; " .. BA), AR .. ALEF .. "</span> &amp; " .. AR .. BA .. "</span>",
+        "popup-font: an entity is never inside a run")
+    eq(wrap("plain English, no other script."), "plain English, no other script.",
+        "popup-font: Latin text is not touched")
+    local KA_BN, KA_DV = "\224\166\149", "\224\164\149"
+    eq(wrap(KA_BN .. " " .. KA_BN), BN .. KA_BN .. " " .. KA_BN .. "</span>", "popup-font: a Bengali run")
+    eq(wrap(KA_DV .. KA_DV), DV .. KA_DV .. KA_DV .. "</span>", "popup-font: a Devanagari run")
+    eq(wrap(KA_DV .. " " .. ALEF), DV .. KA_DV .. "</span> " .. AR .. ALEF .. "</span>",
+        "popup-font: two scripts side by side are two runs")
+    eq(names(KA_DV .. " " .. ALEF), "qpf-ar,qpf-dv", "popup-font: the scripts met are listed")
+    eq(names("no script"), "", "popup-font: none met, none listed")
+    -- markup
+    eq(wrap('<p dir="rtl">' .. ALEF .. "</p>"), '<p dir="rtl">' .. AR .. ALEF .. "</span></p>",
+        "popup-font: the span goes inside the paragraph")
+    eq(wrap('<a title="' .. ALEF .. '">x</a>'), '<a title="' .. ALEF .. '">x</a>',
+        "popup-font: an attribute value is never touched")
+    eq(wrap('<a title="a > ' .. ALEF .. '">' .. BA .. "</a>"),
+        '<a title="a > ' .. ALEF .. '">' .. AR .. BA .. "</span></a>",
+        "popup-font: a greater-than sign inside a quoted value does not end the tag")
+    eq(wrap("<!-- " .. ALEF .. " > " .. BA .. " -->" .. ALEF), "<!-- " .. ALEF .. " > " .. BA .. " -->" .. AR .. ALEF .. "</span>",
+        "popup-font: a comment is copied as it is")
+    eq(wrap("<![CDATA[" .. ALEF .. "]]>"), "<![CDATA[" .. ALEF .. "]]>", "popup-font: a CDATA section is copied as it is")
+    eq(wrap("<style>." .. ALEF .. " { }</style>" .. BA), "<style>." .. ALEF .. " { }</style>" .. AR .. BA .. "</span>",
+        "popup-font: the content of a style element is copied as it is")
+    eq(wrap("<b>" .. ALEF .. "</b> <i>" .. BA .. "</i>"), "<b>" .. AR .. ALEF .. "</span></b> <i>" .. AR .. BA .. "</span></i>",
+        "popup-font: a run does not cross a tag")
+    eq(wrap(ALEF .. "<p"), AR .. ALEF .. "</span><p", "popup-font: markup that never ends is copied as it is")
+    eq(wrap(""), "", "popup-font: an empty snippet")
+    do
+        local same = "<p>only Latin</p>"
+        eq(rawequal(wrap(same), same), true, "popup-font: with no script met the very same string comes back")
+    end
+    -- the stylesheet lines
+    do
+        local _h, list = PF.wrap(SAW, S)
+        local css = PF.css(list, { ["noto/NotoNaskhArabic-Bold.ttf"] = true })
+        eq(css:find("@font-face { font-family: 'QuranPopupArabic'; src: url('noto/NotoNaskhArabic-Regular.ttf'); }", 1, true) ~= nil,
+            true, "popup-font: the font is named by a path inside the fonts folder")
+        eq(css:find("font-weight: bold", 1, true) ~= nil, true, "popup-font: the bold file gets its own line")
+        eq(css:find(".qpf-ar { font-family: 'QuranPopupArabic', 'Noto Sans'; }", 1, true) ~= nil, true,
+            "popup-font: the span's rule keeps Noto Sans second")
+        eq(css:find("[<>]"), nil, "popup-font: no angle bracket in the stylesheet (the engine reads it inside the page)")
+        eq(css:find("Bengali", 1, true), nil, "popup-font: only the scripts met get lines")
+        eq(PF.css(list, {}):find("bold", 1, true), nil, "popup-font: no bold line without a bold file")
+    end
+
+    -- the module: getting a popup ready, and the wrapper around KOReader's init
+    local PM = dofile(PLUGIN_DIR .. "/quran_popupfont.lua")
+    local function settings(off)
+        return { isFalse = function(_, k) return off and k == "popup_script_fonts" end }
+    end
+    local fonts = { dir = "/ko/fonts", scripts = S, has_bold = {} }
+    do
+        local w = { html = "x " .. SAW, css = "p { margin: 0; }" }
+        eq(PM.prepare(w, { _is_quran_book = true, settings = settings(false) }, fonts), "/ko/fonts",
+            "popup-font: a popup with Arabic in a Quran book gets the fonts folder")
+        eq(w.html, "x " .. AR .. SAW .. "</span>", "popup-font: its text gets the span")
+        eq(w.css:find("p { margin: 0; }\n@font-face", 1, true) ~= nil, true,
+            "popup-font: the font lines are added after the widget's own stylesheet")
+        local w2 = { html = "only Latin" }
+        eq(PM.prepare(w2, { _is_quran_book = true, settings = settings(false) }, fonts), nil,
+            "popup-font: a popup with Latin text only needs nothing")
+        eq(w2.css, nil, "popup-font: and is left exactly as it was")
+        local w3 = { html = SAW }
+        eq(PM.prepare(w3, { _is_quran_book = true, settings = settings(true) }, fonts), nil,
+            "popup-font: the reader's switch off stops it")
+        eq(w3.html, SAW, "popup-font: the text is then untouched")
+        local w4 = { html = SAW }
+        PM.prepare(w4, { _is_quran_book = true }, fonts)
+        eq(w4.css:find("@font-face", 1, true) ~= nil, true, "popup-font: a widget without a stylesheet of its own gets one")
+        eq(PM.prepare({ html = 5 }, { _is_quran_book = true }, fonts), nil, "popup-font: an odd widget is left alone")
+        eq(PM.prepare(nil, { _is_quran_book = true }, fonts), nil, "popup-font: no widget does not raise")
+        eq(PM.isOn({ settings = settings(true) }), false, "popup-font: the switch reads off")
+        eq(PM.isOn({}), true, "popup-font: on without a settings object")
+    end
+    do
+        local saved_fw = package.loaded["ui/widget/footnotewidget"]
+        local saved_sh = package.loaded["ui/widget/scrollhtmlwidget"]
+        local saved_ru = package.loaded["apps/reader/readerui"]
+        local saved_ff = package.loaded["quran_popupfont_fonts"]
+        local seen = {}
+        local FW = { init = function(self, extra)
+            seen[#seen + 1] = { html = self.html, css = self.css, extra = extra,
+                                dir = package.loaded["ui/widget/scrollhtmlwidget"].html_resource_directory }
+            if self.boom then error("own init failed") end
+        end }
+        local SH = {}
+        package.loaded["ui/widget/footnotewidget"] = FW
+        package.loaded["ui/widget/scrollhtmlwidget"] = SH
+        package.loaded["quran_popupfont_fonts"] = fonts
+        local quran = { _is_quran_book = true, settings = settings(false) }
+        package.loaded["apps/reader/readerui"] = { instance = { quran = quran } }
+        eq(PM.install(), true, "popup-font: the wrapper is put in place")
+        local wrapped = FW.init
+        eq(PM.install(), true, "popup-font: a second install reports the wrapper as in place")
+        eq(rawequal(FW.init, wrapped), true, "popup-font: and does not wrap twice")
+        FW.init({ html = SAW }, "arg")
+        eq(seen[1].html, AR .. SAW .. "</span>", "popup-font: KOReader's init sees the wrapped text")
+        eq(seen[1].dir, "/ko/fonts", "popup-font: and the HTML widget class carries the fonts folder meanwhile")
+        eq(seen[1].extra, "arg", "popup-font: arguments are passed on")
+        eq(SH.html_resource_directory, nil, "popup-font: afterwards the class is as it was")
+        FW.init({ html = "only Latin" })
+        eq(seen[2].dir, nil, "popup-font: a popup with nothing to do gets no folder")
+        quran._is_quran_book = false
+        FW.init({ html = SAW })
+        eq(seen[3].html, SAW, "popup-font: another book's popups are not touched")
+        package.loaded["apps/reader/readerui"] = { instance = nil }
+        FW.init({ html = SAW })
+        eq(seen[4].html, SAW, "popup-font: nor a popup with no book open")
+        quran._is_quran_book = true
+        package.loaded["apps/reader/readerui"] = { instance = { quran = quran } }
+        SH.html_resource_directory = "/theirs"
+        eq(pcall(FW.init, { html = SAW, boom = true }), false, "popup-font: a fault in KOReader's own init is passed on")
+        eq(SH.html_resource_directory, "/theirs", "popup-font: and the class is put back all the same")
+        package.loaded["quran_popupfont_fonts"] = false
+        FW.init({ html = SAW })
+        eq(seen[#seen].html, SAW, "popup-font: without the fonts folder the popup is left as it was")
+        package.loaded["ui/widget/footnotewidget"] = { }
+        eq(PM.install(), false, "popup-font: a footnote widget without an init is not wrapped")
+        package.loaded["ui/widget/footnotewidget"] = saved_fw
+        package.loaded["ui/widget/scrollhtmlwidget"] = saved_sh
+        package.loaded["apps/reader/readerui"] = saved_ru
+        package.loaded["quran_popupfont_fonts"] = saved_ff
+    end
+    eq(src:find("self:_installPopupFonts()", 1, true) ~= nil, true,
+        "popup-font-wire: the plugin installs the wrapper when it starts")
+    eq(src:find('pcall(dofile, (self.path or "") .. "/quran_popupfont.lua")', 1, true) ~= nil, true,
+        "popup-font-wire: a fault in the module cannot stop the plugin from loading")
 end
 
 print("ALL HELPER TESTS PASS")

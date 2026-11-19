@@ -1276,6 +1276,10 @@ function Quran:init()
         self:onDocSettingsLoad(self.ui.doc_settings, self.ui.document)
     end
 
+    -- The right fonts in KOReader's note popup while a Quran book is open
+    -- (quran_popupfont.lua says why and how)
+    self:_installPopupFonts()
+
     -- Status-bar content function (closure captures self). Registered for
     -- every Quran book; returns the assembled enabled items, or nil when
     -- none are on (juz/hizb/rub'/surah are independent footer toggles, so
@@ -1467,6 +1471,20 @@ function Quran:_setupModule()
         end
     end
     return self._setup_mod or nil
+end
+
+--- Wrap KOReader's footnote popup, once per KOReader session, so that a
+--- Quran book's notes get the fonts KOReader ships for Arabic, Bengali
+--- and Devanagari (quran_popupfont.lua). A fault here must never keep
+--- the plugin from loading.
+function Quran:_installPopupFonts()
+    local ok, mod = pcall(dofile, (self.path or "") .. "/quran_popupfont.lua")
+    if not (ok and type(mod) == "table") then
+        logger.info("quran.koplugin: quran_popupfont.lua unavailable:", tostring(mod))
+        return
+    end
+    local done, res = pcall(mod.install)
+    if not done then logger.info("quran.koplugin: popup fonts not installed:", tostring(res)) end
 end
 
 --- Before a book is loaded: the style guard may fix the book's own

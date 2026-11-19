@@ -60,7 +60,7 @@ The EPUBs themselves (and manual asset ZIPs, as a fallback) live on the
 One KOReader setting the plugin needs for footer juz' display:
 Status bar → Status bar items → check **External content**.
 
-**Setup** (Top Menu → Tool icon → Quran → Setup) looks after three things:
+**Setup** (Top Menu → Tool icon → Quran → Setup) looks after four things:
 
 - **The book's own style and fonts.** A Quran book needs KOReader's
   "Embedded Style" and "Embedded Fonts" switched on. If they are off when
@@ -74,6 +74,13 @@ Status bar → Status bar items → check **External content**.
   to 0 for that book and tells you. A weight a book already has is never
   changed, and the Setup menu shows the open book's weight and sets it
   to 0 on a tap.
+- **The fonts of note popups.** KOReader draws a note popup with fonts of
+  its own, whatever the book says: Arabic, Urdu, Persian, Bengali and
+  Hindi letters come from a fallback font, and two Arabic signs of
+  blessing show as empty boxes. In a Quran book the plugin gives those
+  scripts the fonts KOReader ships for them (Noto Naskh Arabic, Noto Sans
+  Bengali, Noto Sans Devanagari). Untick the row in the Setup menu to get
+  the popup as it was.
 - **Gestures.** Give the quick panel, go to ayah, the Explorer and the
   other actions a gesture, or remove one, without leaving the plugin.
 
