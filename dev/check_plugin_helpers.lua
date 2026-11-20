@@ -2776,45 +2776,52 @@ eq(hsrc:find("self:_getCurrentSurah() and self:_mushafPageString()", 1, true)
     ~= nil, true, "page-hdr: front matter shows no page (ND-7 gate)")
 end
 
--- ND-6: header-on margin nudge (owner policy) — raise the top margin to
--- 5 only when it is currently lower, fire only on the OFF→ON toggle
--- transition, and never touch a margin the user already set higher
+-- 2026-11-20: the top bar's switch and its font size no longer nudge the
+-- top margin (the ND-6 raise to 5 never fired at KOReader's stock 15 and
+-- did not last). They hand over to the Setup module, which asks the
+-- reader when the open book's top margin is too small for the bar.
 do
-local nchunk = "local logger = { dbg = function() end }\n"
-    .. "local Event = { new = function(_, n, v) return { n = n, v = v } end }\n"
+local nchunk = "local logger = { info = function() end }\n"
     .. "local Quran = {}\n"
-    .. extract("function Quran:_nudgeHeaderMargin",
+    .. extract("function Quran:_askHeaderMargin",
                "-- ---------------------------------------------------------------------------")
     .. "\nreturn Quran\n"
 local NQ = assert(loadstring(nchunk))()
-local function mkq(margin)
-    local fired = {}
+local asked = 0
+local function mkq(is_quran, fail)
     return {
-        _nudgeHeaderMargin = NQ._nudgeHeaderMargin,
-        _is_quran_book = true,
-        ui = {
-            document = { configurable = { t_page_margin = margin } },
-            handleEvent = function(_, ev) table.insert(fired, ev) end,
-        },
-    }, fired
+        _askHeaderMargin = NQ._askHeaderMargin,
+        _is_quran_book = is_quran,
+        _setupModule = function()
+            return { askTopMargin = function()
+                if fail then error("boom") end
+                asked = asked + 1
+            end }
+        end,
+    }
 end
-local q, fired = mkq(2)
-q:_nudgeHeaderMargin()
-eq(#fired, 1, "nd6: margin 2 gets the raise")
-eq(fired[1].n .. "=" .. fired[1].v, "SetPageTopMargin=5",
-    "nd6: raise targets top margin 5")
-q, fired = mkq(10)
-q:_nudgeHeaderMargin()
-eq(#fired, 0, "nd6: a higher user margin is never touched")
-q, fired = mkq(5)
-q:_nudgeHeaderMargin()
-eq(#fired, 0, "nd6: margin already 5 — no event, no reflow")
-q, fired = mkq(2)
-q._is_quran_book = false
-q:_nudgeHeaderMargin()
-eq(#fired, 0, "nd6: inert outside Quran books")
--- toggle wiring: fires on OFF→ON only
-local nudges = 0
+mkq(true):_askHeaderMargin()
+eq(asked, 1, "bar-ask: in a Quran book the Setup module is asked")
+mkq(false):_askHeaderMargin()
+eq(asked, 1, "bar-ask: outside a Quran book nothing is asked")
+eq(pcall(NQ._askHeaderMargin, mkq(true, true)), true, "bar-ask: a fault in the question cannot raise")
+eq(src:find("_nudgeHeaderMargin", 1, true), nil, "bar-ask: the old nudge is gone from main.lua")
+do
+    -- the menu's switch asks only when switching on; the font size asks
+    -- after it is saved
+    local a = src:find('text = _("Show header bar")', 1, true)
+    local b = src:find('text = _("Show juz")', a, true)
+    local row = src:sub(a, b)
+    eq(row:find("if on then self:_askHeaderMargin() end", 1, true) ~= nil, true,
+        "bar-ask: the menu's switch asks when it switches the bar on")
+    local f = src:find('title_text = _("Header font size")', 1, true)
+    local saved = src:find('saveSetting("header_font_size", spin.value)', f, true)
+    local ask = src:find("self:_askHeaderMargin()", f, true)
+    eq(saved ~= nil and ask ~= nil and saved < ask and ask - saved < 400, true,
+        "bar-ask: a new font size asks, after it is saved")
+end
+-- the quick panel's and the gesture's toggle: asks on OFF to ON only
+local asks = 0
 local sq = {
     settings = (function()
         local store = {}
@@ -2824,12 +2831,16 @@ local sq = {
             flush = function() end,
         }
     end)(),
-    _nudgeHeaderMargin = function() nudges = nudges + 1 end,
+    _askHeaderMargin = function(q)
+        -- the bar is on by the time the question is asked
+        eq(q.settings:isTrue("show_header_overlay"), true, "bar-ask: the toggle saves the bar on first")
+        asks = asks + 1
+    end,
 }
-QA.toggleHeader(sq)          -- off → on
-eq(nudges, 1, "nd6: switch-ON nudges the margin")
-QA.toggleHeader(sq)          -- on → off
-eq(nudges, 1, "nd6: switch-OFF leaves the margin alone")
+QA.toggleHeader(sq)          -- off to on
+eq(asks, 1, "bar-ask: the toggle's switch-ON asks")
+QA.toggleHeader(sq)          -- on to off
+eq(asks, 1, "bar-ask: switch-OFF asks nothing")
 end
 
 -- Status-bar string assembly: manzil · juz · hizb · rub' · ruku · surah are
@@ -7862,7 +7873,11 @@ do
         .. " opfPath = containerOpfPath, opfMeta = opfMeta, early = earlyPlan,"
         .. " ready = readyPlan, FLAG = FLAG, STYLE = STYLE_KEY, FONTS = FONTS_KEY,"
         .. " WEIGHT = WEIGHT_KEY, inherited = inheritedWeight, weightText = weightText,"
-        .. " noticeParts = noticeParts }\n"))()
+        .. " noticeParts = noticeParts, TOP = TOP_KEY, SYNC = SYNC_KEY, ROOM = BAR_ROOM,"
+        .. " fitTop = fitTop, inheritedTop = inheritedTop, SIDES = SIDES_KEY, LABELS = LABELS_KEY,"
+        .. " MAX = MARGIN_MAX, smallest = smallestMargin, labelBox = labelBox, fitSide = fitSide,"
+        .. " pair = marginPair, raised = raisedSides, same = sameSides, inheritedSides = inheritedSides,"
+        .. " labelsOn = labelsOn, plan = marginPlan }\n"))()
     eq(SG.STYLE, "copt_embedded_css", "guard: KOReader's per-book key for Embedded Style")
     eq(SG.FONTS, "copt_embedded_fonts", "guard: KOReader's per-book key for Embedded Fonts")
     eq(SG.FLAG, "quran_style_guard", "guard: the plugin's own mark in the book's settings")
@@ -8039,6 +8054,155 @@ do
     eq(early({ default_weight = -0.5, paged = true, props = { keywords = "Quran" } }), "skip",
         "guard-early: a paged document is left alone with a default weight too")
 
+    -- 2026-11-20: the top margin. The plugin's top bar is painted inside
+    -- the top margin; at KOReader's stock 15 it touches the first line. A
+    -- new Quran book, while the bar is on, gets the smallest margin that
+    -- holds the bar and KOReader's medium margin below it.
+    do
+        eq(SG.TOP, "copt_t_page_margin", "guard-top: KOReader's per-book key for the top margin")
+        eq(SG.SYNC, "copt_sync_t_b_page_margins", "guard-top: KOReader's per-book key for Sync T/B Margins")
+        eq(SG.ROOM, 10, "guard-top: the room below the bar is KOReader's medium margin")
+        -- KOReader's Screen:scaleBySize on a 1072x1448 screen without a dpi override
+        local function kscale(m) return math.ceil(m * 1072 / 600) end
+        eq(SG.fitTop(33, kscale), 28, "guard-top: bar of 33 dots (font size 13) on a Clara: margin 28")
+        eq(kscale(28) >= 33 + kscale(10) and kscale(27) < 33 + kscale(10), true,
+            "guard-top: 28 is the smallest margin that holds bar and room")
+        eq(SG.fitTop(74, kscale), 51, "guard-top: bar of 74 dots (font size 30): margin 51")
+        eq(SG.fitTop(33, function(m) return m end), 43, "guard-top: with a scale of one dot per unit")
+        eq(SG.fitTop(5000, kscale), 140, "guard-top: never more than KOReader's largest margin")
+        eq(SG.inheritedTop(nil, nil, 15, 28), 15, "guard-top: a new book would take the stock 15")
+        eq(SG.inheritedTop(nil, 20, 15, 28), 20, "guard-top: or the reader's default when there is one")
+        eq(SG.inheritedTop(nil, 30, 15, 28), nil, "guard-top: a default that holds the bar needs nothing")
+        eq(SG.inheritedTop(nil, 28, 15, 28), nil, "guard-top: exactly the fitting margin needs nothing")
+        eq(SG.inheritedTop(15, nil, 15, 28), nil, "guard-top: a margin saved in the book is the book's own")
+        eq(SG.inheritedTop(40, 5, 15, 28), nil, "guard-top: also a large saved margin under a small default")
+        eq(SG.inheritedTop(nil, nil, 15, nil), nil, "guard-top: the bar off means nothing to do")
+        eq(SG.inheritedTop(nil, "x", 15, 28), 15, "guard-top: an odd default type falls back to the stock value")
+        eq(early({ stock_top = 15, fit_top = 28 }), "peek",
+            "guard-top-early: bar on, a book never opened: look inside the file")
+        eq(early({ stock_top = 15, fit_top = 28, props = { keywords = "Quran" } }), "fix",
+            "guard-top-early: a Quran book that would take a margin too small for the bar is fixed")
+        eq(early({ stock_top = 15, fit_top = 28, props = { keywords = "Fiction" } }), "skip",
+            "guard-top-early: another book keeps the reader's margin")
+        eq(early({ stock_top = 15, fit_top = nil, props = { keywords = "Quran" } }), "skip",
+            "guard-top-early: the bar off: the margin is left alone")
+        eq(early({ stock_top = 15, fit_top = 28, saved_top = 15, props = { keywords = "Quran" } }), "skip",
+            "guard-top-early: a margin saved in the book is left alone")
+        eq(early({ stock_top = 15, fit_top = 28, default_top = 30, props = { keywords = "Quran" } }), "skip",
+            "guard-top-early: a reader's default that holds the bar is left alone")
+        eq(early({ stock_top = 15, fit_top = 28, flag = { state = "ok" }, props = { keywords = "Quran" } }), "skip",
+            "guard-top-early: a book seen before is the reader's")
+        eq(early({ guard_on = false, stock_top = 15, fit_top = 28, props = { keywords = "Quran" } }), "skip",
+            "guard-top-early: the guard's switch off covers the margin")
+        local st, w, top = SG.noticeParts({ state = "fixed", top = 15, top_to = 28 }, true, true, true)
+        eq(st, false, "guard-top-notice: a margin-only fix says nothing about the style")
+        eq(w, nil, "guard-top-notice: nor about the weight")
+        eq(top, 15, "guard-top-notice: it names the margin the book would have taken")
+        st, w, top = SG.noticeParts({ state = "fixed", top = 15, top_to = 28 }, true, true, false)
+        eq(top, nil, "guard-top-notice: a margin changed again meanwhile is not claimed")
+        st = SG.noticeParts({ state = "fixed", notice = true }, true, true, true)
+        eq(st, true, "guard-top-notice: an old mark without weight or margin still means the style")
+    end
+
+    -- 2026-11-20: the side margins and KOReader's page numbers in the
+    -- margin (ReaderPageMap). Its box is the side margin less one space,
+    -- but at least one digit and one space wide; our Arabic text puts ink
+    -- a few dots past its own edge. The fitting side margin is KOReader's
+    -- smallest label (a digit with a space on each side), so the box
+    -- stands one space from the text. Figures as measured in KOReader:
+    -- label font 14 on a 1072x1448 screen at 300 dpi, space
+    -- 7 and digit 15 dots.
+    do
+        local function kscale(m) return math.ceil(m * 1072 / 600) end
+        eq(SG.SIDES, "copt_h_page_margins", "guard-side: KOReader's per-book key for the side margins")
+        eq(SG.LABELS, "pagemap_show_page_labels", "guard-side: KOReader's key for the page numbers in the margin")
+        eq(SG.MAX, 140, "guard-side: KOReader's largest margin")
+        local w, into = SG.labelBox(kscale(10), 7, 15)
+        eq(w, 22, "guard-side: at the stock side margin 10 (18 dots) the box is a digit and a space wide (22)")
+        eq(into, 4, "guard-side: so it reaches 4 dots into the text (as measured in KOReader)")
+        w, into = SG.labelBox(kscale(12), 7, 15)
+        eq(into, 0, "guard-side: at 12 (22 dots) the box ends at the text's edge")
+        eq(kscale(12) - w, 0, "guard-side: with no room for ink past that edge (4 columns still hidden in Hafs)")
+        w, into = SG.labelBox(kscale(14), 7, 15)
+        eq(into == 0 and kscale(14) - w == 4, true,
+            "guard-side: at 14 (26 dots) 4 dots of room: the ink measured past the edge is 4 at most")
+        w = SG.labelBox(kscale(20), 7, 15)
+        eq(w, kscale(20) - 7, "guard-side: at a wide margin the box is the margin less one space")
+        eq(SG.fitSide(7, 15, kscale), 16, "guard-side: label font 14 on a Clara: side margin 16 (29 dots)")
+        w = SG.labelBox(kscale(16), 7, 15)
+        eq(kscale(16) - w, 7, "guard-side: at 16 the box stands one space (7 dots) from the text, as KOReader means it")
+        eq(kscale(15) < 29 and kscale(16) >= 29, true, "guard-side: 16 is the smallest margin that does")
+        eq(SG.fitSide(4, 9, kscale), 9, "guard-side: label font 8 (space 4, digit 9): 9, so the stock 10 holds")
+        eq(SG.fitSide(5, 10, kscale), 11, "guard-side: label font 10 (space 5, digit 10): 11")
+        eq(SG.fitSide(6, 13, kscale), 14, "guard-side: label font 12 (space 6, digit 13): 14")
+        eq(SG.fitSide(10, 21, kscale), 23, "guard-side: a label font of about 20: 23")
+        eq(SG.fitSide(500, 500, kscale), 140, "guard-side: never more than KOReader's largest margin")
+        eq(SG.smallest(0, kscale), 0, "guard-side: nothing needed is margin 0")
+        local p = { 10, 12 }
+        local c = SG.pair(p)
+        eq(c ~= p and c[1] == 10 and c[2] == 12, true, "guard-side: a pair is copied, never shared")
+        eq(SG.pair({ 10 }), nil, "guard-side: half a pair is no pair")
+        eq(SG.pair("10"), nil, "guard-side: nor is a string")
+        c = SG.raised({ 10, 20 }, 16)
+        eq(c[1] == 16 and c[2] == 20, true, "guard-side: both sides raised, a larger side kept")
+        eq(SG.same({ 16, 16 }, { 16, 16 }), true, "guard-side: the same pair")
+        eq(SG.same({ 16, 16 }, { 16, 20 }), false, "guard-side: another pair")
+        eq(SG.same(nil, { 16, 16 }), false, "guard-side: no pair is not the same")
+        c = SG.inheritedSides(nil, nil, { 10, 10 }, 16)
+        eq(c and c[1] == 10 and c[2] == 10, true, "guard-side: a new book would take the stock 10 and 10")
+        c = SG.inheritedSides(nil, { 10, 20 }, { 10, 10 }, 16)
+        eq(c and c[1] == 10 and c[2] == 20, true, "guard-side: or the reader's default pair, one side too small")
+        eq(SG.inheritedSides(nil, { 16, 16 }, { 10, 10 }, 16), nil, "guard-side: a default that holds the numbers needs nothing")
+        eq(SG.inheritedSides(nil, { 20, 30 }, { 10, 10 }, 16), nil, "guard-side: nor a larger one")
+        eq(SG.inheritedSides({ 10, 10 }, nil, { 10, 10 }, 16), nil, "guard-side: side margins saved in the book are the book's own")
+        eq(SG.inheritedSides(nil, nil, { 10, 10 }, nil), nil, "guard-side: the page numbers off means nothing to do")
+        c = SG.inheritedSides(nil, "x", { 10, 10 }, 16)
+        eq(c and c[1] == 10, true, "guard-side: an odd default falls back to the stock pair")
+        eq(SG.labelsOn(nil, true), true, "guard-side: no setting in the book: the reader's default on")
+        eq(SG.labelsOn(nil, nil), false, "guard-side: KOReader's stock: off")
+        eq(SG.labelsOn(false, true), false, "guard-side: the book's own off wins")
+        eq(SG.labelsOn(true, nil), true, "guard-side: and its own on")
+        eq(SG.labelsOn(nil, 1), false, "guard-side: an odd default is not on (KOReader's isTrue)")
+        local t, s = SG.plan(15, 28, { 10, 10 }, 16)
+        eq(t == 28 and s and s[1] == 16 and s[2] == 16, true, "guard-side-plan: both too small: top 28, sides 16")
+        t, s = SG.plan(28, 28, { 10, 10 }, 16)
+        eq(t == nil and s and s[1] == 16, true, "guard-side-plan: the top holds: sides only")
+        t, s = SG.plan(15, 28, { 16, 16 }, 16)
+        eq(t == 28 and s == nil, true, "guard-side-plan: the sides hold: top only")
+        t, s = SG.plan(15, nil, { 10, 10 }, nil)
+        eq(t == nil and s == nil, true, "guard-side-plan: bar and page numbers off: nothing")
+        t, s = SG.plan(40, 28, { 20, 10 }, 16)
+        eq(t == nil and s and s[1] == 20 and s[2] == 16, true, "guard-side-plan: never lowered, a larger side kept")
+        t, s = SG.plan(15, 28, nil, 16)
+        eq(t == 28 and s == nil, true, "guard-side-plan: no pair known: the sides are left")
+        eq(early({ stock_sides = { 10, 10 }, fit_side = 16 }), "peek",
+            "guard-side-early: page numbers on, a book never opened: look inside the file")
+        eq(early({ stock_sides = { 10, 10 }, fit_side = 16, props = { keywords = "Quran" } }), "fix",
+            "guard-side-early: a Quran book that would take sides too small is fixed")
+        eq(early({ stock_sides = { 10, 10 }, fit_side = 16, props = { keywords = "Fiction" } }), "skip",
+            "guard-side-early: another book keeps the reader's sides")
+        eq(early({ stock_sides = { 10, 10 }, fit_side = nil, props = { keywords = "Quran" } }), "skip",
+            "guard-side-early: page numbers off: the sides are left alone")
+        eq(early({ stock_sides = { 10, 10 }, fit_side = 16, saved_sides = { 10, 10 }, props = { keywords = "Quran" } }),
+            "skip", "guard-side-early: sides saved in the book are left alone")
+        eq(early({ stock_sides = { 10, 10 }, fit_side = 16, default_sides = { 18, 18 }, props = { keywords = "Quran" } }),
+            "skip", "guard-side-early: a reader's default that holds them is left alone")
+        eq(early({ stock_sides = { 10, 10 }, fit_side = 16, flag = { state = "ok" }, props = { keywords = "Quran" } }),
+            "skip", "guard-side-early: a book seen before is the reader's")
+        eq(early({ guard_on = false, stock_sides = { 10, 10 }, fit_side = 16, props = { keywords = "Quran" } }),
+            "skip", "guard-side-early: the guard's switch off covers the sides")
+        local st, wt, tp, sd = SG.noticeParts({ state = "fixed", sides = { 10, 10 }, sides_to = { 16, 16 } },
+            true, true, true, true)
+        eq(st == false and wt == nil and tp == nil, true, "guard-side-notice: a sides-only fix names nothing else")
+        eq(sd and sd[1] == 10, true, "guard-side-notice: it names the sides the book would have taken")
+        st, wt, tp, sd = SG.noticeParts({ state = "fixed", sides = { 10, 10 }, sides_to = { 16, 16 } },
+            true, true, true, false)
+        eq(sd, nil, "guard-side-notice: sides changed again meanwhile are not claimed")
+        st, wt, tp, sd = SG.noticeParts({ state = "fixed", top = 15, top_to = 28, sides = { 10, 10 },
+            sides_to = { 16, 16 } }, true, true, true, true)
+        eq(tp == 15 and sd ~= nil and st == false, true, "guard-side-notice: top and sides together")
+    end
+
     -- once the book is ready
     eq(SG.ready({ state = "fixed", notice = true }, 1, 1, true, true), "notice",
         "guard-ready: a fixed book tells the reader")
@@ -8150,6 +8314,139 @@ do
         if still then still:close() end
         eq(still, nil, "guard-load: the page cache built with the style off is removed")
         os.remove(cache)
+    end
+
+    -- 2026-11-20: the margins before loading, with stand-ins for
+    -- KOReader's screen, its font faces, its text widths and its table of
+    -- options
+    do
+        local keep = { device = package.loaded["device"], font = package.loaded["ui/font"],
+            opts = package.loaded["ui/data/creoptions"], grs = G_reader_settings,
+            tw = package.loaded["ui/widget/textwidget"], pm = package.loaded["apps/reader/modules/readerpagemap"] }
+        local function kscale(m) return math.ceil(m * 1072 / 600) end
+        package.loaded["device"] = { screen = { scaleBySize = function(_, m) return kscale(m) end } }
+        -- Noto Sans: a line is about 1.362 times the size in dots
+        local faces = {}
+        package.loaded["ui/font"] = { getFace = function(_, name, size)
+            faces[#faces + 1] = name
+            return { size = size, ftsize = { getHeightAndAscender = function() return kscale(size) * 1.362, kscale(size) end } }
+        end }
+        -- the widths of a space and a digit in KOReader's label font on a
+        -- Clara, as measured in KOReader (size: space, digit)
+        local WIDTHS = { [8] = { 4, 9 }, [10] = { 5, 10 }, [12] = { 6, 13 }, [14] = { 7, 15 } }
+        local freed = 0
+        package.loaded["ui/widget/textwidget"] = { new = function(_, o)
+            return { getWidth = function() return WIDTHS[o.face.size][o.text == " " and 1 or 2] end,
+                     free = function() freed = freed + 1 end }
+        end }
+        package.loaded["apps/reader/modules/readerpagemap"] = nil
+        package.loaded["ui/data/creoptions"] = { { options = {
+            { name = "h_page_margins", default_value = { 10, 10 } },
+            { name = "t_page_margin", default_value = 15 },
+            { name = "sync_t_b_page_margins", default_value = 0 } } } }
+        local function reader(t)
+            G_reader_settings = { readSetting = function(_, k) return t[k] end }
+        end
+        local function plugin(t) return { settings = fakeSettings(t) } end
+        local quran_book = function(extra)
+            local s = { doc_props = { keywords = "Quran" } }
+            for k, v in pairs(extra or {}) do s[k] = v end
+            return fakeSettings(s)
+        end
+        reader({})
+        eq(QS.fittingTop(plugin({ show_header_overlay = true })), 28,
+            "guard-top-load: the fitting margin for the bar at font size 13")
+        eq(QS.fittingTop(plugin({ show_header_overlay = true, header_font_size = 30 })), 51,
+            "guard-top-load: and at font size 30")
+        local d = load(quran_book(), nil, plugin({ show_header_overlay = true }))
+        eq(d.copt_t_page_margin, 28, "guard-top-load: a new Quran book, bar on: margin 28 before loading")
+        eq(type(d.quran_style_guard) == "table" and d.quran_style_guard.top, 15,
+            "guard-top-load: the mark keeps the margin the book would have taken")
+        eq(d.quran_style_guard.top_to, 28, "guard-top-load: and the one it got")
+        eq(d.quran_style_guard.notice, true, "guard-top-load: a notice is owed")
+        eq(d.quran_style_guard.style, nil, "guard-top-load: the style is not claimed")
+        eq(d.copt_sync_t_b_page_margins, nil, "guard-top-load: Sync T/B off by default is not written")
+        d = load(quran_book(), nil, plugin({}))
+        eq(d.copt_t_page_margin, nil, "guard-top-load: the bar off: no margin is written")
+        eq(d.quran_style_guard, nil, "guard-top-load: and the book is not marked")
+        d = load(quran_book({ copt_t_page_margin = 15 }), nil, plugin({ show_header_overlay = true }))
+        eq(d.copt_t_page_margin, 15, "guard-top-load: a saved margin is kept")
+        eq(d.quran_style_guard, nil, "guard-top-load: and the book is not marked")
+        reader({ copt_t_page_margin = 35 })
+        d = load(quran_book(), nil, plugin({ show_header_overlay = true }))
+        eq(d.copt_t_page_margin, nil, "guard-top-load: a default that holds the bar is inherited as it is")
+        reader({ copt_sync_t_b_page_margins = 1 })
+        d = load(quran_book(), nil, plugin({ show_header_overlay = true }))
+        eq(d.copt_t_page_margin, 28, "guard-top-load: with Sync T/B on by default the margin is set too")
+        eq(d.copt_sync_t_b_page_margins, 0,
+            "guard-top-load: and Sync T/B is switched off for this book, as KOReader does when the two differ")
+        reader({ copt_t_page_margin = 20 })
+        d = load(quran_book(), nil, plugin({ show_header_overlay = true, style_guard = false }))
+        eq(d.copt_t_page_margin, nil, "guard-top-load: the guard's switch off leaves the margin alone")
+        d = load(fakeSettings({ doc_props = { keywords = "Fiction" } }), nil, plugin({ show_header_overlay = true }))
+        eq(d.copt_t_page_margin, nil, "guard-top-load: another book keeps the reader's margin")
+
+        -- the side margins for KOReader's page numbers in the margin
+        reader({})
+        faces = {}
+        eq(QS.fittingSide(plugin({})), 16, "guard-side-load: the fitting side margin at KOReader's label size 14")
+        eq(faces[1], "ffont", "guard-side-load: measured in KOReader's label font")
+        eq(freed, 2, "guard-side-load: the two measuring widgets are freed")
+        reader({ pagemap_label_font_size = 12 })
+        eq(QS.fittingSide(plugin({})), 14, "guard-side-load: the reader's label size 12: 14")
+        local q = plugin({})
+        q.ui = { pagemap = { label_font_size = 10 } }
+        eq(QS.fittingSide(q), 11, "guard-side-load: an open book's own label size comes first")
+        reader({})
+        package.loaded["apps/reader/modules/readerpagemap"] = { label_font_face = "xfont", label_default_font_size = 8 }
+        faces = {}
+        eq(QS.fittingSide(plugin({})), 9, "guard-side-load: KOReader's own default size, when its module says so")
+        eq(faces[1], "xfont", "guard-side-load: and its own label font")
+        package.loaded["apps/reader/modules/readerpagemap"] = nil
+        reader({ pagemap_show_page_labels = true })
+        d = load(quran_book(), nil, plugin({}))
+        eq(SG.same(d.copt_h_page_margins, { 16, 16 }), true,
+            "guard-side-load: page numbers on by default: a new Quran book gets the sides 16 before loading")
+        eq(d.copt_t_page_margin, nil, "guard-side-load: with the bar off its top margin is left")
+        eq(SG.same(d.quran_style_guard.sides, { 10, 10 }), true, "guard-side-load: the mark keeps the sides it would have taken")
+        eq(SG.same(d.quran_style_guard.sides_to, { 16, 16 }), true, "guard-side-load: and the ones it got")
+        eq(d.quran_style_guard.top, nil, "guard-side-load: and names no top margin")
+        eq(d.quran_style_guard.notice, true, "guard-side-load: a notice is owed")
+        eq(d.copt_h_page_margins ~= d.quran_style_guard.sides_to, true,
+            "guard-side-load: the book's option and the mark are tables of their own")
+        d = load(quran_book(), nil, plugin({ show_header_overlay = true }))
+        eq(d.copt_t_page_margin == 28 and SG.same(d.copt_h_page_margins, { 16, 16 }), true,
+            "guard-side-load: bar and page numbers on: top and sides in one go")
+        eq(d.quran_style_guard.top == 15 and d.quran_style_guard.sides ~= nil, true,
+            "guard-side-load: the mark names both")
+        reader({ pagemap_show_page_labels = true, copt_h_page_margins = { 20, 12 } })
+        d = load(quran_book(), nil, plugin({}))
+        eq(SG.same(d.copt_h_page_margins, { 20, 16 }), true, "guard-side-load: a larger side of the default is kept")
+        reader({ pagemap_show_page_labels = true, copt_h_page_margins = { 16, 20 } })
+        d = load(quran_book(), nil, plugin({}))
+        eq(d.copt_h_page_margins, nil, "guard-side-load: a default that holds them is inherited as it is")
+        eq(d.quran_style_guard, nil, "guard-side-load: and the book is not marked")
+        reader({ pagemap_show_page_labels = true })
+        d = load(quran_book({ copt_h_page_margins = { 10, 10 } }), nil, plugin({}))
+        eq(SG.same(d.copt_h_page_margins, { 10, 10 }), true, "guard-side-load: saved sides are kept")
+        d = load(quran_book({ pagemap_show_page_labels = false }), nil, plugin({}))
+        eq(d.copt_h_page_margins, nil, "guard-side-load: the book's own page numbers off: sides left")
+        d = load(quran_book(), nil, plugin({ style_guard = false }))
+        eq(d.copt_h_page_margins, nil, "guard-side-load: the guard's switch off leaves the sides alone")
+        d = load(fakeSettings({ doc_props = { keywords = "Fiction" } }), nil, plugin({}))
+        eq(d.copt_h_page_margins, nil, "guard-side-load: another book keeps the reader's sides")
+        reader({})
+        d = load(quran_book(), nil, plugin({}))
+        eq(d.copt_h_page_margins, nil, "guard-side-load: page numbers off (KOReader's stock): sides left")
+        package.loaded["ui/data/creoptions"] = { { options = {} } }
+        reader({ pagemap_show_page_labels = true })
+        d = load(quran_book(), nil, plugin({}))
+        eq(SG.same(d.copt_h_page_margins, { 16, 16 }), true,
+            "guard-side-load: without KOReader's table of options the stock pair 10 and 10 is assumed")
+        package.loaded["device"], package.loaded["ui/font"] = keep.device, keep.font
+        package.loaded["ui/data/creoptions"], G_reader_settings = keep.opts, keep.grs
+        package.loaded["ui/widget/textwidget"] = keep.tw
+        package.loaded["apps/reader/modules/readerpagemap"] = keep.pm
     end
     -- a book never opened, defaults off: the file itself is asked
     defaults(0, 0)
@@ -8605,12 +8902,169 @@ do
                                        flush = function() end } }
         local item = QS.menuItem(q)
         eq(item.text, "Setup", "setup-menu: the row is called Setup")
-        eq(#item.sub_item_table, 5, "setup-menu: five rows")
+        eq(#item.sub_item_table, 6, "setup-menu: six rows")
         local style, weight, auto, ges = item.sub_item_table[1], item.sub_item_table[2],
-            item.sub_item_table[3], item.sub_item_table[5]
+            item.sub_item_table[4], item.sub_item_table[6]
+        do
+            -- 2026-11-20: the margins row, with stand-ins for KOReader's
+            -- screen, font faces and text widths (a Clara, Noto Sans, the
+            -- label font at 14: space 7, digit 15) and for its page
+            -- numbers in the margin. One local table: this chunk is near
+            -- Lua's limit of locals.
+            local T = { dev = package.loaded["device"], font = package.loaded["ui/font"],
+                tw = package.loaded["ui/widget/textwidget"], events = {}, upd = 0, texts = {} }
+            T.scale = function(m) return math.ceil(m * 1072 / 600) end
+            package.loaded["device"] = { screen = { scaleBySize = function(_, m) return T.scale(m) end } }
+            package.loaded["ui/font"] = { getFace = function(_, _name, size)
+                return { size = size, ftsize = { getHeightAndAscender = function() return T.scale(size) * 1.362, T.scale(size) end } }
+            end }
+            package.loaded["ui/widget/textwidget"] = { new = function(_, o)
+                return { getWidth = function() return o.text == " " and 7 or 15 end, free = function() end }
+            end }
+            T.row = item.sub_item_table[3]
+            T.cfg = q.ui.document.configurable
+            T.orig = { 10, 10 }    -- KOReader's table of defaults, shared by books
+            T.cfg.t_page_margin, T.cfg.b_page_margin, T.cfg.h_page_margins = 15, 15, T.orig
+            T.keep_he = q.ui.handleEvent
+            q.ui.handleEvent = function(_, ev) T.events[#T.events + 1] = ev end
+            T.um = { updateItems = function() T.upd = T.upd + 1 end }
+            T.say = function() T.texts[#T.texts + 1] = T.row.text_func(); return T.texts[#T.texts] end
+            T.A = " \226\134\146 "   -- the arrow to what a tap sets
+            eq(T.say(), "Margins: top 15, sides 10",
+                "setup-margins: bar and page numbers off: the margins, nothing to tap for")
+            T.n = #shown
+            T.row.callback(T.um)
+            eq(#shown == T.n + 1 and #T.events == 0, true, "setup-margins: a tap with nothing to do only says so")
+            eq(shown[#shown].text,
+                "The top bar is off. KOReader's page numbers in the margin are off. Nothing to do.",
+                "setup-margins: and says why")
+            q.settings._d.show_header_overlay = true
+            eq(T.say(), "Margins: top 15" .. T.A .. "28, sides 10",
+                "setup-margins: the bar on: a top margin too small for it is shown with what a tap does")
+            q.ui.pagemap = { has_pagemap = true, show_page_labels = true, label_font_size = 14 }
+            eq(T.say(), "Margins: top 15" .. T.A .. "28, sides 10" .. T.A .. "16",
+                "setup-margins: page numbers shown too: top and sides")
+            T.row.callback(T.um)
+            eq(#T.events, 4, "setup-margins: a tap sends four events")
+            eq(T.events[1].handler .. "," .. T.events[2].handler .. "," .. T.events[3].handler .. "," .. T.events[4].handler,
+                "onBatchedUpdate,onSetPageHorizMargins,onSetPageTopAndBottomMargin,onBatchedUpdateDone",
+                "setup-margins: both margins inside one batch, so KOReader lays the book out once")
+            eq(T.events[2].args[1][1] == 16 and T.events[2].args[1][2] == 16, true, "setup-margins: sides 16 and 16")
+            eq(T.events[3].args[1][1] == 28 and T.events[3].args[1][2] == 15, true,
+                "setup-margins: top 28 with the bottom as it was (KOReader switches Sync T/B off when they differ)")
+            eq(T.cfg.t_page_margin, 28, "setup-margins: the top goes into the book's options, so it is saved")
+            eq(SG.same(T.cfg.h_page_margins, { 16, 16 }), true, "setup-margins: and the sides")
+            eq(T.cfg.h_page_margins ~= T.orig and T.orig[1] == 10 and T.orig[2] == 10, true,
+                "setup-margins: as a table of its own: KOReader's defaults are not changed")
+            eq(T.upd, 1, "setup-margins: the row is drawn anew")
+            eq(T.say(), "Margins: top 28, sides 16", "setup-margins: then it reads top 28, sides 16")
+            T.n = #shown
+            T.row.callback(T.um)
+            eq(#T.events == 4 and #shown == T.n + 1, true, "setup-margins: a tap on margins that hold both sends nothing")
+            eq(shown[#shown].text, "The top margin holds the top bar (it needs 28). "
+                .. "The side margins hold KOReader's page numbers (they need 16). Nothing to do.",
+                "setup-margins: and says what they need")
+            T.cfg.h_page_margins = { 10, 20 }
+            eq(T.say(), "Margins: top 28, left 10" .. T.A .. "16, right 20",
+                "setup-margins: sides only, a larger side kept")
+            T.row.callback(T.um)
+            eq(#T.events == 5 and T.events[5].handler == "onSetPageHorizMargins"
+                and T.events[5].args[1][1] == 16 and T.events[5].args[1][2] == 20, true,
+                "setup-margins: sides only: one event, no batch")
+            T.cfg.t_page_margin = 15
+            eq(T.say(), "Margins: top 15" .. T.A .. "28, left 16, right 20", "setup-margins: top only")
+            T.row.callback(T.um)
+            eq(#T.events == 6 and T.events[6].handler == "onSetPageTopAndBottomMargin", true,
+                "setup-margins: top only: one event, no batch")
+            T.cfg.t_page_margin, T.cfg.h_page_margins = 28, { 10, 12 }
+            eq(T.say(), "Margins: top 28, sides 10, 12" .. T.A .. "16",
+                "setup-margins: two small sides of their own become one pair")
+            T.cfg.t_page_margin, T.cfg.h_page_margins = 15, { 10, 20 }
+            T.long = T.say()
+            eq(T.long, "Margins: top 15" .. T.A .. "28, left 10" .. T.A .. "16, right 20",
+                "setup-margins: top and one side of an unequal pair")
+            -- a row of KOReader's menu is one line: 986 dots on a 1072 dot
+            -- screen, measured in the app, about 53 letters; the spec's
+            -- longer wording was cut off there
+            eq(select(2, T.long:gsub("[^\128-\191]", "")) <= 48, true,
+                "setup-margins: the longest row is short enough for one menu line")
+            T.cfg.h_page_margins = { 16, 20 }
+            q.ui.pagemap.label_font_size = 8
+            package.loaded["ui/widget/textwidget"] = { new = function(_, o)
+                return { getWidth = function() return o.text == " " and 4 or 9 end, free = function() end }
+            end }
+            T.cfg.h_page_margins = { 10, 10 }
+            T.cfg.t_page_margin = 28
+            eq(T.say(), "Margins: top 28, sides 10",
+                "setup-margins: small page numbers fit the stock sides")
+            q.settings._d.header_font_size = 20
+            eq(T.say(), "Margins: top 28" .. T.A .. "38, sides 10",
+                "setup-margins: a larger bar needs more: font size 20, top 38")
+            q.settings._d.header_font_size = nil
+            T.cfg.t_page_margin, T.cfg.h_page_margins = 40, { 20, 20 }
+            eq(T.say(), "Margins: top 40, sides 20", "setup-margins: larger margins are the reader's")
+            eq(QS.setMargins(q, nil, nil), false, "setup-margins: and nothing is lowered or set")
+            q.ui.pagemap.has_pagemap = false
+            eq(QS.marginState(q).fit_side, nil, "setup-margins: a book without page numbers needs no side room")
+            -- the question when the bar is switched on or grows
+            T.cfg.t_page_margin, T.cfg.h_page_margins = 15, { 10, 10 }
+            T.n = #shown
+            eq(QS.askTopMargin(q), true, "bar-question: bar on, top margin 15: the reader is asked")
+            T.box = shown[#shown]
+            eq(#shown == T.n + 1 and T.box.text, "The top bar needs a top margin of 28. This book has 15. Set 28? KOReader lays the book out again.",
+                "bar-question: in plain words, with both numbers")
+            eq(T.box.ok_text .. "|" .. T.box.cancel_text, "Set 28|Leave it", "bar-question: the two buttons")
+            eq(T.box.cancel_callback, nil, "bar-question: \"Leave it\" does nothing")
+            eq(#T.events, 6, "bar-question: nothing is set before the answer")
+            T.box.ok_callback()
+            eq(#T.events == 7 and T.events[7].handler == "onSetPageTopAndBottomMargin"
+                and T.events[7].args[1][1] == 28, true, "bar-question: \"Set 28\" sets it, one event")
+            eq(T.cfg.t_page_margin, 28, "bar-question: into the book's options, so it is saved")
+            T.n = #shown
+            eq(QS.askTopMargin(q), false, "bar-question: a margin that holds the bar asks nothing")
+            q.settings._d.header_font_size = 20
+            eq(QS.askTopMargin(q), true, "bar-question: a font size that no longer fits asks")
+            eq(shown[#shown].text:find("top margin of 38. This book has 28. Set 38?", 1, true) ~= nil, true,
+                "bar-question: with the margin the new size needs")
+            q.settings._d.header_font_size = 8
+            eq(QS.askTopMargin(q), false, "bar-question: a size that fits asks nothing")
+            q.settings._d.header_font_size = nil
+            T.cfg.t_page_margin = 15
+            q.settings._d.style_guard = false
+            eq(QS.askTopMargin(q), false, "bar-question: the guard's switch off asks nothing")
+            q.settings._d.style_guard = nil
+            q.settings._d.show_header_overlay = nil
+            eq(QS.askTopMargin(q), false, "bar-question: the bar off asks nothing")
+            q.settings._d.show_header_overlay = true
+            eq(QS.askTopMargin(q), true, "bar-question: asked again")
+            T.box = shown[#shown]
+            T.doc = q.ui.document
+            q.ui.document = { file = "/books/other.epub", configurable = {} }
+            T.box.ok_callback()
+            eq(#T.events, 7, "bar-question: an answer after the reader left that book sets nothing")
+            q.ui.document = T.doc
+            q._is_quran_book = false
+            eq(T.say(), "Margins (open a Quran book)", "setup-margins: outside a Quran book it says why")
+            eq(T.row.enabled_func(), false, "setup-margins: and is greyed out")
+            eq(QS.askTopMargin(q), false, "bar-question: outside a Quran book nothing is asked")
+            q._is_quran_book = true
+            eq(T.row.enabled_func(), true, "setup-margins: live in a Quran book")
+            T.dash = false
+            for _i, t in ipairs(T.texts) do if t:find("\226\128\148", 1, true) then T.dash = true end end
+            for _i, w in ipairs(shown) do
+                if type(w.text) == "string" and w.text:find("\226\128\148", 1, true) then T.dash = true end
+            end
+            eq(T.dash, false, "setup-margins: no em dash in the row, the notices or the question")
+            eq(T.row.help_text:find("\226\128\148", 1, true), nil, "setup-margins: nor in its help")
+            q.ui.handleEvent = T.keep_he
+            q.ui.pagemap = nil
+            q.settings._d.show_header_overlay = nil
+            package.loaded["device"], package.loaded["ui/font"] = T.dev, T.font
+            package.loaded["ui/widget/textwidget"] = T.tw
+        end
         do
             -- the switch of the note popup's fonts
-            local pf = item.sub_item_table[4]
+            local pf = item.sub_item_table[5]
             eq(pf.checked_func(), true, "setup-menu: the popup fonts are on by default")
             pf.callback()
             eq(q.settings._d.popup_script_fonts, false, "setup-menu: unticking saves the popup fonts off")
@@ -8671,6 +9125,55 @@ do
         q.ui.gestures.settings.data.gesture_reader.tap_right_bottom_corner = { quran_quick_panel = true }
         q.ui.gestures.settings.data.gesture_fm.short_diagonal_swipe = { quran_browser = true }
         eq(ges.text_func(), "Gestures: 2 set", "setup-menu: counts the actions that have a gesture")
+    end
+    do
+        -- 2026-11-20: the notice owed for margins set before loading
+        shown = {}
+        local q = reader(1, 1, { state = "fixed", notice = true, top = 15, top_to = 28 })
+        q.ui.document.configurable.t_page_margin = 28
+        QS.onReaderReady(q); runTicks()
+        eq(#shown, 1, "guard-top-ready: a margin set before loading is told")
+        eq(shown[1] and shown[1].text:find("top margin of 15", 1, true) ~= nil
+            and shown[1].text:find("top margin to 28", 1, true) ~= nil, true,
+            "guard-top-ready: with the margin it would have taken and the one it got")
+        eq(shown[1] and shown[1].text:find("own style and fonts", 1, true), nil,
+            "guard-top-ready: the style is not claimed")
+        eq(shown[1] and shown[1].text:find("\226\128\148", 1, true), nil, "guard-top-ready: no em dash")
+        shown = {}
+        local q2 = reader(1, 1, { state = "fixed", notice = true, top = 15, top_to = 28 })
+        q2.ui.document.configurable.t_page_margin = 20
+        QS.onReaderReady(q2); runTicks()
+        eq(#shown, 0, "guard-top-ready: no notice when the margin is not the one set")
+        shown = {}
+        local q3 = reader(1, 1, { state = "fixed", notice = true, sides = { 10, 10 }, sides_to = { 16, 16 } })
+        q3.ui.document.configurable.h_page_margins = { 16, 16 }
+        QS.onReaderReady(q3); runTicks()
+        eq(#shown, 1, "guard-side-ready: side margins set before loading are told")
+        eq(shown[1] and shown[1].text:find("side margins of 10 they would cover", 1, true) ~= nil
+            and shown[1].text:find("set the side margins to 16 for this book", 1, true) ~= nil, true,
+            "guard-side-ready: with the sides it would have taken and the ones it got")
+        eq(shown[1] and shown[1].text:find("top bar", 1, true), nil, "guard-side-ready: the top bar is not claimed")
+        eq(shown[1] and shown[1].text:find("own style and fonts", 1, true), nil, "guard-side-ready: nor the style")
+        eq(shown[1] and shown[1].text:find("If you set other margins for this book (bottom menu)", 1, true) ~= nil, true,
+            "guard-side-ready: and that the plugin leaves a margin the reader sets")
+        shown = {}
+        local q4 = reader(1, 1, { state = "fixed", notice = true, top = 15, top_to = 28,
+            sides = { 10, 20 }, sides_to = { 16, 20 } })
+        q4.ui.document.configurable.t_page_margin = 28
+        q4.ui.document.configurable.h_page_margins = { 16, 20 }
+        QS.onReaderReady(q4); runTicks()
+        local text = shown[1] and shown[1].text or ""
+        eq(text:find("top margin to 28", 1, true) ~= nil and text:find("side margins of 10 and 20", 1, true) ~= nil
+            and text:find("side margins to 16 and 20", 1, true) ~= nil, true,
+            "guard-side-ready: top and sides in one notice, unequal sides named both")
+        local _a, n_leaves = text:gsub("the plugin leaves them that way", "")
+        eq(n_leaves, 1, "guard-side-ready: the closing sentence once")
+        eq(text:find("\226\128\148", 1, true), nil, "guard-side-ready: no em dash")
+        shown = {}
+        local q5 = reader(1, 1, { state = "fixed", notice = true, sides = { 10, 10 }, sides_to = { 16, 16 } })
+        q5.ui.document.configurable.h_page_margins = { 12, 12 }
+        QS.onReaderReady(q5); runTicks()
+        eq(#shown, 0, "guard-side-ready: no notice when the sides are not the ones set")
     end
     UIMg.show, UIMg.nextTick = saved_show, saved_tick
 

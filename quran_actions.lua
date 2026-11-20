@@ -858,11 +858,12 @@ function M.toggleHeader(quran)
     quran.settings:saveSetting("show_header_overlay", not on)
     quran._header_overlay_enabled = not on
     quran.settings:flush()
-    if not on and quran._nudgeHeaderMargin then
-        quran:_nudgeHeaderMargin()  -- ND-6: raise-to-5 on switch-on only
-    end
     if quran.ui and quran.ui.view then
         UIManager:setDirty(quran.ui.view, "ui")
+    end
+    -- switched on: a top margin too small for the bar is offered a raise
+    if not on and quran._askHeaderMargin then
+        quran:_askHeaderMargin()
     end
 end
 

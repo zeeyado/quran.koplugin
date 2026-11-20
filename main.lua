@@ -4735,24 +4735,23 @@ end
 -- 2026-07-12 loop guard stopped the *re-raise* but not the reflow, and
 -- the forced reflow around onReaderReady interferes with KOReader's
 -- partial-rerendering enable window (reads as "partial rendering
--- disabled"). Margins are now KOReader's own concern — the "Show header
--- bar" help text points the user at the top-margin setting. Guide item:
--- per-Quran-book KOReader-settings hook.
+-- disabled"). Since 2026-11-20 the margin lives in the Setup module
+-- (quran_setup.lua): a NEW Quran book gets the margin the bar needs
+-- before it is laid out (one layout), and a switch of the bar or of its
+-- font size asks the reader before anything is laid out again. The ND-6
+-- nudge (raise to 5 at the switch, 2026-07-25) is gone: it never fired at
+-- KOReader's stock 15 and did not last to the next opening.
 
---- ND-6 (owner policy 2026-07-25): when the header is switched ON,
--- raise the top margin to 5 only if it is currently LOWER — once, at
--- the toggle (a deliberate user action, so the reflow is expected;
--- none of the removed logic's per-open re-render). Never lowered,
--- never fought: drop it back down afterwards and we won't re-raise
--- until the header is toggled on again.
-function Quran:_nudgeHeaderMargin()
+--- The top bar was switched on or given a new font size: when the open
+--- Quran book's top margin is too small for the bar, the Setup module
+--- asks the reader once whether to raise it. Nothing is set without the
+--- reader's word, and nothing is ever lowered.
+function Quran:_askHeaderMargin()
     if not self._is_quran_book then return end
-    local configurable = self.ui and self.ui.document
-        and self.ui.document.configurable
-    local current = configurable and configurable.t_page_margin
-    if not current or current >= 5 then return end
-    logger.dbg("quran.koplugin: header-on margin nudge", current, "-> 5")
-    self.ui:handleEvent(Event:new("SetPageTopMargin", 5))
+    local setup = self:_setupModule()
+    if not setup then return end
+    local ok, err = pcall(setup.askTopMargin, self)
+    if not ok then logger.info("quran.koplugin: top margin question failed:", tostring(err)) end
 end
 
 -- ---------------------------------------------------------------------------
@@ -5618,21 +5617,17 @@ function Quran:addToMainMenu(menu_items)
                 sub_item_table = {
                     {
                         text = _("Show header bar"),
-                        help_text = _("Shows surah name (left) and juz info (right) at the top of the page. This is an overlay. Adjust the book's top margin to avoid overlap."),
+                        help_text = _("Shows surah name (left) and juz info (right) at the top of the page, drawn inside the book's top margin. A Quran book opened for the first time while the bar is on gets a top margin that holds the bar, if the one it would take is too small. When you switch the bar on and the open book's top margin is too small, the plugin asks whether to raise it. Quran menu > Setup shows the book's margins and sets what they need."),
                         checked_func = function()
                             return self.settings:isTrue("show_header_overlay")
                         end,
                         callback = function()
-                            if self.settings:isTrue("show_header_overlay") then
-                                self.settings:saveSetting("show_header_overlay", false)
-                                self._header_overlay_enabled = false
-                            else
-                                self.settings:saveSetting("show_header_overlay", true)
-                                self._header_overlay_enabled = true
-                                self:_nudgeHeaderMargin()  -- ND-6
-                            end
+                            local on = not self.settings:isTrue("show_header_overlay")
+                            self.settings:saveSetting("show_header_overlay", on)
+                            self._header_overlay_enabled = on
                             self.settings:flush()
                             UIManager:setDirty(self.ui.view, "ui")
+                            if on then self:_askHeaderMargin() end
                         end,
                         separator = true,
                     },
@@ -5812,6 +5807,8 @@ function Quran:addToMainMenu(menu_items)
                                     self.settings:flush()
                                     UIManager:setDirty(self.ui.view, "ui")
                                     if touchmenu_instance then touchmenu_instance:updateItems() end
+                                    -- a larger bar may need a larger top margin
+                                    self:_askHeaderMargin()
                                 end,
                             }
                             UIManager:show(spin)
