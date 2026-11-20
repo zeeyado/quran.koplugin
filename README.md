@@ -74,13 +74,17 @@ Status bar → Status bar items → check **External content**.
   to 0 for that book and tells you. A weight a book already has is never
   changed, and the Setup menu shows the open book's weight and sets it
   to 0 on a tap.
-- **The fonts of note popups.** KOReader draws a note popup with fonts of
-  its own, whatever the book says: Arabic, Urdu, Persian, Bengali and
-  Hindi letters come from a fallback font, and two Arabic signs of
-  blessing show as empty boxes. In a Quran book the plugin gives those
-  scripts the fonts KOReader ships for them (Noto Naskh Arabic, Noto Sans
-  Bengali, Noto Sans Devanagari). Untick the row in the Setup menu to get
-  the popup as it was.
+- **The fonts of popups.** KOReader draws a note popup, and a dictionary
+  entry shown as HTML, with fonts of its own, whatever the book says:
+  Arabic, Urdu, Persian, Bengali and Hindi letters come from a fallback
+  font, and two Arabic signs of blessing show as empty boxes. While a
+  Quran book is open the plugin gives those scripts the fonts KOReader
+  ships for them (Noto Naskh Arabic, Noto Sans Bengali, Noto Sans
+  Devanagari). On KOReader's older engine only the two signs of blessing
+  are given a font, because a font change there cuts held words into
+  pieces. A dictionary that brings its own stylesheet or its own resource
+  folder keeps its own look. Untick the row in the Setup menu to get the
+  popups as they were.
 - **Gestures.** Give the quick panel, go to ayah, the Explorer and the
   other actions a gesture, or remove one, without leaving the plugin.
 

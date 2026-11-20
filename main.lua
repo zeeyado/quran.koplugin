@@ -1473,10 +1473,11 @@ function Quran:_setupModule()
     return self._setup_mod or nil
 end
 
---- Wrap KOReader's footnote popup, once per KOReader session, so that a
---- Quran book's notes get the fonts KOReader ships for Arabic, Bengali
---- and Devanagari (quran_popupfont.lua). A fault here must never keep
---- the plugin from loading.
+--- Wrap KOReader's footnote popup and its dictionary popup, once per
+--- KOReader session, so that while a Quran book is open their text gets
+--- the fonts KOReader ships for Arabic, Bengali and Devanagari
+--- (quran_popupfont.lua). A fault here must never keep the plugin from
+--- loading.
 function Quran:_installPopupFonts()
     local ok, mod = pcall(dofile, (self.path or "") .. "/quran_popupfont.lua")
     if not (ok and type(mod) == "table") then
@@ -1485,6 +1486,10 @@ function Quran:_installPopupFonts()
     end
     local done, res = pcall(mod.install)
     if not done then logger.info("quran.koplugin: popup fonts not installed:", tostring(res)) end
+    if type(mod.installDict) == "function" then
+        local done2, res2 = pcall(mod.installDict)
+        if not done2 then logger.info("quran.koplugin: dictionary popup fonts not installed:", tostring(res2)) end
+    end
 end
 
 --- Before a book is loaded: the style guard may fix the book's own

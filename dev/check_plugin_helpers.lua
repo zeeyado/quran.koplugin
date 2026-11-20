@@ -9349,4 +9349,355 @@ do
         "popup-font-wire: a fault in the module cannot stop the plugin from loading")
 end
 
+-- 2026-11-20: the same fonts in KOReader's dictionary popup, when it shows
+-- an entry as HTML (quran_popupfont.lua, installDict). The HTML widget's
+-- setContent is wrapped; only a dictionary popup whose dictionary brings
+-- no stylesheet and no resource folder of its own is given the fonts, and
+-- only the values of that one call change.
+do
+    local fh = assert(io.open(PLUGIN_DIR .. "/quran_popupfont.lua", "r"))
+    local psrc = fh:read("*a"); fh:close()
+    local a = psrc:find("-- [popup-font]", 1, true)
+    local b = psrc:find("-- [/popup-font]", 1, true)
+    local PF = assert(loadstring(psrc:sub(a, b - 1)
+        .. "\nreturn { SCRIPTS = SCRIPTS, wanted = dictEntryWanted }\n"))()
+    local AR = '<span class="qpf-ar">'
+    local SAW = "\239\183\186"
+    local ALEF = "\216\167"
+    local function popupOf(def, results, index)
+        return { is_html = true, definition = def, results = results, dict_index = index or 1 }
+    end
+    local function plain(def) return { is_html = true, definition = def } end
+    -- which entries are wanted
+    do
+        local def = "<p>" .. ALEF .. "</p>"
+        local p = popupOf(def, { plain(def) })
+        eq(PF.wanted(p, def, nil), true, "dict-font: an HTML entry of a dictionary with nothing of its own is wanted")
+        eq(PF.wanted(p, def, "/res"), false, "dict-font: a call that brings a resource folder is not")
+        eq(PF.wanted(p, def .. "x", nil), false, "dict-font: a text that is not the popup's own entry is not")
+        local own_css = popupOf(def, { { is_html = true, definition = def, css = "p { }" } })
+        eq(PF.wanted(own_css, def, nil), false, "dict-font: a dictionary with its own stylesheet is left alone")
+        local own_res = popupOf(def, { { is_html = true, definition = def, dictionary_resource_directory = "/d/res" } })
+        eq(PF.wanted(own_res, def, nil), false, "dict-font: a dictionary with its own resource folder is left alone")
+        local empty_css = popupOf(def, { { is_html = true, definition = def, css = "" } })
+        eq(PF.wanted(empty_css, def, nil), false, "dict-font: an empty stylesheet of its own counts as its own")
+        local p_css = popupOf(def, { plain(def) }); p_css.css = "x"
+        eq(PF.wanted(p_css, def, nil), false, "dict-font: a popup that carries a stylesheet is left alone")
+        local text = popupOf(def, { plain(def) }); text.is_html = false
+        eq(PF.wanted(text, def, nil), false, "dict-font: the plugin's text mode is not touched")
+        eq(PF.wanted(popupOf(def, { { is_html = false, definition = def } }), def, nil), false,
+            "dict-font: a result that is not HTML is not touched")
+        eq(PF.wanted({ is_html = true, definition = def }, def, nil), false, "dict-font: a popup without results is not")
+        eq(PF.wanted(popupOf(def, { plain(def) }, 2), def, nil), false, "dict-font: an index with no result is not")
+        eq(PF.wanted(nil, def, nil), false, "dict-font: no popup does not raise")
+        eq(PF.wanted(p, 5, nil), false, "dict-font: a body that is no string is not")
+        local second = popupOf(def, { { is_html = true, definition = "x", css = "own" }, plain(def) }, 2)
+        eq(PF.wanted(second, def, nil), true, "dict-font: the result shown decides, not the first one")
+    end
+
+    local PM = dofile(PLUGIN_DIR .. "/quran_popupfont.lua")
+    local S = PF.SCRIPTS
+    local fonts = { dir = "/ko/fonts", scripts = S, has_bold = {} }
+    local function settings(off)
+        return { isFalse = function(_, k) return off and k == "popup_script_fonts" end }
+    end
+    local quran = { _is_quran_book = true, settings = settings(false) }
+    -- getting one entry ready
+    do
+        local def = "<p>" .. SAW .. "</p>"
+        local res = plain(def)
+        local p = popupOf(def, { res })
+        local body, css, dir = PM.prepareDict(p, def, "body { margin: 0; }", nil, quran, fonts)
+        eq(body, "<p>" .. AR .. SAW .. "</span></p>", "dict-font: the entry's Arabic gets the span")
+        eq(css:find("body { margin: 0; }\n@font-face", 1, true) ~= nil, true,
+            "dict-font: the font lines come after KOReader's own stylesheet")
+        eq(css:find("noto/NotoNaskhArabic-Regular.ttf", 1, true) ~= nil, true, "dict-font: Noto Naskh Arabic is named")
+        eq(dir, "/ko/fonts", "dict-font: KOReader's fonts folder is the resource folder")
+        eq(rawequal(p.definition, def) and rawequal(res.definition, def), true,
+            "dict-font: the popup and its result keep their own text (the plugin reads it for its buttons)")
+        eq(p.css == nil and p.dictionary_resource_directory == nil and res.css == nil, true,
+            "dict-font: and their own stylesheet and folder")
+        local _b, css2 = PM.prepareDict(p, def, nil, nil, quran, fonts)
+        eq(css2:find("^@font%-face") ~= nil, true, "dict-font: a call without a stylesheet gets one")
+        eq(PM.prepareDict(popupOf("Latin", { plain("Latin") }), "Latin", "c", nil, quran, fonts), nil,
+            "dict-font: an entry without these scripts needs nothing")
+        eq(PM.prepareDict(p, def, "c", nil, { _is_quran_book = true, settings = settings(true) }, fonts), nil,
+            "dict-font: the reader's switch off stops it")
+        -- the root line the plugin reads stays readable in the results
+        local word = "<!-- ref:1:1:1 --><p>root: \226\128\142" .. ALEF .. "-" .. ALEF .. "</p>"
+        local wres = plain(word)
+        local wp = popupOf(word, { wres })
+        local wb = PM.prepareDict(wp, word, nil, nil, quran, fonts)
+        eq(wb:find("<!-- ref:1:1:1 -->", 1, true) == 1, true, "dict-font: the ref comment is passed on as it is")
+        eq(dofile(PLUGIN_DIR .. "/quran_roots.lua").parseRootFromDefinition(wres.definition), ALEF .. ALEF,
+            "dict-font: the root of the result is still read (the drawn copy alone has the span)")
+    end
+    -- the wrapper around the HTML widget's setContent
+    do
+        local saved_hb = package.loaded["ui/widget/htmlboxwidget"]
+        local saved_dq = package.loaded["ui/widget/dictquicklookup"]
+        local saved_ru = package.loaded["apps/reader/readerui"]
+        local saved_ff = package.loaded["quran_popupfont_fonts"]
+        local seen = {}
+        local HB = {}
+        HB.setContent = function(self, body, css, default_font_size, is_xhtml, no_css_fixes, html_resource_directory)
+            seen[#seen + 1] = { body = body, css = css, size = default_font_size, xhtml = is_xhtml,
+                                nofix = no_css_fixes, dir = html_resource_directory }
+            if self.boom and type(body) == "string" and body:find("qpf-", 1, true) then error("engine refused") end
+            return "r1", nil, "r3"
+        end
+        local DQ = {}
+        DQ.__index = DQ
+        package.loaded["ui/widget/htmlboxwidget"] = HB
+        package.loaded["ui/widget/dictquicklookup"] = DQ
+        package.loaded["quran_popupfont_fonts"] = fonts
+        package.loaded["apps/reader/readerui"] = { instance = { quran = quran } }
+        eq(PM.installDict(), true, "dict-font: the wrapper is put in place")
+        local wrapped = HB.setContent
+        eq(PM.installDict(), true, "dict-font: a second install reports it as in place")
+        eq(rawequal(HB.setContent, wrapped), true, "dict-font: and does not wrap twice")
+        local def1, def2 = "<p>" .. ALEF .. "</p>", "<p>" .. SAW .. " two</p>"
+        local r1, r2 = plain(def1), plain(def2)
+        local popup = setmetatable(popupOf(def1, { r1, r2 }), DQ)
+        local box = { dialog = popup }
+        local x1, x2, x3 = HB.setContent(box, def1, "own", 24, false, nil, nil)
+        eq(seen[1].body, "<p>" .. AR .. ALEF .. "</span></p>", "dict-font: the engine gets the first entry with the span")
+        eq(seen[1].dir, "/ko/fonts", "dict-font: and the fonts folder")
+        eq(seen[1].css:find("^own\n@font%-face") ~= nil, true, "dict-font: and the font lines after the popup's stylesheet")
+        eq(seen[1].size == 24 and seen[1].xhtml == false, true, "dict-font: the other values are passed on")
+        eq(x1 == "r1" and x2 == nil and x3 == "r3", true, "dict-font: the widget's own results come back")
+        eq(rawequal(popup.definition, def1) and rawequal(r1.definition, def1), true,
+            "dict-font: the popup's entry is unchanged after drawing")
+        -- the reader steps to the next dictionary: KOReader sets the popup's fields anew
+        popup.dict_index, popup.definition = 2, def2
+        HB.setContent(box, def2, "own", 24, false, nil, nil)
+        eq(seen[2].body, "<p>" .. AR .. SAW .. "</span> two</p>", "dict-font: the next result is handled too")
+        eq(seen[2].dir, "/ko/fonts", "dict-font: with the fonts folder")
+        -- a result whose dictionary has its own stylesheet and folder
+        local r3 = { is_html = true, definition = def1, css = "theirs", dictionary_resource_directory = "/d/res" }
+        popup.results[3] = r3
+        popup.dict_index, popup.definition, popup.css, popup.dictionary_resource_directory = 3, def1, "theirs", "/d/res"
+        HB.setContent(box, def1, "own theirs", 24, false, nil, "/d/res")
+        eq(seen[3].body == def1 and seen[3].css == "own theirs" and seen[3].dir == "/d/res", true,
+            "dict-font: a dictionary with its own look is passed on untouched")
+        popup.css, popup.dictionary_resource_directory = nil, nil
+        popup.dict_index = 1
+        -- other HTML widgets
+        HB.setContent({ dialog = { html = def1 } }, def1, "c", 20, nil, nil, nil)
+        eq(seen[4].body == def1 and seen[4].dir == nil, true, "dict-font: another widget's HTML (a note popup) is untouched")
+        HB.setContent({}, def1, "c", 20, nil, nil, nil)
+        eq(seen[5].body, def1, "dict-font: an HTML widget with no dialog is untouched")
+        -- the switch, the book
+        quran.settings = settings(true)
+        HB.setContent(box, def1, "own", 24, false, nil, nil)
+        eq(seen[6].body == def1 and seen[6].css == "own" and seen[6].dir == nil, true,
+            "dict-font: with the switch off the entry is drawn as KOReader draws it")
+        quran.settings = settings(false)
+        quran._is_quran_book = false
+        HB.setContent(box, def1, "own", 24, false, nil, nil)
+        eq(seen[7].body, def1, "dict-font: another book's dictionary popup is untouched")
+        package.loaded["apps/reader/readerui"] = { instance = nil }
+        HB.setContent(box, def1, "own", 24, false, nil, nil)
+        eq(seen[8].body, def1, "dict-font: a dictionary popup with no book open is untouched")
+        quran._is_quran_book = true
+        package.loaded["apps/reader/readerui"] = { instance = { quran = quran } }
+        -- faults
+        local n = #seen
+        local boom = { dialog = popup, boom = true }
+        local ok_boom = pcall(HB.setContent, boom, def1, "own", 24, false, nil, nil)
+        eq(ok_boom, true, "dict-font: a fault of the engine with the fonts does not reach the popup")
+        eq(#seen == n + 2 and seen[n + 2].body == def1 and seen[n + 2].dir == nil, true,
+            "dict-font: the entry is then drawn again with KOReader's own values")
+        package.loaded["quran_popupfont_fonts"] = { dir = "/x", scripts = 5, has_bold = {} }
+        HB.setContent(box, def1, "own", 24, false, nil, nil)
+        eq(seen[#seen].body, def1, "dict-font: a fault while getting it ready leaves the entry as it was")
+        package.loaded["quran_popupfont_fonts"] = false
+        HB.setContent(box, def1, "own", 24, false, nil, nil)
+        eq(seen[#seen].body, def1, "dict-font: without the fonts folder the entry is left as it was")
+        -- a widget whose setContent this plugin does not know is not wrapped
+        local HB2 = { setContent = function(self, ...) return ... end }
+        package.loaded["ui/widget/htmlboxwidget"] = HB2
+        eq(PM.installDict(), false, "dict-font: a setContent of unknown arguments is not wrapped")
+        local HB3 = { setContent = function(self, body, css, size, is_xhtml, no_css_fixes, resdir) end }
+        package.loaded["ui/widget/htmlboxwidget"] = HB3
+        eq(PM.installDict(), false, "dict-font: nor one whose arguments are named otherwise")
+        local function bare(self, body, css, default_font_size, is_xhtml, no_css_fixes, html_resource_directory) end
+        package.loaded["ui/widget/htmlboxwidget"] = { setContent = loadstring(string.dump(bare, true)) }
+        eq(PM.installDict(), true, "dict-font: a build without argument names: the count of arguments decides")
+        package.loaded["ui/widget/htmlboxwidget"] = {}
+        eq(PM.installDict(), false, "dict-font: an HTML widget without setContent is not wrapped")
+        package.loaded["ui/widget/htmlboxwidget"] = saved_hb
+        package.loaded["ui/widget/dictquicklookup"] = saved_dq
+        package.loaded["apps/reader/readerui"] = saved_ru
+        package.loaded["quran_popupfont_fonts"] = saved_ff
+    end
+    eq(src:find("pcall(mod.installDict)", 1, true) ~= nil, true,
+        "dict-font-wire: the plugin puts the dictionary popup's wrapper in place, inside a pcall")
+end
+
+-- 2026-11-20: the Arabic font by engine (quran_popupfont.lua). KOReader's
+-- older engine (MuPDF 1.27) cuts a vowelled word drawn in Noto Naskh
+-- Arabic into pieces in the text it hands KOReader, so a held word looks up
+-- a piece. At the first popup the module draws a vowelled phrase and counts
+-- the words that come back; where they are cut, the popups give a font to
+-- the two signs of blessing alone and leave everything else to KOReader.
+do
+    local fh = assert(io.open(PLUGIN_DIR .. "/quran_popupfont.lua", "r"))
+    local psrc = fh:read("*a"); fh:close()
+    local a = psrc:find("-- [popup-font]", 1, true)
+    local b = psrc:find("-- [/popup-font]", 1, true)
+    local E = assert(loadstring(psrc:sub(a, b - 1)
+        .. "\nreturn { SCRIPTS = SCRIPTS, PHRASE = TEST_PHRASE, words = wordCount, pageWords = pageWordCount,"
+        .. " whole = keepsWordsWhole, html = testHtml, scriptsFor = scriptsFor, wrap = wrapScripts }\n"))()
+    local NASKH = "noto/NotoNaskhArabic-Regular.ttf"
+    local SAW, SWT, ALEF, KA_BN, KA_DV = "\239\183\186", "\239\183\187", "\216\167", "\224\166\149", "\224\164\149"
+    local function line(...) local l = {} for _i, w in ipairs({ ... }) do l[#l + 1] = { word = w } end return l end
+    eq(E.words(E.PHRASE), 4, "engine-font: the test phrase has four words")
+    eq(E.PHRASE:find("\219\161", 1, true) ~= nil and E.PHRASE:find("\217\176", 1, true) ~= nil, true,
+        "engine-font: it carries the Quran's sukun and a superscript alef")
+    eq(E.whole({ line("a", "b", "c", "d") }, E.PHRASE), true, "engine-font: four words back: kept whole")
+    eq(E.whole({ line("a", "b"), line("c", "d") }, E.PHRASE), true, "engine-font: on two lines counts the same")
+    eq(E.whole({ line("a1", "a2", "b", "c1", "c2", "c3", "d1", "d2") }, E.PHRASE), false,
+        "engine-font: eight pieces back (MuPDF 1.27): cut")
+    eq(E.whole({ line("a", "b", "c") }, E.PHRASE), false, "engine-font: a word lost: not whole")
+    eq(E.whole({ line("a", " ", "b", "c", "d") }, E.PHRASE), true, "engine-font: a blank word box does not count")
+    eq(E.whole({}, E.PHRASE), false, "engine-font: nothing back: not whole")
+    eq(E.whole(nil, E.PHRASE), false, "engine-font: no page text: not whole")
+    eq(E.whole({ { "odd" }, line("a", "b", "c", "d") }, E.PHRASE), true, "engine-font: an odd entry is skipped")
+    eq(E.whole({ line("a") }, ""), false, "engine-font: an empty phrase proves nothing")
+    local th = E.html(E.PHRASE, NASKH)
+    eq(th:find("url('" .. NASKH .. "')", 1, true) ~= nil and th:find(E.PHRASE, 1, true) ~= nil, true,
+        "engine-font: the test page names Noto Naskh Arabic by its path in the fonts folder and holds the phrase")
+    local whole_list, cut_list = E.scriptsFor(E.SCRIPTS, true), E.scriptsFor(E.SCRIPTS, false)
+    eq(rawequal(whole_list, E.SCRIPTS), true, "engine-font: words kept whole: every script as before")
+    eq(whole_list[1].file, NASKH, "engine-font: Arabic in Noto Naskh Arabic there")
+    eq(#cut_list, 1, "engine-font: words cut: one entry only")
+    eq(cut_list[1].class == "qpf-ar" and cut_list[1].file == NASKH, true,
+        "engine-font: the Arabic entry, in a font that has the two signs")
+    eq(#cut_list[1].ranges == 1 and cut_list[1].ranges[1][1] == 0xFDFA and cut_list[1].ranges[1][2] == 0xFDFB, true,
+        "engine-font: covering the two signs of blessing alone")
+    eq(#E.SCRIPTS[1].ranges, 5, "engine-font: the module's own table is not changed")
+    local function names(list)
+        local t = {}
+        for _i, s in ipairs(list) do t[#t + 1] = s.class end
+        return table.concat(t, ",")
+    end
+    eq(names(cut_list), "qpf-ar", "engine-font: Bengali and Devanagari are left to KOReader there")
+    local AR = '<span class="qpf-ar">'
+    eq(E.wrap("<p>" .. ALEF .. " " .. SAW .. " " .. ALEF .. "</p>", cut_list),
+        "<p>" .. ALEF .. " " .. AR .. SAW .. "</span> " .. ALEF .. "</p>",
+        "engine-font: words cut: the sign alone gets the span, the Arabic beside it is untouched")
+    eq(E.wrap(ALEF .. SAW .. SWT, cut_list), ALEF .. AR .. SAW .. SWT .. "</span>",
+        "engine-font: both signs, even written straight after a letter")
+    do
+        local plain = "<p>" .. ALEF .. " " .. KA_BN .. " " .. KA_DV .. " Latin</p>"
+        local out, list = E.wrap(plain, cut_list)
+        eq(rawequal(out, plain) and #list == 0, true,
+            "engine-font: an entry without the signs comes back as the very same string")
+    end
+    eq(E.wrap(KA_BN .. " " .. KA_DV, whole_list) ~= KA_BN .. " " .. KA_DV, true,
+        "engine-font: where words stay whole, Bengali and Devanagari still get their spans")
+
+    -- the engine test in the module, with a stand-in for KOReader's MuPDF binding
+    local PM = dofile(PLUGIN_DIR .. "/quran_popupfont.lua")
+    local keep = {}
+    for _i, k in ipairs({ "ffi/mupdf", "quran_popupfont_whole", "quran_popupfont_test_ms", "quran_popupfont_fonts",
+                          "libs/libkoreader-lfs", "ffi/util", "apps/reader/readerui" }) do
+        keep[k] = package.loaded[k]
+    end
+    local calls, closed, mode = 0, 0, "whole"
+    local seen = {}
+    package.loaded["ffi/mupdf"] = {
+        openDocumentFromText = function(html, magic, dir)
+            calls = calls + 1
+            seen.html, seen.magic, seen.dir = html, magic, dir
+            if mode == "boom" then error("cannot open") end
+            return {
+                layoutDocument = function() end,
+                openPage = function()
+                    return {
+                        getPageText = function()
+                            if mode == "badpage" then error("no text") end
+                            if mode == "cut" then return { line("a1", "a2", "b", "c1", "c2", "c3", "d1", "d2") } end
+                            return { line("a", "b", "c", "d") }
+                        end,
+                        close = function() end,
+                    }
+                end,
+                close = function() closed = closed + 1 end,
+            }
+        end,
+    }
+    package.loaded["quran_popupfont_whole"] = nil
+    eq(PM.engineKeepsWords("/ko/fonts"), true, "engine-font: an engine that keeps the words whole says so")
+    eq(seen.dir == "/ko/fonts" and seen.magic == "html" and seen.html:find(NASKH, 1, true) ~= nil, true,
+        "engine-font: the test draws Noto Naskh Arabic from KOReader's fonts folder")
+    eq(package.loaded["quran_popupfont_whole"], true, "engine-font: the answer is kept for the session")
+    PM.engineKeepsWords("/ko/fonts")
+    eq(calls, 1, "engine-font: and the engine is asked only once")
+    package.loaded["quran_popupfont_whole"] = nil
+    mode = "cut"
+    eq(PM.engineKeepsWords("/ko/fonts"), false, "engine-font: an engine that cuts the words says so")
+    package.loaded["quran_popupfont_whole"] = nil
+    mode = "boom"
+    eq(PM.engineKeepsWords("/ko/fonts"), false, "engine-font: a test that cannot run counts as cutting")
+    package.loaded["quran_popupfont_whole"] = nil
+    mode = "badpage"
+    local closed_before = closed
+    eq(PM.engineKeepsWords("/ko/fonts"), false, "engine-font: a page that cannot be read counts as cutting")
+    eq(closed, closed_before + 1, "engine-font: the test document is closed all the same")
+    package.loaded["quran_popupfont_whole"] = nil
+    package.loaded["ffi/mupdf"] = nil
+    eq(PM.engineKeepsWords("/ko/fonts"), false, "engine-font: no MuPDF binding counts as cutting")
+
+    -- both popups take the same choice from the fonts folder
+    package.loaded["libs/libkoreader-lfs"] = { attributes = function() return "file" end }
+    package.loaded["ffi/util"] = { realpath = function() return "/ko/fonts" end }
+    local quran = { _is_quran_book = true, settings = { isFalse = function() return false end } }
+    package.loaded["apps/reader/readerui"] = { instance = { quran = quran } }
+    local function dictPopup(def)
+        return { is_html = true, definition = def, results = { { is_html = true, definition = def } }, dict_index = 1 }
+    end
+    -- an engine that keeps words whole: Arabic runs in Noto Naskh Arabic, both popups
+    package.loaded["ffi/mupdf"] = keep["ffi/mupdf"]
+    package.loaded["quran_popupfont_whole"] = true
+    package.loaded["quran_popupfont_fonts"] = nil
+    do
+        local note = { html = "<p>" .. ALEF .. "</p>" }
+        eq(PM.prepare(note), "/ko/fonts", "engine-font: words whole: the note popup's Arabic gets the fonts folder")
+        eq(note.html == "<p>" .. AR .. ALEF .. "</span></p>" and note.css:find(NASKH, 1, true) ~= nil, true,
+            "engine-font: words whole: the note popup's Arabic run is in Noto Naskh Arabic")
+        local def = "<p>" .. ALEF .. "</p>"
+        local body, css = PM.prepareDict(dictPopup(def), def, nil, nil)
+        eq(body == "<p>" .. AR .. ALEF .. "</span></p>" and css:find(NASKH, 1, true) ~= nil, true,
+            "engine-font: words whole: the dictionary popup's Arabic run too")
+    end
+    -- an engine that cuts words: the two signs alone, both popups
+    package.loaded["quran_popupfont_whole"] = false
+    package.loaded["quran_popupfont_fonts"] = nil
+    do
+        local note = { html = "<p>" .. ALEF .. "</p>" }
+        eq(PM.prepare(note), nil, "engine-font: words cut: a note without the signs needs nothing")
+        eq(note.html == "<p>" .. ALEF .. "</p>" and note.css == nil, true,
+            "engine-font: words cut: and is left exactly as KOReader gives it")
+        local note2 = { html = "<p>" .. ALEF .. " " .. SAW .. "</p>" }
+        eq(PM.prepare(note2), "/ko/fonts", "engine-font: words cut: a note with a sign gets the fonts folder")
+        eq(note2.html == "<p>" .. ALEF .. " " .. AR .. SAW .. "</span></p>" and note2.css:find(NASKH, 1, true) ~= nil, true,
+            "engine-font: words cut: only the sign is wrapped, in Noto Naskh Arabic")
+        eq(note2.css:find("Bengali", 1, true) == nil and note2.css:find("Devanagari", 1, true) == nil, true,
+            "engine-font: words cut: no Bengali or Devanagari font is named")
+        local def = "<p>" .. ALEF .. " " .. KA_BN .. "</p>"
+        eq(PM.prepareDict(dictPopup(def), def, "c", nil), nil,
+            "engine-font: words cut: a dictionary entry without the signs is passed on untouched")
+        local def2 = "<p>" .. ALEF .. " " .. SWT .. "</p>"
+        local body = PM.prepareDict(dictPopup(def2), def2, "c", nil)
+        eq(body, "<p>" .. ALEF .. " " .. AR .. SWT .. "</span></p>",
+            "engine-font: words cut: in a dictionary entry too, only the sign is wrapped")
+    end
+    for k, v in pairs(keep) do package.loaded[k] = v end
+    for _i, k in ipairs({ "quran_popupfont_whole", "quran_popupfont_test_ms", "quran_popupfont_fonts" }) do
+        if keep[k] == nil then package.loaded[k] = nil end
+    end
+end
+
 print("ALL HELPER TESTS PASS")

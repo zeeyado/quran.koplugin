@@ -206,8 +206,9 @@ local function guardOn(quran)
     return not (quran.settings and quran.settings:isFalse("style_guard"))
 end
 
---- The switch of the note popup's fonts (quran_popupfont.lua reads the
---- same setting at every popup); on unless the reader turned it off.
+--- The switch of the popups' fonts, note popup and dictionary popup alike
+--- (quran_popupfont.lua reads the same setting at every popup); on unless
+--- the reader turned it off.
 local function popupFontsOn(quran)
     return not (quran.settings and quran.settings:isFalse("popup_script_fonts"))
 end
@@ -548,8 +549,8 @@ function M.menuItem(quran)
                 end,
             },
             {
-                text = _("Note popups: Arabic, Bengali and Hindi in their own fonts"),
-                help_text = _("KOReader draws a note popup in Noto Sans and takes Arabic, Urdu, Persian, Bengali and Hindi letters from a fallback font; two Arabic signs of blessing show as empty boxes. With this on, those scripts get the fonts KOReader ships for them (Noto Naskh Arabic, Noto Sans Bengali, Noto Sans Devanagari), in the note popups of a Quran book only."),
+                text = _("Popups: Arabic, Bengali and Hindi in their own fonts"),
+                help_text = _("KOReader draws a note popup, and a dictionary entry shown as HTML, in Noto Sans and takes Arabic, Urdu, Persian, Bengali and Hindi letters from a fallback font; two Arabic signs of blessing show as empty boxes. With this on, those scripts get the fonts KOReader ships for them (Noto Naskh Arabic, Noto Sans Bengali, Noto Sans Devanagari), while a Quran book is open. On KOReader's older engine only the two signs of blessing are given a font, because a font change there cuts held words into pieces. A dictionary that brings its own stylesheet or its own resource folder keeps its own look."),
                 checked_func = function() return popupFontsOn(quran) end,
                 callback = function()
                     quran.settings:saveSetting("popup_script_fonts", not popupFontsOn(quran))
