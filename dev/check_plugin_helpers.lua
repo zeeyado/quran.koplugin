@@ -2950,6 +2950,10 @@ eq(idby[2], 2, "idx: per-surah item count")
 local fidx = io.open(DATA_ROOT .. "/output/stardict/quran_qpc_en.idx", "rb")
 if fidx then
     local blob = fidx:read("*a"); fidx:close()
+    -- 111546 since 2026-11-20: +66 word entries, the Quran text in the
+    -- King Fahd Complex's newest spelling (Hafs data v2.0: the word kalla
+    -- without its stretching character; Warsh data v2.1). The spellings
+    -- of the books made before stay headwords (43 more, none less).
     -- 111480 since 2026-11-17: +14,415 entries for the words the entries
     -- themselves show (every lemma under its own spelling and under
     -- "lemma:" plus the lemma, every root, every grammar term), so that a
@@ -2959,7 +2963,7 @@ if fidx then
     -- (KOReader selects the sign as a word of its own). 97041 since the
     -- 2026-07-18 Warsh synonym layer (+25,642 headwords in the KFGQPC Warsh
     -- EPUB encoding; was 71399 after the L2 lemma rebuild).
-    eq(#IDX.parse(blob), 111480, "idx: real word-dict idx fully parsed")
+    eq(#IDX.parse(blob), 111546, "idx: real word-dict idx fully parsed")
 end
 local aidx = io.open((os.getenv("HOME") or "")
     .. "/Library/Application Support/koreader/data/dict/stardict/"
