@@ -73,15 +73,42 @@ margin is too small, the plugin asks once (with the guard's switch on).
 The Setup menu shows the open book's margins and sets what they need on a
 tap, with one layout.
 
+The page turns (2026-11-21). KOReader turns pages left to right unless
+its switch "Invert page turn taps and swipes" is on; it never reads the
+book's own direction (ours say right to left). A book takes its own saved
+switch, else the reader's default, and a mirrored (right-to-left)
+interface turns the taps round once more (ReaderView). So, in the same
+step and under the same rules: a Quran book with no switch of its own
+that would turn its pages left to right gets the value that turns them
+right to left, in its own settings. No layout is involved. The check
+after loading does the same through KOReader's own event. A switch the
+book already has saved (every book KOReader has opened has one) is never
+touched. The Setup menu shows the open book's page turns and switches
+them on a tap.
+
+The notice (2026-11-21) is a short list: one line for each thing that was
+done, and one closing line.
+
 "One of ours" is narrower than the plugin's book detection: a subject
 that is exactly "Quran" (the line our builder writes), or a book the
 detection knows by its structure alone. A book that merely mentions the
 Quran in its subject or description is left to its reader.
 
 The guard only ever switches the style and the fonts ON, sets an
-inherited weight to 0 and raises inherited margins that are too small,
-only in the book's own settings, and never changes the reader's defaults.
-Margins are only ever raised, never lowered.
+inherited weight to 0, raises inherited margins that are too small and
+sets inherited left-to-right page turns to right to left, only in the
+book's own settings, and never changes the reader's defaults. The guard
+never lowers a margin.
+
+"Set this book up again" (Setup menu, 2026-11-21) does for the open Quran
+book what the guard does for a new one, as things are now: style and
+fonts on, font weight 0, the margins a new book would get now (the
+reader's default margins, raised for the top bar and for KOReader's page
+numbers where they are shown), page turns right to left. It also lowers a
+margin that is larger than that, because the reader asked for it. It
+lists what it would change and asks first; everything is applied with one
+layout (or one reopening, when the style was off). The bottom margin is
+not touched.
 
 Check 2, gestures: the screen lives in quran_gestures.lua; this file only
 gives it a row in the Setup menu.
@@ -118,6 +145,10 @@ local LABELS_KEY = "pagemap_show_page_labels"
 local BAR_ROOM = 10
 -- The largest margin KOReader's margin menu offers
 local MARGIN_MAX = 140
+-- KOReader's per-book key for "Invert page turn taps and swipes" (true:
+-- the pages turn the other way round), saved with every book it opens;
+-- the reader's default has the same name
+local TURNS_KEY = "inverse_reading_order"
 -- Our mark in the book's own settings: the guard has seen this book
 local FLAG = "quran_style_guard"
 
@@ -274,6 +305,88 @@ local function marginPlan(top, fit_top, sides, fit_side)
     return t, s
 end
 
+-- Do the pages turn right to left? They do when KOReader's switch
+-- ("Invert page turn taps and swipes") differs from the interface's
+-- direction: a mirrored (right-to-left) interface turns the taps round
+-- already (ReaderView:getTapZones). `inverse` and `mirrored` are KOReader's
+-- two values; anything but true counts as off.
+local function rtlTurns(inverse, mirrored)
+    return (inverse == true) ~= (mirrored == true)
+end
+
+-- The value of KOReader's switch that turns the pages right to left
+-- (`rtl` true) or left to right, in an interface that is mirrored or not
+local function turnsValue(rtl, mirrored)
+    return (rtl == true) ~= (mirrored == true)
+end
+
+-- The switch a book would INHERIT, when it turns the pages left to right:
+-- the value that turns them right to left. nil when there is nothing to
+-- do: the book has a switch of its own saved (KOReader saves one with
+-- every book it opens), or the reader's default (`default`, true: on)
+-- already turns them right to left.
+local function inheritedTurns(saved, default, mirrored)
+    if saved ~= nil then return nil end
+    if rtlTurns(default, mirrored) then return nil end
+    return turnsValue(true, mirrored)
+end
+
+-- What a NEW Quran book would get now, the way the guard sets one up:
+-- style and fonts on, font weight 0, the reader's default top margin (else
+-- KOReader's stock one) raised to what the top bar needs while it is on
+-- (`fit_top`), the reader's default side margins (else the stock pair)
+-- raised where KOReader's page numbers in the margin are shown and need
+-- more (`fit_side`), and page turns right to left.
+-- o = { default_top, stock_top, fit_top, default_sides, stock_sides,
+--       fit_side, mirrored }
+-- Returns { css, fonts, weight, top, sides = { left, right }, inverse }
+-- (top or sides nil when they cannot be known).
+local function newBookSetup(o)
+    local top = (type(o.default_top) == "number") and o.default_top or o.stock_top
+    if type(top) ~= "number" then top = nil end
+    if top ~= nil and o.fit_top ~= nil and top < o.fit_top then top = o.fit_top end
+    local sides = marginPair(o.default_sides) or marginPair(o.stock_sides)
+    if sides and o.fit_side ~= nil then sides = raisedSides(sides, o.fit_side) end
+    return { css = 1, fonts = 1, weight = 0, top = top, sides = sides,
+             inverse = turnsValue(true, o.mirrored) }
+end
+
+-- What setting the open book up again would change: `now` = { css,
+-- fonts, weight, top, sides = { left, right }, inverse, mirrored } (the
+-- open book; `inverse` nil when unknown), `want` = newBookSetup(...).
+-- Returns nil when nothing would change, else { style = true (style or
+-- fonts off), weight = <the book's weight>, top = <now>, top_to = <new>,
+-- sides = <now pair>, sides_to = <new pair>, turns = <the switch's new
+-- value>, layout = true when KOReader lays the book out again }. A margin
+-- larger than a new book would get is lowered (the reader asked for it).
+local function setupChanges(now, want)
+    local ch = {}
+    if not styleOn(now.css, now.fonts) then ch.style = true end
+    local w = (type(now.weight) == "number") and now.weight or 0
+    if w ~= want.weight then ch.weight = w end
+    if want.top ~= nil and type(now.top) == "number" and now.top ~= want.top then
+        ch.top, ch.top_to = now.top, want.top
+    end
+    local s = marginPair(now.sides)
+    if want.sides ~= nil and s ~= nil and not sameSides(s, want.sides) then
+        ch.sides, ch.sides_to = s, { want.sides[1], want.sides[2] }
+    end
+    if now.inverse ~= nil and (now.inverse == true) ~= (want.inverse == true) then
+        ch.turns = want.inverse == true
+    end
+    ch.layout = (ch.style or ch.weight ~= nil or ch.top ~= nil or ch.sides ~= nil) and true or nil
+    if ch.layout == nil and ch.turns == nil then return nil end
+    return ch
+end
+
+-- KOReader switches "Sync T/B Margins" off when a reader gives the top and
+-- bottom margins different values (ReaderTypeset). The value to save for
+-- it after the top margin became `top`: 0, or nil to leave it.
+local function syncAfter(sync, top, bottom)
+    if sync == 1 and top ~= bottom then return 0 end
+    return nil
+end
+
 -- The package file's path, from META-INF/container.xml
 local function containerOpfPath(xml)
     if type(xml) ~= "string" then return nil end
@@ -294,24 +407,27 @@ end
 
 -- What to do before a book is loaded.
 --   "skip": nothing (guard off, a paged document, a book seen before, or
---           a book that will open with both switches on and with no
---           inherited weight)
+--           a book that will open with both switches on, with no
+--           inherited weight, margins or left-to-right page turns)
 --   "fix":  one of ours and it would open with the style or fonts off,
---           with an inherited font weight, or with inherited margins too
---           small for the top bar or for the page numbers in the margin
+--           with an inherited font weight, with inherited margins too
+--           small for the top bar or for the page numbers in the margin,
+--           or with inherited left-to-right page turns
 --   "peek": it would open that way and KOReader holds no metadata
 --           for it yet: look inside the file to see whether it is ours
 -- o = { guard_on, paged, flag, saved_css, saved_fonts, default_css,
 --       default_fonts, saved_weight, default_weight, saved_top,
 --       default_top, stock_top, fit_top, saved_sides, default_sides,
---       stock_sides, fit_side, props }
+--       stock_sides, fit_side, saved_turns, default_turns, mirrored,
+--       props }
 local function earlyPlan(o)
     if not o.guard_on or o.paged or o.flag ~= nil then return "skip" end
     if styleOn(effective(o.saved_css, o.default_css),
                effective(o.saved_fonts, o.default_fonts))
         and inheritedWeight(o.saved_weight, o.default_weight) == nil
         and inheritedTop(o.saved_top, o.default_top, o.stock_top, o.fit_top) == nil
-        and inheritedSides(o.saved_sides, o.default_sides, o.stock_sides, o.fit_side) == nil then
+        and inheritedSides(o.saved_sides, o.default_sides, o.stock_sides, o.fit_side) == nil
+        and inheritedTurns(o.saved_turns, o.default_turns, o.mirrored) == nil then
         return "skip"
     end
     if type(o.props) == "table" then
@@ -325,33 +441,40 @@ end
 --             reopen it asked for): tell the reader, once
 --   "mark":   one of ours, first meeting, both switches on: remember it
 --   "weight": one of ours, first meeting, both switches on, but the book
---             took an inherited font weight: set it to 0 (no reopening)
+--             took an inherited font weight: set it to 0 (no reopening),
+--             and the page turns too when they need it
+--   "turns":  the same, with only left-to-right page turns to set
 --   "fix":    one of ours, first meeting, style or fonts off: switch on
 --             and open the book again
 --   "skip":   seen before, not ours, or the guard is off
--- `weight` = inheritedWeight(...) for the open book (nil: nothing to do)
-local function readyPlan(flag, css, fonts, guard_on, ours, weight)
+-- `weight` = inheritedWeight(...) for the open book (nil: nothing to do),
+-- `turns` = inheritedTurns(...) for it (nil: nothing to do)
+local function readyPlan(flag, css, fonts, guard_on, ours, weight, turns)
     if type(flag) == "table" and flag.notice then return "notice" end
     if flag ~= nil or not ours then return "skip" end
     if styleOn(css, fonts) then
         if weight ~= nil and guard_on then return "weight" end
+        if turns ~= nil and guard_on then return "turns" end
         return "mark"
     end
     return guard_on and "fix" or "skip"
 end
 
--- What the notice says: the style part, the weight part, the margin
--- parts, or several. `flag` is the mark of a fixed book ({ style = true,
--- weight = <old>, top = <old>, top_to = <new>, sides = <old pair>,
--- sides_to = <new pair> }); a mark from before the weight was guarded
--- names none of them and means the style. `style_ok`, `weight_ok`,
--- `top_ok`, `sides_ok`: is it still true now?
-local function noticeParts(flag, style_ok, weight_ok, top_ok, sides_ok)
-    local style = flag.style or (flag.weight == nil and flag.top == nil and flag.sides == nil)
+-- What the notice says: the style line, the weight line, the margin
+-- lines, the page turns line, or several. `flag` is the mark of a fixed
+-- book ({ style = true, weight = <old>, top = <old>, top_to = <new>,
+-- sides = <old pair>, sides_to = <new pair>, turns = true }); a mark from
+-- before the weight was guarded names none of them and means the style.
+-- `style_ok`, `weight_ok`, `top_ok`, `sides_ok`, `turns_ok`: is it still
+-- true now?
+local function noticeParts(flag, style_ok, weight_ok, top_ok, sides_ok, turns_ok)
+    local style = flag.style
+        or (flag.weight == nil and flag.top == nil and flag.sides == nil and not flag.turns)
     return (style and style_ok) and true or false,
         (flag.weight ~= nil and weight_ok) and flag.weight or nil,
         (flag.top ~= nil and flag.top_to ~= nil and top_ok) and flag.top or nil,
-        (flag.sides ~= nil and flag.sides_to ~= nil and sides_ok) and flag.sides or nil
+        (flag.sides ~= nil and flag.sides_to ~= nil and sides_ok) and flag.sides or nil,
+        (flag.turns and turns_ok) and true or false
 end
 -- [/style-guard]
 
@@ -372,6 +495,21 @@ end
 local function barOn(quran)
     -- the same test as LuaSettings:isTrue
     return quran.settings ~= nil and quran.settings:readSetting("show_header_overlay") == true
+end
+
+--- Is KOReader's interface mirrored (a right-to-left language)? Then its
+--- taps are turned round already. false when it cannot be read.
+local function mirroredUI()
+    local ok, BD = pcall(require, "ui/bidi")
+    if not (ok and type(BD) == "table" and type(BD.mirroredUILayout) == "function") then return false end
+    return BD.mirroredUILayout() == true
+end
+
+--- The reader's default for "Invert page turn taps and swipes", as
+--- KOReader reads it (G_reader_settings:isTrue)
+local function defaultTurns()
+    local G = rawget(_G, "G_reader_settings")   -- KOReader's global
+    return G ~= nil and G:readSetting(TURNS_KEY) == true
 end
 
 --- KOReader's stock value of a book option ("t_page_margin": 15,
@@ -525,6 +663,7 @@ function M.beforeLoad(quran, doc_settings, document)
     end
     local stock_top = stockOption("t_page_margin", 15)
     local stock_sides = stockOption("h_page_margins", { 10, 10 })
+    local mirrored = mirroredUI()
     local plan = earlyPlan({
         guard_on = guardOn(quran),
         paged = paged,
@@ -543,6 +682,9 @@ function M.beforeLoad(quran, doc_settings, document)
         default_sides = G and G:readSetting(SIDES_KEY),
         stock_sides = stock_sides,
         fit_side = fit_side,
+        saved_turns = doc_settings:readSetting(TURNS_KEY),
+        default_turns = defaultTurns(),
+        mirrored = mirrored,
         props = doc_settings:readSetting("doc_props"),
     })
     if plan == "peek" then
@@ -559,9 +701,13 @@ function M.beforeLoad(quran, doc_settings, document)
     local sides = inheritedSides(doc_settings:readSetting(SIDES_KEY),
         G and G:readSetting(SIDES_KEY), stock_sides, fit_side)
     local sides_to = sides and raisedSides(sides, fit_side) or nil
+    local turns = inheritedTurns(doc_settings:readSetting(TURNS_KEY), defaultTurns(), mirrored)
     doc_settings:saveSetting(STYLE_KEY, 1)
     doc_settings:saveSetting(FONTS_KEY, 1)
     if weight ~= nil then doc_settings:saveSetting(WEIGHT_KEY, 0) end
+    -- KOReader reads it when the book's settings are read, after this
+    -- (ReaderView:onReadSettings); nothing is laid out for it
+    if turns ~= nil then doc_settings:saveSetting(TURNS_KEY, turns) end
     if top ~= nil then
         doc_settings:saveSetting(TOP_KEY, fit_top)
         -- With "Sync T/B Margins" on, the next change of either margin
@@ -580,6 +726,7 @@ function M.beforeLoad(quran, doc_settings, document)
         style = style_off or nil, weight = weight,
         top = top, top_to = top and fit_top or nil,
         sides = sides, sides_to = sides_to,
+        turns = (turns ~= nil) or nil,
     })
     if style_off then
         -- A page cache built while the style was off would bring the old
@@ -601,6 +748,9 @@ function M.beforeLoad(quran, doc_settings, document)
             .. " set to " .. sides_to[1] .. "," .. sides_to[2]
             .. " before loading (room for the page numbers in the margin)", document.file)
     end
+    if turns ~= nil then
+        logger.info("quran.koplugin: style guard: page turns set to right to left before loading", document.file)
+    end
 end
 
 -- A pair of side margins in a sentence: "10", or "10 and 20"
@@ -609,43 +759,61 @@ local function pairWords(p)
     return string.format(_("%d and %d"), p[1], p[2])
 end
 
--- Tell the reader what was done: the style part, the weight part (with
--- the weight the book would have taken), the margin parts (with the
--- margins the book would have taken and the ones it got), or several.
-local function showNotice(style, weight, top, top_to, sides, sides_to)
-    local parts = {}
+-- One line of a list in a notice or a question: a bullet (U+2022) first
+local function bullet(text)
+    return "\226\128\162 " .. text
+end
+
+-- What the plugin did to a new book, as a short list: one line for each
+-- thing done (the weight with the default the book would have taken, the
+-- margins with what they are now), and a closing line; with the page
+-- turns, the closing line first says where the next page is. nil when
+-- there is nothing to say.
+local function noticeText(style, weight, top_to, sides_to, turns)
+    local lines = {}
     if style then
-        parts[#parts + 1] = _("This Quran book needs its own style and fonts. They were off, so the Quran plugin switched them on for this book.")
-            .. "\n\n" .. _("If you switch them off again (bottom menu, last tab), the plugin leaves it that way.")
+        lines[#lines + 1] = bullet(_("style and fonts: on (your default: off)"))
     end
     if weight ~= nil then
-        parts[#parts + 1] = string.format(
-            _("Your default font weight is %s. The Quran font has one weight, and any other makes its lines thinner or thicker than they are drawn. So the Quran plugin set the weight to 0 for this book."),
-            weightText(weight))
-            .. "\n\n" .. _("If you set another weight for this book (bottom menu, Font Weight), the plugin leaves it that way.")
+        lines[#lines + 1] = bullet(string.format(_("font weight: 0 (your default: %s)"), weightText(weight)))
     end
-    local margins = false
-    if top ~= nil and top_to ~= nil then
-        parts[#parts + 1] = string.format(
-            _("The Quran plugin's top bar needs room above the text. With your top margin of %d it would touch the first line, so the plugin set the top margin to %d for this book."),
-            top, top_to)
-        margins = true
+    if top_to ~= nil then
+        lines[#lines + 1] = bullet(string.format(_("top margin: %d, for the top bar"), top_to))
     end
-    if sides ~= nil and sides_to ~= nil then
-        parts[#parts + 1] = string.format(
-            _("KOReader's page numbers in the margin need room beside the text. With your side margins of %s they would cover the ends of lines, so the plugin set the side margins to %s for this book."),
-            pairWords(sides), pairWords(sides_to))
-        margins = true
+    if sides_to ~= nil then
+        lines[#lines + 1] = bullet(string.format(_("side margins: %s, for the page numbers"), pairWords(sides_to)))
     end
-    if margins then
-        parts[#parts] = parts[#parts] .. "\n\n"
-            .. _("If you set other margins for this book (bottom menu), the plugin leaves them that way.")
+    if turns then
+        lines[#lines + 1] = bullet(_("page turns: right to left"))
     end
-    if #parts == 0 then return end
-    local UIManager = require("ui/uimanager")
+    if #lines == 0 then return nil end
+    local closing = _("Once per book. What you change yourself stays. Quran menu > Setup shows all of it.")
+    if turns then closing = _("The next page is a tap on the left side.") .. " " .. closing end
+    return _("The Quran plugin set this book up:") .. "\n\n" .. table.concat(lines, "\n") .. "\n\n" .. closing
+end
+
+-- The notice's box: wider than KOReader's usual one and without its icon,
+-- so that each line of the list stands on one line of the screen. The
+-- plain box when the screen cannot be read.
+local function noticeBox(text)
     local InfoMessage = require("ui/widget/infomessage")
+    local ok, width = pcall(function()
+        return math.floor(require("device").screen:getWidth() * 0.85)
+    end)
+    if ok and type(width) == "number" and width > 0 then
+        return InfoMessage:new{ text = text, show_icon = false, width = width }
+    end
+    return InfoMessage:new{ text = text }
+end
+
+-- Tell the reader what was done, once the book's start-up has run to its
+-- end (noticeText says what)
+local function showNotice(style, weight, top_to, sides_to, turns)
+    local text = noticeText(style, weight, top_to, sides_to, turns)
+    if text == nil then return end
+    local UIManager = require("ui/uimanager")
     UIManager:nextTick(function()
-        UIManager:show(InfoMessage:new{ text = table.concat(parts, "\n\n") })
+        UIManager:show(noticeBox(text))
     end)
 end
 
@@ -663,32 +831,39 @@ local function reopenedBooks()
     return t
 end
 
---- Switch both on for the open book and open it again, so KOReader builds
---- its pages with the style on from the start. Used by the check after
---- loading (automatic = true) and by the Setup menu's row.
---- @return "reopening" (the book is about to be opened again), "saved"
---- (switched on in the book's settings; the page shows it at the next
---- opening) or false (no book)
-function M.switchOn(quran, automatic)
+--- The left-to-right page turns the open book would keep: the switch's
+--- value that turns them right to left, or nil (nothing to do: the book
+--- has a switch of its own saved, it turns right to left already, or no
+--- reader view is there to ask). After loading, the view holds what the
+--- book took: its own switch or the reader's default.
+local function openTurns(ui)
+    if not (ui and ui.view and ui.doc_settings) then return nil end
+    return inheritedTurns(ui.doc_settings:readSetting(TURNS_KEY), ui.view.inverse_reading_order, mirroredUI())
+end
+
+--- Turn the open book's pages right to left (`rtl` true) or left to right,
+--- through KOReader's own event (ReaderView:onToggleReadingOrder: it sets
+--- the tap zones up again and shows its own short note; the book's
+--- settings keep it at closing). Nothing is laid out.
+--- @return true when the event was sent, false when there is no book
+function M.setTurns(quran, rtl)
     local ui = quran.ui
-    local doc, doc_settings = ui and ui.document, ui and ui.doc_settings
-    if not (doc and doc_settings and doc.configurable) then return false end
-    -- the automatic fix takes an inherited weight along (the book is
-    -- about to be opened again anyway); the menu's row leaves it alone
-    local weight = automatic and inheritedWeight(
-        doc_settings:readSetting(WEIGHT_KEY), doc.configurable.font_base_weight) or nil
-    doc.configurable.embedded_css = 1
-    doc.configurable.embedded_fonts = 1
-    doc_settings:saveSetting(STYLE_KEY, 1)
-    doc_settings:saveSetting(FONTS_KEY, 1)
-    if weight ~= nil then
-        doc.configurable.font_base_weight = 0
-        doc_settings:saveSetting(WEIGHT_KEY, 0)
-    end
-    doc_settings:saveSetting(FLAG, { state = "fixed", notice = true, style = true, weight = weight })
+    if not (ui and ui.document and ui.view) then return false end
+    local Event = require("ui/event")
+    ui:handleEvent(Event:new("ToggleReadingOrder", turnsValue(rtl, mirroredUI())))
+    logger.info("quran.koplugin: setup: page turns set to " .. (rtl and "right to left" or "left to right"),
+        ui.document.file)
+    return true
+end
+
+--- Open the book again, so that KOReader builds its pages afresh from its
+--- settings (the cache built before is dropped). One automatic reopen per
+--- book and session (`automatic`); the reader's own tap always reopens.
+--- @return "reopening" or "saved" (no reopen: the settings take effect at
+--- the next opening)
+local function reopenBook(ui, doc, automatic)
     local reopened = reopenedBooks()
     if type(ui.reloadDocument) ~= "function" or (automatic and reopened[doc.file]) then
-        logger.info("quran.koplugin: style guard: embedded style and fonts switched on for the next opening", doc.file)
         return "saved"
     end
     reopened[doc.file] = true
@@ -699,13 +874,55 @@ function M.switchOn(quran, automatic)
             doc:invalidateCacheFile()
         end
     end)
-    logger.info("quran.koplugin: style guard: embedded style and fonts switched on, reopening", doc.file)
     local UIManager = require("ui/uimanager")
     UIManager:nextTick(function()
         -- still the same open book? (the reader may have left meanwhile)
         if ui.document == doc then ui:reloadDocument() end
     end)
     return "reopening"
+end
+
+-- The style and the fonts on, in the book's options and its settings
+local function styleInto(doc, doc_settings)
+    doc.configurable.embedded_css = 1
+    doc.configurable.embedded_fonts = 1
+    doc_settings:saveSetting(STYLE_KEY, 1)
+    doc_settings:saveSetting(FONTS_KEY, 1)
+end
+
+--- Switch both on for the open book and open it again, so KOReader builds
+--- its pages with the style on from the start. Used by the check after
+--- loading (automatic = true) and by the Setup menu's row.
+--- @return "reopening" (the book is about to be opened again), "saved"
+--- (switched on in the book's settings; the page shows it at the next
+--- opening) or false (no book)
+function M.switchOn(quran, automatic)
+    local ui = quran.ui
+    local doc, doc_settings = ui and ui.document, ui and ui.doc_settings
+    if not (doc and doc_settings and doc.configurable) then return false end
+    -- the automatic fix takes an inherited weight and left-to-right page
+    -- turns along (the book is about to be opened again anyway); the
+    -- menu's row leaves them alone
+    local weight = automatic and inheritedWeight(
+        doc_settings:readSetting(WEIGHT_KEY), doc.configurable.font_base_weight) or nil
+    local turns = automatic and openTurns(ui) or nil
+    styleInto(doc, doc_settings)
+    if weight ~= nil then
+        doc.configurable.font_base_weight = 0
+        doc_settings:saveSetting(WEIGHT_KEY, 0)
+    end
+    -- the view keeps the switch and saves it when the book is closed for
+    -- the reopen
+    if turns ~= nil then M.setTurns(quran, true) end
+    doc_settings:saveSetting(FLAG, { state = "fixed", notice = true, style = true, weight = weight,
+        turns = (turns ~= nil) or nil })
+    local res = reopenBook(ui, doc, automatic)
+    if res == "saved" then
+        logger.info("quran.koplugin: style guard: embedded style and fonts switched on for the next opening", doc.file)
+    else
+        logger.info("quran.koplugin: style guard: embedded style and fonts switched on, reopening", doc.file)
+    end
+    return res
 end
 
 --- Once the book is ready and the plugin knows what it is.
@@ -720,22 +937,34 @@ function M.onReaderReady(quran)
     local props = type(ui.doc_props) == "table" and ui.doc_props or {}
     local plan = readyPlan(flag, doc.configurable.embedded_css, doc.configurable.embedded_fonts,
         guardOn(quran), isOurBook(quran._is_quran_book, props.keywords, props.description),
-        inheritedWeight(doc_settings:readSetting(WEIGHT_KEY), doc.configurable.font_base_weight))
+        inheritedWeight(doc_settings:readSetting(WEIGHT_KEY), doc.configurable.font_base_weight),
+        openTurns(ui))
     if plan == "notice" then
         flag.notice = nil
         doc_settings:saveSetting(FLAG, flag)
         -- say it only if it is true (something else may have undone it)
         local c = doc.configurable
-        local style, weight, top, sides = noticeParts(flag,
+        local style, weight, top, sides, turns = noticeParts(flag,
             styleOn(c.embedded_css, c.embedded_fonts),
             c.font_base_weight == 0,
             c.t_page_margin == flag.top_to,
-            sameSides(c.h_page_margins, flag.sides_to))
-        showNotice(style, weight, top, flag.top_to, sides, flag.sides_to)
+            sameSides(c.h_page_margins, flag.sides_to),
+            ui.view ~= nil and rtlTurns(ui.view.inverse_reading_order, mirroredUI()))
+        -- (the old margins stand for "still true"; the text names the new ones)
+        showNotice(style, weight, top and flag.top_to or nil, sides and flag.sides_to or nil, turns)
     elseif plan == "mark" then
         doc_settings:saveSetting(FLAG, { state = "ok" })
     elseif plan == "weight" then
         M.resetWeight(quran, true)
+    elseif plan == "turns" then
+        -- after the book's own start-up has run to its end, as the weight
+        doc_settings:saveSetting(FLAG, { state = "fixed", turns = true })
+        local UIManager = require("ui/uimanager")
+        UIManager:nextTick(function()
+            -- still the same open book? (the reader may have left meanwhile)
+            if ui.document == doc then M.setTurns(quran, true) end
+        end)
+        showNotice(false, nil, nil, nil, true)
     elseif plan == "fix" then
         if M.switchOn(quran, true) == "reopening" then return "reopening" end
     end
@@ -752,29 +981,32 @@ end
 
 --- Set the open book's font weight to 0, at once (KOReader's own event:
 --- it draws the pages anew, no reopening). Used by the check after
---- loading (automatic = true: the book is marked and the reader is told)
---- and by the Setup menu's row.
+--- loading (automatic = true: the book is marked, left-to-right page
+--- turns are set right to left too, and the reader is told) and by the
+--- Setup menu's row.
 --- @return true when it was set, false when there is no book
 function M.resetWeight(quran, automatic)
     local ui = quran.ui
     local doc, doc_settings = ui and ui.document, ui and ui.doc_settings
     if not (doc and doc_settings and doc.configurable) then return false end
     local old = doc.configurable.font_base_weight
+    local turns = automatic and openTurns(ui) or nil
     doc_settings:saveSetting(WEIGHT_KEY, 0)
     if automatic then
-        doc_settings:saveSetting(FLAG, { state = "fixed", weight = old })
+        doc_settings:saveSetting(FLAG, { state = "fixed", weight = old, turns = (turns ~= nil) or nil })
     end
     logger.info("quran.koplugin: style guard: font weight " .. weightText(old) .. " set to 0", doc.file)
     local UIManager = require("ui/uimanager")
-    local Event = require("ui/event")
     local function apply()
         -- still the same open book? (the reader may have left meanwhile)
-        if ui.document == doc then ui:handleEvent(Event:new("SetFontBaseWeight", 0)) end
+        if ui.document ~= doc then return end
+        M.setMargins(quran, nil, nil, 0)
+        if turns ~= nil then M.setTurns(quran, true) end
     end
     if automatic then
         -- after the book's own start-up has run to its end
         UIManager:nextTick(apply)
-        showNotice(false, old)
+        showNotice(false, old, nil, nil, turns ~= nil)
     else
         apply()
     end
@@ -807,32 +1039,36 @@ function M.marginState(quran)
     }
 end
 
---- Set the open book's top margin (nil: keep it) and side margins (nil:
---- keep them). KOReader lays the book out again, once: with both, the two
---- margin events go in one batch, as KOReader's gesture dispatcher sends
---- several settings (ReaderRolling then lays the book out once, when the
---- batch is done). The values go into the book's options first, as
---- KOReader's own bottom menu does, so that they are saved with the book;
---- "Sync T/B Margins" is switched off by KOReader's own handler when the
---- top and bottom margins differ.
+--- Set the open book's top margin (nil: keep it), side margins (nil: keep
+--- them) and font weight (nil: keep it). KOReader lays the book out
+--- again, once: with more than one, the events go in one batch, as
+--- KOReader's gesture dispatcher sends several settings (ReaderRolling
+--- then lays the book out once, when the batch is done). The margins go
+--- into the book's options first, as KOReader's own bottom menu does, so
+--- that they are saved with the book (KOReader's weight handler does the
+--- same for the weight); "Sync T/B Margins" is switched off by KOReader's
+--- own handler when the top and bottom margins differ.
 --- @return true when something was set, false when there was nothing
-function M.setMargins(quran, top, sides)
+function M.setMargins(quran, top, sides, weight)
     local ui = quran.ui
     local doc = ui and ui.document
     local c = doc and doc.configurable
-    if not c or (top == nil and sides == nil) then return false end
+    if not c or (top == nil and sides == nil and weight == nil) then return false end
     local Event = require("ui/event")
     -- a table of its own: the one the book has may be KOReader's table
     -- of defaults, which other books share
     if sides then c.h_page_margins = { sides[1], sides[2] } end
     if top then c.t_page_margin = top end
-    local both = top ~= nil and sides ~= nil
-    if both then ui:handleEvent(Event:new("BatchedUpdate")) end
+    local batch = ((top and 1 or 0) + (sides and 1 or 0) + (weight and 1 or 0)) > 1
+    if batch then ui:handleEvent(Event:new("BatchedUpdate")) end
+    if weight then ui:handleEvent(Event:new("SetFontBaseWeight", weight)) end
     if sides then ui:handleEvent(Event:new("SetPageHorizMargins", { sides[1], sides[2] })) end
     if top then ui:handleEvent(Event:new("SetPageTopAndBottomMargin", { top, c.b_page_margin })) end
-    if both then ui:handleEvent(Event:new("BatchedUpdateDone")) end
-    logger.info("quran.koplugin: setup: margins set: top " .. tostring(top or "kept")
-        .. ", sides " .. (sides and (sides[1] .. "," .. sides[2]) or "kept"), doc.file)
+    if batch then ui:handleEvent(Event:new("BatchedUpdateDone")) end
+    if top or sides then
+        logger.info("quran.koplugin: setup: margins set: top " .. tostring(top or "kept")
+            .. ", sides " .. (sides and (sides[1] .. "," .. sides[2]) or "kept"), doc.file)
+    end
     return true
 end
 
@@ -859,6 +1095,86 @@ function M.askTopMargin(quran)
         end,
     })
     return true
+end
+
+--- The open book's page turns for the Setup menu: nil when no Quran book
+--- is open, else "rtl" or "ltr".
+function M.turnsState(quran)
+    local ui = quran.ui
+    if not (quran._is_quran_book and ui and ui.document and ui.view) then return nil end
+    return rtlTurns(ui.view.inverse_reading_order, mirroredUI()) and "rtl" or "ltr"
+end
+
+--- What "Set this book up again" would change in the open Quran book: nil
+--- when no Quran book is open, false when nothing would change, else the
+--- changes (setupChanges in the helpers above says what they hold).
+function M.setupState(quran)
+    local st = M.marginState(quran)
+    if st == nil then return nil end
+    local ui = quran.ui
+    local c = ui.document.configurable
+    local G = rawget(_G, "G_reader_settings")   -- KOReader's global
+    local mirrored = mirroredUI()
+    local want = newBookSetup({
+        default_top = G and G:readSetting(TOP_KEY), stock_top = stockOption("t_page_margin", 15),
+        fit_top = st.fit_top,
+        default_sides = G and G:readSetting(SIDES_KEY), stock_sides = stockOption("h_page_margins", { 10, 10 }),
+        fit_side = st.fit_side,
+        mirrored = mirrored,
+    })
+    return setupChanges({
+        css = c.embedded_css, fonts = c.embedded_fonts, weight = c.font_base_weight,
+        top = st.top, sides = st.sides,
+        inverse = ui.view and ui.view.inverse_reading_order, mirrored = mirrored,
+    }, want) or false
+end
+
+--- Set the open Quran book up as a new one would be (`ch` =
+--- M.setupState). With the style and fonts on, the weight and the margins
+--- go to KOReader in one batch (setMargins: one layout) and the page turns
+--- through their own event. With them off, every value goes into the
+--- book's options and settings and the book is opened again once, as the
+--- style row does (switchOn). The book's mark is kept, as "fixed", with no
+--- notice owed: the reader asked for it.
+--- @return "reopening", "set" or false (no book, or nothing to do)
+function M.setUpAgain(quran, ch)
+    local ui = quran.ui
+    local doc, doc_settings = ui and ui.document, ui and ui.doc_settings
+    if not (ch and doc and doc_settings and doc.configurable) then return false end
+    local c = doc.configurable
+    local flag = doc_settings:readSetting(FLAG)
+    flag = (type(flag) == "table") and flag or {}
+    flag.state, flag.notice = "fixed", nil
+    doc_settings:saveSetting(FLAG, flag)
+    if ch.weight ~= nil then doc_settings:saveSetting(WEIGHT_KEY, 0) end
+    -- the view keeps the switch and saves it with the book
+    if ch.turns ~= nil then M.setTurns(quran, true) end
+    if not ch.style then
+        M.setMargins(quran, ch.top_to, ch.sides_to, ch.weight ~= nil and 0 or nil)
+        return "set"
+    end
+    -- the style is off: everything into the book's options and settings
+    -- (KOReader saves the options when the book is closed for the reopen),
+    -- then one reopen
+    styleInto(doc, doc_settings)
+    if ch.weight ~= nil then c.font_base_weight = 0 end
+    if ch.top_to ~= nil then
+        c.t_page_margin = ch.top_to
+        doc_settings:saveSetting(TOP_KEY, ch.top_to)
+        local sync = syncAfter(c.sync_t_b_page_margins, ch.top_to, c.b_page_margin)
+        if sync ~= nil then
+            c.sync_t_b_page_margins = sync
+            doc_settings:saveSetting(SYNC_KEY, sync)
+        end
+    end
+    if ch.sides_to ~= nil then
+        -- tables of their own: the book's options may hold KOReader's
+        -- shared table of defaults
+        c.h_page_margins = { ch.sides_to[1], ch.sides_to[2] }
+        doc_settings:saveSetting(SIDES_KEY, { ch.sides_to[1], ch.sides_to[2] })
+    end
+    logger.info("quran.koplugin: setup: book set up again, reopening", doc.file)
+    return reopenBook(ui, doc, false) == "reopening" and "reopening" or "set"
 end
 
 -- ---------------------------------------------------------------------
@@ -920,13 +1236,67 @@ local function nothingToDo(st)
     return table.concat(parts, " ")
 end
 
+-- What "Set this book up again" would change, as a list in the notice's
+-- form, for its question; `ch` = M.setupState(quran)
+local function changesText(ch)
+    local lines = {}
+    if ch.style then lines[#lines + 1] = bullet(_("style and fonts: on")) end
+    if ch.weight ~= nil then
+        lines[#lines + 1] = bullet(string.format(_("font weight: %s"), weightText(ch.weight) .. ARROW .. "0"))
+    end
+    if ch.top_to ~= nil then
+        lines[#lines + 1] = bullet(string.format(_("top margin: %s"), tostring(ch.top) .. ARROW .. tostring(ch.top_to)))
+    end
+    if ch.sides_to ~= nil then
+        lines[#lines + 1] = bullet(string.format(_("side margins: %s"),
+            pairWords(ch.sides) .. ARROW .. pairWords(ch.sides_to)))
+    end
+    if ch.turns ~= nil then lines[#lines + 1] = bullet(_("page turns: right to left")) end
+    local text = _("Set up as a new Quran book:") .. "\n\n" .. table.concat(lines, "\n")
+    if ch.layout then text = text .. "\n\n" .. _("KOReader lays the book out again.") end
+    return text
+end
+
+--- "Set this book up again" (the Setup row): say what it would change and
+--- ask; nothing to change only says so. `done` runs after a change that
+--- keeps the book open (the menu's rows are drawn anew), `closing` before
+--- a change that opens the book again.
+--- @return "asked", "nothing" or false (no Quran book open)
+function M.askSetUpAgain(quran, done, closing)
+    local ch = M.setupState(quran)
+    if ch == nil then return false end
+    local UIManager = require("ui/uimanager")
+    if not ch then
+        local InfoMessage = require("ui/widget/infomessage")
+        UIManager:show(InfoMessage:new{
+            text = _("This book is set up as a new Quran book would be. Nothing to do."),
+        })
+        return "nothing"
+    end
+    local doc = quran.ui.document
+    local ConfirmBox = require("ui/widget/confirmbox")
+    UIManager:show(ConfirmBox:new{
+        text = changesText(ch),
+        ok_text = _("Set up"),
+        cancel_text = _("Cancel"),
+        ok_callback = function()
+            -- still the same open book? (the reader may have left meanwhile)
+            if not (quran.ui and quran.ui.document == doc) then return end
+            if ch.style and closing then closing() end
+            local res = M.setUpAgain(quran, ch)
+            if res ~= "reopening" and done then done() end
+        end,
+    })
+    return "asked"
+end
+
 --- The "Setup" row of the Quran menu, with its rows.
 function M.menuItem(quran)
     local UIManager = require("ui/uimanager")
     local InfoMessage = require("ui/widget/infomessage")
     return {
         text = _("Setup"),
-        help_text = _("Checks that KOReader is set up for the Quran books: the book's own style and fonts, its font weight and its margins, and gestures for the plugin's actions."),
+        help_text = _("Checks that KOReader is set up for the Quran books: the book's own style and fonts, its font weight, its margins and its page turns, and gestures for the plugin's actions."),
         sub_item_table = {
             {
                 text_func = function()
@@ -1006,8 +1376,50 @@ function M.menuItem(quran)
                 end,
             },
             {
+                text_func = function()
+                    local state = M.turnsState(quran)
+                    if state == "rtl" then
+                        return _("This book's page turns: right to left")
+                    elseif state == "ltr" then
+                        return _("This book's page turns: left to right")
+                    end
+                    return _("This book's page turns (open a Quran book)")
+                end,
+                help_text = _("Which way this book's pages turn. Right to left suits the Quran: the next page is a tap on the left side. A tap here switches it for this book. KOReader's own switch, \"Invert page turn taps and swipes\", is in the gear menu under Taps and gestures > Page turns."),
+                enabled_func = function() return M.turnsState(quran) ~= nil end,
+                keep_menu_open = true,
+                callback = function(touchmenu_instance)
+                    local state = M.turnsState(quran)
+                    if state == nil then return end
+                    M.setTurns(quran, state ~= "rtl")
+                    if touchmenu_instance and touchmenu_instance.updateItems then
+                        touchmenu_instance:updateItems()
+                    end
+                end,
+            },
+            {
+                text_func = function()
+                    if M.styleState(quran) == "none" then return _("Set this book up again (open a Quran book)") end
+                    return _("Set this book up again")
+                end,
+                help_text = _("Does for the open book what the plugin does for a new Quran book, as things are now: its own style and fonts on, font weight 0, the margins a new book would get (your default margins, raised for the top bar and for KOReader's page numbers where they are shown), page turns right to left. It also lowers a margin that is larger than that, for instance after you made the top bar smaller or switched the page numbers off. It shows what it would change and asks first."),
+                enabled_func = function() return M.styleState(quran) ~= "none" end,
+                keep_menu_open = true,
+                callback = function(touchmenu_instance)
+                    M.askSetUpAgain(quran, function()
+                        if touchmenu_instance and touchmenu_instance.updateItems then
+                            touchmenu_instance:updateItems()
+                        end
+                    end, function()
+                        if touchmenu_instance and touchmenu_instance.closeMenu then
+                            touchmenu_instance:closeMenu()
+                        end
+                    end)
+                end,
+            },
+            {
                 text = _("Set them right automatically"),
-                help_text = _("When the plugin first meets a Quran book of this project with its style or fonts off, it switches both on for that book. When a new Quran book would take a default font weight other than 0, it sets the weight to 0 for that book. When a new Quran book would take margins too small for the top bar or for KOReader's page numbers in the margin, it raises them before the book is laid out. It tells you, does this once per book and never changes your defaults for other books. Change them again and the plugin leaves that book alone. And when you switch the top bar on or change its font size while the open book's top margin is too small, it asks whether to raise it."),
+                help_text = _("When the plugin first meets a Quran book of this project with its style or fonts off, it switches both on for that book. When a new Quran book would take a default font weight other than 0, it sets the weight to 0 for that book. When a new Quran book would take margins too small for the top bar or for KOReader's page numbers in the margin, it raises them before the book is laid out. When a new Quran book would turn its pages left to right, it turns them right to left for that book. It tells you, does this once per book and never changes your defaults for other books. Change them again and the plugin leaves that book alone. And when you switch the top bar on or change its font size while the open book's top margin is too small, it asks whether to raise it."),
                 checked_func = function() return guardOn(quran) end,
                 callback = function()
                     quran.settings:saveSetting("style_guard", not guardOn(quran))

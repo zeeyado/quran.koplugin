@@ -7877,7 +7877,9 @@ do
         .. " fitTop = fitTop, inheritedTop = inheritedTop, SIDES = SIDES_KEY, LABELS = LABELS_KEY,"
         .. " MAX = MARGIN_MAX, smallest = smallestMargin, labelBox = labelBox, fitSide = fitSide,"
         .. " pair = marginPair, raised = raisedSides, same = sameSides, inheritedSides = inheritedSides,"
-        .. " labelsOn = labelsOn, plan = marginPlan }\n"))()
+        .. " labelsOn = labelsOn, plan = marginPlan, TURNS = TURNS_KEY, rtl = rtlTurns,"
+        .. " turnsValue = turnsValue, inheritedTurns = inheritedTurns, newBook = newBookSetup,"
+        .. " changes = setupChanges, syncAfter = syncAfter }\n"))()
     eq(SG.STYLE, "copt_embedded_css", "guard: KOReader's per-book key for Embedded Style")
     eq(SG.FONTS, "copt_embedded_fonts", "guard: KOReader's per-book key for Embedded Fonts")
     eq(SG.FLAG, "quran_style_guard", "guard: the plugin's own mark in the book's settings")
@@ -8004,9 +8006,12 @@ do
     -- before the book is loaded
     local function early(o)
         if o.guard_on == nil then o.guard_on = true end
+        -- 2026-11-21: the cases before the page turns were guarded read
+        -- as a reader whose page turns are right to left already
+        if o.default_turns == nil then o.default_turns = true end
         return SG.early(o)
     end
-    eq(early({}), "skip", "guard-early: stock KOReader needs nothing")
+    eq(early({}), "skip", "guard-early: stock KOReader (page turns right to left) needs nothing")
     eq(early({ default_css = 0, default_fonts = 0 }), "peek",
         "guard-early: defaults off and a book never opened: look inside the file")
     eq(early({ default_css = 1, default_fonts = 0 }), "peek",
@@ -8203,6 +8208,154 @@ do
         eq(tp == 15 and sd ~= nil and st == false, true, "guard-side-notice: top and sides together")
     end
 
+    -- 2026-11-21: the page turns. KOReader turns pages left to right
+    -- unless "Invert page turn taps and swipes" is on, and a mirrored
+    -- (right-to-left) interface turns the taps round once more
+    -- (ReaderView:getTapZones); it never reads the book's own direction.
+    do
+        eq(SG.TURNS, "inverse_reading_order", "guard-turns: KOReader's per-book key (the reader's default has the same name)")
+        eq(SG.rtl(false, false), false, "guard-turns: stock KOReader turns left to right")
+        eq(SG.rtl(true, false), true, "guard-turns: the switch on turns right to left")
+        eq(SG.rtl(false, true), true, "guard-turns: a mirrored interface turns right to left with the switch off")
+        eq(SG.rtl(true, true), false, "guard-turns: and left to right with it on")
+        eq(SG.rtl(nil, nil), false, "guard-turns: nothing known is KOReader's stock")
+        eq(SG.turnsValue(true, false), true, "guard-turns: right to left is the switch on")
+        eq(SG.turnsValue(true, true), false, "guard-turns: in a mirrored interface the switch off")
+        eq(SG.turnsValue(false, false), false, "guard-turns: left to right is the switch off")
+        eq(SG.turnsValue(false, true), true, "guard-turns: in a mirrored interface the switch on")
+        local all = true
+        for _i, m in ipairs({ false, true }) do
+            for _j, r in ipairs({ false, true }) do
+                if SG.rtl(SG.turnsValue(r, m), m) ~= r then all = false end
+            end
+        end
+        eq(all, true, "guard-turns: the value for a direction turns that way, mirrored or not")
+        eq(SG.inheritedTurns(nil, false, false), true, "guard-turns: a new book under stock KOReader gets the switch on")
+        eq(SG.inheritedTurns(nil, nil, false), true, "guard-turns: no default is the stock off")
+        eq(SG.inheritedTurns(nil, true, false), nil, "guard-turns: a default that turns right to left needs nothing")
+        eq(SG.inheritedTurns(nil, false, true), nil, "guard-turns: nor does a mirrored interface with the switch off")
+        eq(SG.inheritedTurns(nil, true, true), false, "guard-turns: a mirrored interface with the switch on: off")
+        eq(SG.inheritedTurns(false, false, false), nil, "guard-turns: a switch saved in the book is the book's own")
+        eq(SG.inheritedTurns(true, false, false), nil, "guard-turns: an on saved in the book too")
+        -- before loading
+        eq(early({ default_turns = false }), "peek",
+            "guard-turns-early: stock KOReader, a book never opened: look inside the file")
+        eq(early({ default_turns = false, props = { keywords = "Quran" } }), "fix",
+            "guard-turns-early: a Quran book that would turn left to right is fixed")
+        eq(early({ default_turns = false, props = { keywords = "Fiction" } }), "skip",
+            "guard-turns-early: another book keeps the reader's page turns")
+        eq(early({ default_turns = false, saved_turns = false, props = { keywords = "Quran" } }), "skip",
+            "guard-turns-early: a switch saved in the book is left alone")
+        eq(early({ default_turns = true, props = { keywords = "Quran" } }), "skip",
+            "guard-turns-early: a default that turns right to left needs nothing")
+        eq(early({ default_turns = false, mirrored = true, props = { keywords = "Quran" } }), "skip",
+            "guard-turns-early: a mirrored interface turns right to left already")
+        eq(early({ default_turns = true, mirrored = true, props = { keywords = "Quran" } }), "fix",
+            "guard-turns-early: a mirrored interface with the switch on turns left to right: fixed")
+        eq(early({ default_turns = false, flag = { state = "ok" }, props = { keywords = "Quran" } }), "skip",
+            "guard-turns-early: a book seen before is the reader's")
+        eq(early({ guard_on = false, default_turns = false, props = { keywords = "Quran" } }), "skip",
+            "guard-turns-early: the guard's switch off covers the page turns")
+        eq(early({ default_turns = false, paged = true, props = { keywords = "Quran" } }), "skip",
+            "guard-turns-early: a paged document is left alone")
+        -- once the book is ready
+        eq(SG.ready(nil, 1, 1, true, true, nil, true), "turns",
+            "guard-turns-ready: first meeting, only the page turns: set them")
+        eq(SG.ready(nil, 1, 1, true, true, -0.5, true), "weight",
+            "guard-turns-ready: with a weight too: the weight plan takes both")
+        eq(SG.ready(nil, 0, 0, true, true, nil, true), "fix", "guard-turns-ready: style off: the fix takes them along")
+        eq(SG.ready(nil, 1, 1, false, true, nil, true), "mark",
+            "guard-turns-ready: the guard off: remembered, left as they are")
+        eq(SG.ready(nil, 1, 1, true, false, nil, true), "skip", "guard-turns-ready: not ours: left alone")
+        eq(SG.ready({ state = "ok" }, 1, 1, true, true, nil, true), "skip", "guard-turns-ready: seen before: left alone")
+        eq(SG.ready(nil, 1, 1, true, true, nil, nil), "mark", "guard-turns-ready: nothing to do: remembered")
+        eq(SG.ready({ state = "fixed", notice = true, turns = true }, 1, 1, true, true), "notice",
+            "guard-turns-ready: page turns set before loading are told")
+        -- the notice's parts
+        local st, wt, tp, sd, tn = SG.noticeParts({ state = "fixed", turns = true }, true, true, true, true, true)
+        eq(st == false and wt == nil and tp == nil and sd == nil and tn == true, true,
+            "guard-turns-notice: a page-turns-only fix names only the page turns")
+        st, wt, tp, sd, tn = SG.noticeParts({ state = "fixed", turns = true }, true, true, true, true, false)
+        eq(tn, false, "guard-turns-notice: page turns changed again meanwhile are not claimed")
+        st, wt, tp, sd, tn = SG.noticeParts({ state = "fixed", style = true, weight = -0.5, top = 15, top_to = 28,
+            sides = { 10, 10 }, sides_to = { 16, 16 }, turns = true }, true, true, true, true, true)
+        eq(st == true and wt == -0.5 and tp == 15 and sd ~= nil and tn == true, true,
+            "guard-turns-notice: all five together")
+        st, wt, tp, sd, tn = SG.noticeParts({ state = "fixed", notice = true }, true, true, true, true, true)
+        eq(st == true and tn == false, true, "guard-turns-notice: an old mark still means the style, and no page turns")
+    end
+
+    -- 2026-11-21: what a NEW Quran book would get now, and what setting
+    -- the open book up again ("Set this book up again") would change
+    do
+        local W = SG.newBook({ stock_top = 15, stock_sides = { 10, 10 } })
+        eq(W.css == 1 and W.fonts == 1 and W.weight == 0, true, "again-new: style and fonts on, font weight 0")
+        eq(W.top == 15 and SG.same(W.sides, { 10, 10 }), true,
+            "again-new: KOReader's stock margins while the bar and the page numbers are off")
+        eq(W.inverse, true, "again-new: page turns right to left (the switch on)")
+        W = SG.newBook({ stock_top = 15, stock_sides = { 10, 10 }, mirrored = true })
+        eq(W.inverse, false, "again-new: in a mirrored interface the switch off")
+        W = SG.newBook({ default_top = 20, stock_top = 15, default_sides = { 12, 14 }, stock_sides = { 10, 10 } })
+        eq(W.top == 20 and SG.same(W.sides, { 12, 14 }), true, "again-new: the reader's default margins come first")
+        W = SG.newBook({ default_top = 20, stock_top = 15, fit_top = 28, default_sides = { 12, 20 },
+            stock_sides = { 10, 10 }, fit_side = 16 })
+        eq(W.top == 28 and SG.same(W.sides, { 16, 20 }), true,
+            "again-new: raised for the bar and the page numbers, a larger side kept")
+        W = SG.newBook({ default_top = 40, stock_top = 15, fit_top = 28, stock_sides = { 10, 10 } })
+        eq(W.top, 40, "again-new: a default larger than the bar needs is what a new book gets")
+        W = SG.newBook({ default_top = "x", stock_top = 15, default_sides = { 5 }, stock_sides = { 10, 10 } })
+        eq(W.top == 15 and SG.same(W.sides, { 10, 10 }), true, "again-new: odd defaults fall back to the stock values")
+        W = SG.newBook({})
+        eq(W.top == nil and W.sides == nil, true, "again-new: margins that cannot be known are left out")
+        local stock = SG.newBook({ stock_top = 15, stock_sides = { 10, 10 } })
+        local function now(t)
+            local n = { css = 1, fonts = 1, weight = 0, top = 15, sides = { 10, 10 }, inverse = true }
+            for k, v in pairs(t or {}) do n[k] = v end
+            return n
+        end
+        eq(SG.changes(now(), stock), nil, "again-changes: a book set up as a new one would be: nothing")
+        eq(SG.changes(now({ weight = false }), stock), nil, "again-changes: an odd weight counts as KOReader's 0")
+        local n = now(); n.weight = nil
+        eq(SG.changes(n, stock), nil, "again-changes: no weight known is KOReader's 0")
+        local bar = SG.newBook({ stock_top = 15, stock_sides = { 10, 10 }, fit_top = 28 })
+        local ch = SG.changes(now({ top = 38 }), bar)
+        eq(ch and ch.top == 38 and ch.top_to == 28 and ch.layout == true, true,
+            "again-changes: a top margin larger than a new book gets is lowered (38 to 28), with a layout")
+        eq(ch.sides == nil and ch.weight == nil and ch.style == nil and ch.turns == nil, true, "again-changes: and nothing else")
+        ch = SG.changes(now({ top = 15 }), bar)
+        eq(ch and ch.top == 15 and ch.top_to == 28, true, "again-changes: a smaller one is raised")
+        ch = SG.changes(now(), SG.newBook({ stock_top = 15, stock_sides = { 10, 10 }, fit_side = 16 }))
+        eq(ch and SG.same(ch.sides, { 10, 10 }) and SG.same(ch.sides_to, { 16, 16 }) and ch.top == nil, true,
+            "again-changes: page numbers shown: sides 10 to 16")
+        ch = SG.changes(now({ sides = { 16, 20 } }), stock)
+        eq(ch and SG.same(ch.sides_to, { 10, 10 }), true, "again-changes: page numbers off: the sides back to 10")
+        local want = SG.newBook({ stock_top = 15, stock_sides = { 10, 10 }, fit_side = 16 })
+        ch = SG.changes(now(), want)
+        eq(ch.sides_to ~= want.sides, true, "again-changes: the new pair is a table of its own")
+        ch = SG.changes(now({ weight = 1 }), stock)
+        eq(ch and ch.weight == 1 and ch.layout == true, true, "again-changes: a weight set by hand is offered back to 0")
+        ch = SG.changes(now({ css = 0 }), stock)
+        eq(ch and ch.style == true and ch.layout == true, true, "again-changes: style off: switched on, with a layout")
+        ch = SG.changes(now({ fonts = 0 }), stock)
+        eq(ch and ch.style == true, true, "again-changes: fonts off counts as the style")
+        ch = SG.changes(now({ inverse = false }), stock)
+        eq(ch and ch.turns == true and ch.layout == nil, true, "again-changes: page turns alone need no layout")
+        n = now(); n.inverse = nil
+        eq(SG.changes(n, stock), nil, "again-changes: page turns that cannot be known are left")
+        ch = SG.changes(now({ inverse = true, mirrored = true }),
+            SG.newBook({ stock_top = 15, stock_sides = { 10, 10 }, mirrored = true }))
+        eq(ch and ch.turns == false, true, "again-changes: in a mirrored interface right to left is the switch off")
+        n = now(); n.sides = nil
+        eq(SG.changes(n, want), nil, "again-changes: no side margins known: they are left")
+        ch = SG.changes(now({ css = 0, weight = -0.5, top = 40, sides = { 20, 20 }, inverse = false }), bar)
+        eq(ch.style and ch.weight == -0.5 and ch.top_to == 28 and SG.same(ch.sides_to, { 10, 10 }) and ch.turns == true,
+            true, "again-changes: everything at once")
+        eq(SG.syncAfter(1, 28, 15), 0, "again-sync: Sync T/B on and the top now differs from the bottom: off")
+        eq(SG.syncAfter(1, 15, 15), nil, "again-sync: equal margins leave it")
+        eq(SG.syncAfter(0, 28, 15), nil, "again-sync: off stays off")
+        eq(SG.syncAfter(nil, 28, 15), nil, "again-sync: not known is left")
+    end
+
     -- once the book is ready
     eq(SG.ready({ state = "fixed", notice = true }, 1, 1, true, true), "notice",
         "guard-ready: a fixed book tells the reader")
@@ -8285,11 +8438,18 @@ do
     local NOVEL_OPF = "<dc:subject>Fiction</dc:subject><dc:description>A tale</dc:description>"
     local saved_arch = package.loaded["ffi/archiver"]
     local saved_grs = G_reader_settings
-    local function defaults(css, fonts, weight)
+    -- `turns`: the reader's default page turns ("Invert page turn taps
+    -- and swipes"); nil reads as on (right to left already), so that the
+    -- cases from before the page turns were guarded keep their meaning
+    local function defaults(css, fonts, weight, turns)
         G_reader_settings = { readSetting = function(_, k)
             if k == "copt_embedded_css" then return css end
             if k == "copt_embedded_fonts" then return fonts end
             if k == "copt_font_base_weight" then return weight end
+            if k == "inverse_reading_order" then
+                if turns == nil then return true end
+                return turns
+            end
         end }
     end
     local function doc(file) return { file = file, info = { has_pages = false } } end
@@ -8345,7 +8505,11 @@ do
             { name = "t_page_margin", default_value = 15 },
             { name = "sync_t_b_page_margins", default_value = 0 } } } }
         local function reader(t)
-            G_reader_settings = { readSetting = function(_, k) return t[k] end }
+            -- page turns right to left already, unless a case says otherwise
+            G_reader_settings = { readSetting = function(_, k)
+                if k == "inverse_reading_order" and t[k] == nil then return true end
+                return t[k]
+            end }
         end
         local function plugin(t) return { settings = fakeSettings(t) } end
         local quran_book = function(extra)
@@ -8529,8 +8693,8 @@ do
     end
     defaults(nil, nil)
     opens = 0
-    eq(load(fakeSettings()).copt_embedded_css, nil, "guard-load: stock defaults change nothing")
-    eq(opens, 0, "guard-load: stock defaults never look into a file")
+    eq(load(fakeSettings()).copt_embedded_css, nil, "guard-load: stock defaults (page turns right to left) change nothing")
+    eq(opens, 0, "guard-load: such defaults never look into a file")
 
     -- the font weight, before loading
     package.loaded["ffi/archiver"] = fakeArchiver({
@@ -8584,6 +8748,77 @@ do
         eq(d.copt_font_base_weight, nil, "guard-weight-load: the guard's switch off stops the weight fix")
     end
     defaults(nil, nil)
+
+    -- 2026-11-21: the page turns, before loading. KOReader reads the
+    -- book's switch when it reads the book's settings, after this
+    -- (ReaderView:onReadSettings): what is saved here is what it takes.
+    do
+        local keep_bd = package.loaded["ui/bidi"]
+        package.loaded["ui/bidi"] = { mirroredUILayout = function() return false end }
+        package.loaded["ffi/archiver"] = fakeArchiver({
+            { "META-INF/container.xml", CONTAINER }, { "OEBPS/package.opf", QURAN_OPF } })
+        defaults(nil, nil, nil, false)   -- stock KOReader: left to right
+        opens = 0
+        local d = load(fakeSettings())
+        eq(opens, 1, "guard-turns-load: under stock KOReader a new book is looked into once")
+        eq(d.inverse_reading_order, true, "guard-turns-load: a new Quran book gets the switch that turns right to left")
+        eq(type(d.quran_style_guard) == "table" and d.quran_style_guard.turns, true,
+            "guard-turns-load: the mark names the page turns")
+        eq(d.quran_style_guard.notice, true, "guard-turns-load: a notice is owed")
+        eq(d.quran_style_guard.style == nil and d.quran_style_guard.weight == nil
+            and d.quran_style_guard.top == nil and d.quran_style_guard.sides == nil, true,
+            "guard-turns-load: and claims nothing else")
+        eq(d.copt_t_page_margin == nil and d.copt_h_page_margins == nil and d.copt_font_base_weight == nil, true,
+            "guard-turns-load: no margin and no weight is written for it")
+        opens = 0
+        d = load(fakeSettings({ inverse_reading_order = false, doc_props = { keywords = "Quran" } }))
+        eq(d.inverse_reading_order, false, "guard-turns-load: a switch saved in the book is never touched")
+        eq(d.quran_style_guard, nil, "guard-turns-load: and the book gets no mark before loading")
+        eq(opens, 0, "guard-turns-load: and is not looked into")
+        defaults(nil, nil, nil, true)
+        opens = 0
+        d = load(fakeSettings())
+        eq(d.inverse_reading_order, nil, "guard-turns-load: a default that turns right to left is inherited as it is")
+        eq(d.quran_style_guard, nil, "guard-turns-load: nothing to do, no mark")
+        eq(opens, 0, "guard-turns-load: and no look inside the file")
+        -- a mirrored (right-to-left) interface
+        package.loaded["ui/bidi"] = { mirroredUILayout = function() return true end }
+        defaults(nil, nil, nil, false)
+        d = load(fakeSettings())
+        eq(d.inverse_reading_order, nil,
+            "guard-turns-load: a mirrored interface with the switch off turns right to left already")
+        defaults(nil, nil, nil, true)
+        d = load(fakeSettings())
+        eq(d.inverse_reading_order, false, "guard-turns-load: a mirrored interface with the switch on: the book gets it off")
+        package.loaded["ui/bidi"] = { mirroredUILayout = function() return false end }
+        -- another book, the guard's switch off, a paged document
+        defaults(nil, nil, nil, false)
+        package.loaded["ffi/archiver"] = fakeArchiver({
+            { "META-INF/container.xml", CONTAINER }, { "OEBPS/package.opf", NOVEL_OPF } })
+        d = load(fakeSettings())
+        eq(d.inverse_reading_order == nil and d.quran_style_guard == nil, true,
+            "guard-turns-load: another new book keeps the reader's page turns")
+        package.loaded["ffi/archiver"] = fakeArchiver({
+            { "META-INF/container.xml", CONTAINER }, { "OEBPS/package.opf", QURAN_OPF } })
+        d = load(fakeSettings(), nil, { settings = fakeSettings({ style_guard = false }) })
+        eq(d.inverse_reading_order, nil, "guard-turns-load: the guard's switch off leaves them")
+        d = load(fakeSettings(), { file = "/books/q.epub", info = { has_pages = true } })
+        eq(d.inverse_reading_order, nil, "guard-turns-load: a paged document is left alone")
+        d = load(fakeSettings({ quran_style_guard = { state = "ok" } }))
+        eq(d.inverse_reading_order, nil, "guard-turns-load: a book with the guard's mark is left alone")
+        -- with the weight: one step, one mark
+        defaults(nil, nil, -0.5, false)
+        d = load(fakeSettings())
+        eq(d.copt_font_base_weight == 0 and d.inverse_reading_order == true
+            and d.quran_style_guard.weight == -0.5 and d.quran_style_guard.turns == true, true,
+            "guard-turns-load: weight and page turns in one step, one mark")
+        -- the reader's default read the way KOReader reads it (isTrue)
+        defaults(nil, nil, nil, "yes")
+        d = load(fakeSettings())
+        eq(d.inverse_reading_order, true, "guard-turns-load: a default that is not true counts as off")
+        defaults(nil, nil)
+        package.loaded["ui/bidi"] = keep_bd
+    end
 
     -- the real archive reader on real books, where KOReader and the
     -- sister repo's sample books are present
@@ -8656,7 +8891,7 @@ do
         local q = reader(1, 1, { state = "fixed", notice = true })
         QS.onReaderReady(q); runTicks()
         eq(#shown, 1, "guard-ready: the notice is shown")
-        eq(shown[1].text:find("switched them on", 1, true) ~= nil, true,
+        eq(shown[1].text:find("style and fonts: on (your default: off)", 1, true) ~= nil, true,
             "guard-ready: it says what was done")
         eq(shown[1].text:find("\226\128\148", 1, true), nil, "guard-ready: no em dash in the notice")
         eq(q.ui.doc_settings._d.quran_style_guard.notice, nil, "guard-ready: the notice is shown once")
@@ -8815,9 +9050,9 @@ do
         eq(events[1].args[1], 0, "guard-weight-late: with the weight 0")
         eq(QS.weightState(q), 0, "guard-weight-late: the book then has the weight 0")
         eq(#shown, 1, "guard-weight-late: the reader is told")
-        eq(shown[1].text:find("default font weight is -0.5", 1, true) ~= nil, true,
+        eq(shown[1].text:find("font weight: 0 (your default: -0.5)", 1, true) ~= nil, true,
             "guard-weight-late: the notice names the weight the book would have taken")
-        eq(shown[1].text:find("own style and fonts", 1, true), nil,
+        eq(shown[1].text:find("style and fonts", 1, true), nil,
             "guard-weight-late: and says nothing about the style")
         eq(shown[1].text:find("\226\128\148", 1, true), nil, "guard-weight-late: no em dash in the notice")
         QS.onReaderReady(q); runTicks()
@@ -8856,14 +9091,14 @@ do
         local q5 = weightReader(0, 0, { state = "fixed", notice = true, weight = 1 })
         QS.onReaderReady(q5); runTicks()
         eq(#shown, 1, "guard-weight-ready: a weight fixed before loading is told")
-        eq(shown[1].text:find("default font weight is +1", 1, true) ~= nil, true,
+        eq(shown[1].text:find("font weight: 0 (your default: +1)", 1, true) ~= nil, true,
             "guard-weight-ready: with the weight")
-        eq(shown[1].text:find("own style and fonts", 1, true), nil, "guard-weight-ready: the style is not claimed")
+        eq(shown[1].text:find("style and fonts", 1, true), nil, "guard-weight-ready: the style is not claimed")
         shown = {}
         local q6 = weightReader(0, 0, { state = "fixed", notice = true, style = true, weight = 1 })
         QS.onReaderReady(q6); runTicks()
-        eq(shown[1].text:find("own style and fonts", 1, true) ~= nil
-            and shown[1].text:find("default font weight is +1", 1, true) ~= nil, true,
+        eq(shown[1].text:find("style and fonts: on", 1, true) ~= nil
+            and shown[1].text:find("font weight: 0 (your default: +1)", 1, true) ~= nil, true,
             "guard-weight-ready: both fixed: one notice says both")
         shown = {}
         local q7 = weightReader(1, 1, { state = "fixed", notice = true, weight = 1 })
@@ -8902,9 +9137,9 @@ do
                                        flush = function() end } }
         local item = QS.menuItem(q)
         eq(item.text, "Setup", "setup-menu: the row is called Setup")
-        eq(#item.sub_item_table, 6, "setup-menu: six rows")
+        eq(#item.sub_item_table, 8, "setup-menu: eight rows")
         local style, weight, auto, ges = item.sub_item_table[1], item.sub_item_table[2],
-            item.sub_item_table[4], item.sub_item_table[6]
+            item.sub_item_table[6], item.sub_item_table[8]
         do
             -- 2026-11-20: the margins row, with stand-ins for KOReader's
             -- screen, font faces and text widths (a Clara, Noto Sans, the
@@ -9064,7 +9299,7 @@ do
         end
         do
             -- the switch of the note popup's fonts
-            local pf = item.sub_item_table[5]
+            local pf = item.sub_item_table[7]
             eq(pf.checked_func(), true, "setup-menu: the popup fonts are on by default")
             pf.callback()
             eq(q.settings._d.popup_script_fonts, false, "setup-menu: unticking saves the popup fonts off")
@@ -9133,10 +9368,9 @@ do
         q.ui.document.configurable.t_page_margin = 28
         QS.onReaderReady(q); runTicks()
         eq(#shown, 1, "guard-top-ready: a margin set before loading is told")
-        eq(shown[1] and shown[1].text:find("top margin of 15", 1, true) ~= nil
-            and shown[1].text:find("top margin to 28", 1, true) ~= nil, true,
-            "guard-top-ready: with the margin it would have taken and the one it got")
-        eq(shown[1] and shown[1].text:find("own style and fonts", 1, true), nil,
+        eq(shown[1] and shown[1].text:find("top margin: 28, for the top bar", 1, true) ~= nil, true,
+            "guard-top-ready: with the margin it got")
+        eq(shown[1] and shown[1].text:find("style and fonts", 1, true), nil,
             "guard-top-ready: the style is not claimed")
         eq(shown[1] and shown[1].text:find("\226\128\148", 1, true), nil, "guard-top-ready: no em dash")
         shown = {}
@@ -9149,12 +9383,11 @@ do
         q3.ui.document.configurable.h_page_margins = { 16, 16 }
         QS.onReaderReady(q3); runTicks()
         eq(#shown, 1, "guard-side-ready: side margins set before loading are told")
-        eq(shown[1] and shown[1].text:find("side margins of 10 they would cover", 1, true) ~= nil
-            and shown[1].text:find("set the side margins to 16 for this book", 1, true) ~= nil, true,
-            "guard-side-ready: with the sides it would have taken and the ones it got")
+        eq(shown[1] and shown[1].text:find("side margins: 16, for the page numbers", 1, true) ~= nil, true,
+            "guard-side-ready: with the sides it got")
         eq(shown[1] and shown[1].text:find("top bar", 1, true), nil, "guard-side-ready: the top bar is not claimed")
-        eq(shown[1] and shown[1].text:find("own style and fonts", 1, true), nil, "guard-side-ready: nor the style")
-        eq(shown[1] and shown[1].text:find("If you set other margins for this book (bottom menu)", 1, true) ~= nil, true,
+        eq(shown[1] and shown[1].text:find("style and fonts", 1, true), nil, "guard-side-ready: nor the style")
+        eq(shown[1] and shown[1].text:find("What you change yourself stays.", 1, true) ~= nil, true,
             "guard-side-ready: and that the plugin leaves a margin the reader sets")
         shown = {}
         local q4 = reader(1, 1, { state = "fixed", notice = true, top = 15, top_to = 28,
@@ -9163,10 +9396,10 @@ do
         q4.ui.document.configurable.h_page_margins = { 16, 20 }
         QS.onReaderReady(q4); runTicks()
         local text = shown[1] and shown[1].text or ""
-        eq(text:find("top margin to 28", 1, true) ~= nil and text:find("side margins of 10 and 20", 1, true) ~= nil
-            and text:find("side margins to 16 and 20", 1, true) ~= nil, true,
+        eq(text:find("top margin: 28, for the top bar", 1, true) ~= nil
+            and text:find("side margins: 16 and 20, for the page numbers", 1, true) ~= nil, true,
             "guard-side-ready: top and sides in one notice, unequal sides named both")
-        local _a, n_leaves = text:gsub("the plugin leaves them that way", "")
+        local _a, n_leaves = text:gsub("What you change yourself stays", "")
         eq(n_leaves, 1, "guard-side-ready: the closing sentence once")
         eq(text:find("\226\128\148", 1, true), nil, "guard-side-ready: no em dash")
         shown = {}
@@ -9174,6 +9407,421 @@ do
         q5.ui.document.configurable.h_page_margins = { 12, 12 }
         QS.onReaderReady(q5); runTicks()
         eq(#shown, 0, "guard-side-ready: no notice when the sides are not the ones set")
+    end
+    -- 2026-11-21: the page turns once the book is ready, and the notice
+    -- as a short list. A stand-in for KOReader's reader view: its switch,
+    -- and KOReader's own event sets it.
+    do
+        local R = { keep_bd = package.loaded["ui/bidi"], B = "\226\128\162 ",
+            END = "Once per book. What you change yourself stays. Quran menu > Setup shows all of it.",
+            -- the closing line when the page turns were set
+            ENDT = "The next page is a tap on the left side. Once per book. What you change yourself stays."
+                .. " Quran menu > Setup shows all of it." }
+        package.loaded["ui/bidi"] = { mirroredUILayout = function() return R.mirrored == true end }
+        R.mk = function(css, fonts, flag, inverse, saved)
+            local q, c = reader(css, fonts, flag, false)
+            q.ui.view = { inverse_reading_order = inverse }
+            if saved ~= nil then q.ui.doc_settings._d.inverse_reading_order = saved end
+            local events = {}
+            q.ui.handleEvent = function(_, ev)
+                events[#events + 1] = ev
+                if ev.handler == "onToggleReadingOrder" then q.ui.view.inverse_reading_order = ev.args[1] end
+                if ev.handler == "onSetFontBaseWeight" then q.ui.document.configurable.font_base_weight = ev.args[1] end
+            end
+            return q, c, events
+        end
+        -- the notice owed from before loading
+        shown = {}
+        local q, c, ev = R.mk(1, 1, { state = "fixed", notice = true, turns = true }, true)
+        QS.onReaderReady(q); runTicks()
+        eq(#shown, 1, "guard-turns-ready: page turns set before loading are told")
+        eq(shown[1] and shown[1].text, "The Quran plugin set this book up:\n\n" .. R.B
+            .. "page turns: right to left\n\n" .. R.ENDT,
+            "notice: one thing done: the same form, with one line")
+        eq(#ev, 0, "guard-turns-ready: and nothing is sent")
+        shown = {}
+        q = R.mk(1, 1, { state = "fixed", notice = true, turns = true }, false)
+        QS.onReaderReady(q); runTicks()
+        eq(#shown, 0, "guard-turns-ready: no notice when the pages turn left to right after all")
+        -- all five lines
+        shown = {}
+        q = R.mk(1, 1, { state = "fixed", notice = true, style = true, weight = -0.5, top = 15, top_to = 28,
+            sides = { 10, 10 }, sides_to = { 16, 16 }, turns = true }, true)
+        R.cf = q.ui.document.configurable
+        R.cf.font_base_weight, R.cf.t_page_margin, R.cf.h_page_margins = 0, 28, { 16, 16 }
+        QS.onReaderReady(q); runTicks()
+        R.all = "The Quran plugin set this book up:\n\n"
+            .. R.B .. "style and fonts: on (your default: off)\n"
+            .. R.B .. "font weight: 0 (your default: -0.5)\n"
+            .. R.B .. "top margin: 28, for the top bar\n"
+            .. R.B .. "side margins: 16, for the page numbers\n"
+            .. R.B .. "page turns: right to left\n\n" .. R.ENDT
+        eq(shown[1] and shown[1].text, R.all, "notice: all five lines, in this order, and the closing line")
+        eq(R.all:find("\226\128\148", 1, true), nil, "notice: no em dash")
+        R.lines, R.bullets = 0, 0
+        for line in shown[1].text:gmatch("[^\n]+") do
+            R.lines = R.lines + 1
+            if line:sub(1, 4) == R.B then R.bullets = R.bullets + 1 end
+        end
+        eq(R.lines == 7 and R.bullets == 5, true, "notice: seven lines: the heading, five with a bullet, the closing one")
+        eq(shown[1].show_icon, false, "notice: shown without KOReader's icon")
+        eq(shown[1].width, math.floor(require("device").screen:getWidth() * 0.85),
+            "notice: in a box 85 in 100 of the screen wide")
+        R.long = 0
+        for line in shown[1].text:gmatch("[^\n]+") do
+            if line:sub(1, 4) == R.B then
+                local n = select(2, line:gsub("[^\128-\191]", ""))
+                if n > R.long then R.long = n end
+            end
+        end
+        eq(R.long, 41, "notice: the longest bullet line is the style's, 41 letters")
+        -- unequal sides, a heavier weight, the style alone
+        shown = {}
+        q = R.mk(1, 1, { state = "fixed", notice = true, weight = 1, sides = { 10, 20 }, sides_to = { 16, 20 } }, true)
+        R.cf = q.ui.document.configurable
+        R.cf.font_base_weight, R.cf.h_page_margins = 0, { 16, 20 }
+        QS.onReaderReady(q); runTicks()
+        eq(shown[1] and shown[1].text, "The Quran plugin set this book up:\n\n"
+            .. R.B .. "font weight: 0 (your default: +1)\n"
+            .. R.B .. "side margins: 16 and 20, for the page numbers\n\n" .. R.END,
+            "notice: unequal sides named both, only the lines that apply")
+        shown = {}
+        q = R.mk(1, 1, { state = "fixed", notice = true, style = true }, true)
+        QS.onReaderReady(q); runTicks()
+        eq(shown[1] and shown[1].text, "The Quran plugin set this book up:\n\n" .. R.B
+            .. "style and fonts: on (your default: off)\n\n" .. R.END, "notice: the style alone")
+        -- a book the early look could not recognise: only the page turns
+        shown = {}
+        newSession()
+        q, c, ev = R.mk(1, 1, nil, false)
+        eq(QS.onReaderReady(q), nil, "guard-turns-late: page turns alone reopen nothing")
+        R.flag = q.ui.doc_settings._d.quran_style_guard
+        eq(R.flag.state == "fixed" and R.flag.turns == true, true, "guard-turns-late: the book is marked, with the page turns")
+        eq(R.flag.notice, nil, "guard-turns-late: no notice is owed (it is given now)")
+        eq(#ev, 0, "guard-turns-late: the event waits for the book's start-up to end")
+        runTicks()
+        eq(#ev == 1 and ev[1].handler == "onToggleReadingOrder" and ev[1].args[1] == true, true,
+            "guard-turns-late: then KOReader's own event turns them right to left")
+        eq(q.ui.view.inverse_reading_order, true, "guard-turns-late: the view has it")
+        eq(c.reloaded, 0, "guard-turns-late: nothing is reopened")
+        eq(#shown == 1 and shown[1].text, "The Quran plugin set this book up:\n\n" .. R.B
+            .. "page turns: right to left\n\n" .. R.ENDT,
+            "guard-turns-late: the reader is told, in the same form")
+        eq(shown[1].show_icon == false and shown[1].width == math.floor(require("device").screen:getWidth() * 0.85), true,
+            "guard-turns-late: in the same wide box without the icon")
+        QS.onReaderReady(q); runTicks()
+        eq(#ev == 1 and #shown == 1, true, "guard-turns-late: the next opening changes and says nothing")
+        -- a switch saved in the book, a default that turns right to left
+        shown = {}
+        q, c, ev = R.mk(1, 1, nil, false, false)
+        QS.onReaderReady(q); runTicks()
+        eq(#ev + #shown, 0, "guard-turns-late: a switch saved in the book is never changed")
+        eq(q.ui.doc_settings._d.quran_style_guard.state, "ok", "guard-turns-late: the book is remembered as met")
+        q, c, ev = R.mk(1, 1, nil, true)
+        QS.onReaderReady(q); runTicks()
+        eq(#ev + #shown, 0, "guard-turns-late: pages that turn right to left already need nothing")
+        q, c, ev = R.mk(1, 1, nil, false)
+        q.ui.view = nil
+        QS.onReaderReady(q); runTicks()
+        eq(#ev + #shown, 0, "guard-turns-late: without a reader view nothing is changed")
+        -- the weight and the page turns
+        shown = {}
+        newSession()
+        q, c, ev = R.mk(1, 1, nil, false)
+        q.ui.document.configurable.font_base_weight = -0.5
+        QS.onReaderReady(q); runTicks()
+        eq(#ev == 2 and ev[1].handler == "onSetFontBaseWeight" and ev[2].handler == "onToggleReadingOrder", true,
+            "guard-turns-late: the weight plan sends the weight and the page turns")
+        R.flag = q.ui.doc_settings._d.quran_style_guard
+        eq(R.flag.turns == true and R.flag.weight == -0.5, true, "guard-turns-late: one mark names both")
+        eq(shown[1] and shown[1].text, "The Quran plugin set this book up:\n\n"
+            .. R.B .. "font weight: 0 (your default: -0.5)\n"
+            .. R.B .. "page turns: right to left\n\n" .. R.ENDT,
+            "guard-turns-late: one notice names both")
+        eq(shown[1] and shown[1].show_icon == false and type(shown[1].width) == "number", true,
+            "guard-turns-late: the weight's notice too is the wide box without the icon")
+        -- a screen that cannot be read: KOReader's plain box
+        shown = {}
+        R.dev = package.loaded["device"]
+        package.loaded["device"] = { screen = {} }
+        q = R.mk(1, 1, { state = "fixed", notice = true, turns = true }, true)
+        QS.onReaderReady(q); runTicks()
+        eq(shown[1] and shown[1].show_icon == nil and shown[1].width == nil and shown[1].text ~= nil, true,
+            "notice: without a readable screen, KOReader's plain box")
+        package.loaded["device"] = R.dev
+        -- style off: the fix takes them along, before the reopen
+        shown = {}
+        newSession()
+        q, c, ev = R.mk(0, 0, nil, false)
+        eq(QS.onReaderReady(q), "reopening", "guard-turns-late: style off: the book is opened again")
+        eq(#ev == 1 and ev[1].handler == "onToggleReadingOrder" and ev[1].args[1] == true, true,
+            "guard-turns-late: the page turns are set before the reopen, so the closing book saves them")
+        eq(q.ui.doc_settings._d.quran_style_guard.turns, true,
+            "guard-turns-late: the mark names them for the notice after the reopen")
+        runTicks()
+        eq(c.reloaded, 1, "guard-turns-late: one reopen")
+        -- the guard off; the reader left meanwhile; a mirrored interface
+        newSession()
+        q, c, ev = R.mk(1, 1, nil, false)
+        q.settings = fakeSettings({ style_guard = false })
+        QS.onReaderReady(q); runTicks()
+        eq(#ev, 0, "guard-turns-late: the guard's switch off leaves the page turns")
+        q, c, ev = R.mk(1, 1, nil, false)
+        QS.onReaderReady(q)
+        q.ui.document = { file = "/books/other.epub", configurable = {} }
+        runTicks()
+        eq(#ev, 0, "guard-turns-late: another book open by then is not changed")
+        R.mirrored = true
+        shown = {}
+        q, c, ev = R.mk(1, 1, nil, true)
+        QS.onReaderReady(q); runTicks()
+        eq(#ev == 1 and ev[1].args[1] == false and q.ui.view.inverse_reading_order == false, true,
+            "guard-turns-late: in a mirrored interface the switch is set off")
+        R.mirrored = false
+        package.loaded["ui/bidi"] = R.keep_bd
+    end
+    -- 2026-11-21: the Setup menu's page turns row and "Set this book up
+    -- again", with stand-ins for KOReader's screen, font faces and text
+    -- widths (a Clara, as for the margins row), its reader view and the
+    -- reader's defaults. One local table: the main chunk is near Lua's
+    -- limit of locals.
+    do
+        local T = { dev = package.loaded["device"], font = package.loaded["ui/font"],
+            tw = package.loaded["ui/widget/textwidget"], grs = G_reader_settings,
+            bd = package.loaded["ui/bidi"], events = {}, upd = 0, closed = 0,
+            B = "\226\128\162 ", A = " \226\134\146 ", HEAD = "Set up as a new Quran book:\n\n",
+            LAYOUT = "\n\nKOReader lays the book out again." }
+        T.scale = function(m) return math.ceil(m * 1072 / 600) end
+        package.loaded["device"] = { screen = { scaleBySize = function(_, m) return T.scale(m) end } }
+        package.loaded["ui/font"] = { getFace = function(_, _name, size)
+            return { size = size, ftsize = { getHeightAndAscender = function() return T.scale(size) * 1.362, T.scale(size) end } }
+        end }
+        package.loaded["ui/widget/textwidget"] = { new = function(_, o)
+            return { getWidth = function() return o.text == " " and 7 or 15 end, free = function() end }
+        end }
+        package.loaded["ui/bidi"] = { mirroredUILayout = function() return T.mirrored == true end }
+        G_reader_settings = { readSetting = function(_, k) return T.G and T.G[k] end }
+        shown = {}
+        newSession()
+        local q, c = reader(1, 1, { state = "ok" }, false)
+        q.ui.view = { inverse_reading_order = true }
+        T.cfg = q.ui.document.configurable
+        T.cfg.t_page_margin, T.cfg.b_page_margin, T.cfg.h_page_margins, T.cfg.font_base_weight = 15, 15, { 10, 10 }, 0
+        q.ui.handleEvent = function(_, ev)
+            T.events[#T.events + 1] = ev
+            if ev.handler == "onToggleReadingOrder" then q.ui.view.inverse_reading_order = ev.args[1] end
+            if ev.handler == "onSetFontBaseWeight" then T.cfg.font_base_weight = ev.args[1] end
+        end
+        T.handlers = function()
+            local h = {}
+            for _i, e in ipairs(T.events) do h[#h + 1] = e.handler end
+            return table.concat(h, ",")
+        end
+        T.um = { updateItems = function() T.upd = T.upd + 1 end, closeMenu = function() T.closed = T.closed + 1 end }
+        T.item = QS.menuItem(q)
+        T.turns, T.again = T.item.sub_item_table[4], T.item.sub_item_table[5]
+        eq(T.item.sub_item_table[3].text_func():find("^Margins") ~= nil
+            and T.item.sub_item_table[6].text == "Set them right automatically", true,
+            "setup-menu: the page turns row and the new row stand between the margins and the guard's switch")
+        -- the page turns row
+        eq(T.turns.text_func(), "This book's page turns: right to left", "setup-turns: a book that turns right to left says so")
+        eq(T.turns.enabled_func(), true, "setup-turns: live in a Quran book")
+        T.turns.callback(T.um)
+        eq(T.handlers() == "onToggleReadingOrder" and T.events[1].args[1] == false, true,
+            "setup-turns: a tap sends KOReader's own event: the switch off, left to right")
+        eq(T.turns.text_func(), "This book's page turns: left to right", "setup-turns: then it reads left to right")
+        eq(T.upd, 1, "setup-turns: the row is drawn anew")
+        T.turns.callback(T.um)
+        eq(T.events[2].args[1] == true and T.turns.text_func() == "This book's page turns: right to left", true,
+            "setup-turns: and a second tap turns them back")
+        T.mirrored = true
+        eq(T.turns.text_func(), "This book's page turns: left to right",
+            "setup-turns: in a mirrored interface the same switch turns left to right")
+        T.turns.callback(T.um)
+        eq(T.events[3].args[1] == false and T.turns.text_func() == "This book's page turns: right to left", true,
+            "setup-turns: and a tap there sets it off for right to left")
+        T.mirrored = false
+        q.ui.view.inverse_reading_order = true
+        eq(#shown, 0, "setup-turns: the plugin adds no message (KOReader shows its own short note)")
+        eq(T.turns.help_text:find("Taps and gestures > Page turns", 1, true) ~= nil, true,
+            "setup-turns: the help says where KOReader's own switch is")
+        -- "Set this book up again"
+        T.events = {}
+        eq(T.again.text_func(), "Set this book up again", "again: the row's text")
+        eq(T.again.enabled_func(), true, "again: live in a Quran book")
+        T.again.callback(T.um)
+        eq(#shown == 1 and shown[1].text, "This book is set up as a new Quran book would be. Nothing to do.",
+            "again: a book as a new one would be: nothing to do")
+        eq(#T.events, 0, "again: and nothing is sent")
+        -- the bar's font size went from 13 to 20 (the question raised the
+        -- margin to 38) and back to 13
+        q.settings._d.show_header_overlay = true
+        T.cfg.t_page_margin = 38
+        shown = {}
+        T.again.callback(T.um)
+        T.box = shown[1]
+        eq(T.box and T.box.text, T.HEAD .. T.B .. "top margin: 38" .. T.A .. "28" .. T.LAYOUT,
+            "again: a top margin larger than the bar needs now: 38 to 28, and a layout")
+        eq(T.box.ok_text .. "|" .. T.box.cancel_text, "Set up|Cancel", "again: the two buttons")
+        eq(T.box.cancel_callback, nil, "again: Cancel does nothing")
+        eq(#T.events, 0, "again: nothing is set before the answer")
+        T.upd = 0
+        T.box.ok_callback()
+        eq(T.handlers() == "onSetPageTopAndBottomMargin" and T.events[1].args[1][1] == 28
+            and T.events[1].args[1][2] == 15, true, "again: Set up lowers it to 28, one event, the bottom as it was")
+        eq(T.cfg.t_page_margin, 28, "again: into the book's options, so it is saved")
+        eq(T.upd, 1, "again: the menu's rows are drawn anew")
+        eq(T.closed, 0, "again: and the menu stays open")
+        eq(q.ui.doc_settings._d.quran_style_guard.state, "fixed", "again: the mark says fixed")
+        eq(q.ui.doc_settings._d.quran_style_guard.notice, nil, "again: and owes no notice")
+        eq(QS.setupState(q), false, "again: then nothing is left to do")
+        -- the weight by hand, a top margin, page numbers switched on, the
+        -- page turns switched to left to right: one batch for the layout
+        T.events = {}
+        q.ui.pagemap = { has_pagemap = true, show_page_labels = true, label_font_size = 14 }
+        T.cfg.t_page_margin, T.cfg.font_base_weight = 40, 1
+        q.ui.view.inverse_reading_order = false
+        shown = {}
+        T.again.callback(T.um)
+        eq(shown[1] and shown[1].text, T.HEAD
+            .. T.B .. "font weight: +1" .. T.A .. "0\n"
+            .. T.B .. "top margin: 40" .. T.A .. "28\n"
+            .. T.B .. "side margins: 10" .. T.A .. "16\n"
+            .. T.B .. "page turns: right to left" .. T.LAYOUT,
+            "again: weight, margins and page turns listed, in the notice's order")
+        shown[1].ok_callback()
+        eq(T.handlers(),
+            "onToggleReadingOrder,onBatchedUpdate,onSetFontBaseWeight,onSetPageHorizMargins,onSetPageTopAndBottomMargin,onBatchedUpdateDone",
+            "again: the weight and both margins in ONE batch (one layout), the page turns beside it")
+        eq(T.events[3].args[1] == 0 and T.events[4].args[1][1] == 16 and T.events[5].args[1][1] == 28
+            and T.events[5].args[1][2] == 15, true, "again: weight 0, sides 16, top 28, the bottom as it was")
+        eq(q.ui.doc_settings._d.copt_font_base_weight, 0, "again: the weight is saved with the book")
+        eq(SG.same(T.cfg.h_page_margins, { 16, 16 }) and T.cfg.font_base_weight == 0
+            and q.ui.view.inverse_reading_order == true, true, "again: the book now has them all")
+        eq(QS.setupState(q), false, "again: and nothing is left to do")
+        -- page turns alone: no layout line
+        q.ui.view.inverse_reading_order = false
+        shown = {}
+        T.events = {}
+        T.again.callback(T.um)
+        eq(shown[1] and shown[1].text, T.HEAD .. T.B .. "page turns: right to left",
+            "again: page turns alone: listed without a layout")
+        shown[1].ok_callback()
+        eq(T.handlers(), "onToggleReadingOrder", "again: and only KOReader's page turn event is sent")
+        -- the weight and one margin: in one batch too (one layout, not two)
+        T.cfg.t_page_margin, T.cfg.font_base_weight = 40, 1
+        shown = {}
+        T.events = {}
+        T.again.callback(T.um)
+        shown[1].ok_callback()
+        eq(T.handlers(), "onBatchedUpdate,onSetFontBaseWeight,onSetPageTopAndBottomMargin,onBatchedUpdateDone",
+            "again: the weight and the top margin alone go in one batch as well")
+        -- the weight alone: one event, nothing to batch
+        T.cfg.font_base_weight = 1
+        shown = {}
+        T.events = {}
+        T.again.callback(T.um)
+        eq(shown[1] and shown[1].text, T.HEAD .. T.B .. "font weight: +1" .. T.A .. "0" .. T.LAYOUT,
+            "again: with a weight set by hand the row offers 0")
+        shown[1].ok_callback()
+        eq(T.handlers(), "onSetFontBaseWeight", "again: the weight alone: KOReader's one event")
+        -- the reader's default margins; page numbers and the bar off: lowered
+        T.G = { copt_t_page_margin = 20, copt_h_page_margins = { 12, 12 } }
+        q.settings._d.show_header_overlay = nil
+        q.ui.pagemap.show_page_labels = false
+        shown = {}
+        T.events = {}
+        T.again.callback(T.um)
+        eq(shown[1] and shown[1].text, T.HEAD .. T.B .. "top margin: 28" .. T.A .. "20\n"
+            .. T.B .. "side margins: 16" .. T.A .. "12" .. T.LAYOUT,
+            "again: the bar and the page numbers off: back to the reader's default margins")
+        shown[1].ok_callback()
+        eq(T.handlers(), "onBatchedUpdate,onSetPageHorizMargins,onSetPageTopAndBottomMargin,onBatchedUpdateDone",
+            "again: both margins in one batch")
+        T.G = { copt_h_page_margins = { 12, 20 } }
+        eq(QS.setupState(q).sides_to[2], 20, "again: an unequal default pair is what a new book gets")
+        T.G = nil
+        -- the reader left the book between the question and the answer
+        T.cfg.t_page_margin = 40
+        shown = {}
+        T.events = {}
+        T.again.callback(T.um)
+        T.doc = q.ui.document
+        q.ui.document = { file = "/books/other.epub", configurable = {} }
+        shown[1].ok_callback()
+        eq(#T.events, 0, "again: an answer after the reader left that book sets nothing")
+        q.ui.document = T.doc
+        -- style off: everything into the book's options and settings, the
+        -- menu closed, one reopen, no notice afterwards
+        T.cfg.embedded_css, T.cfg.font_base_weight, T.cfg.b_page_margin = 0, -0.5, 20
+        T.cfg.sync_t_b_page_margins = 1
+        T.cfg.h_page_margins = { 16, 20 }
+        q.ui.view.inverse_reading_order = false
+        shown = {}
+        T.events = {}
+        T.upd, T.closed = 0, 0
+        T.again.callback(T.um)
+        eq(shown[1] and shown[1].text, T.HEAD
+            .. T.B .. "style and fonts: on\n"
+            .. T.B .. "font weight: -0.5" .. T.A .. "0\n"
+            .. T.B .. "top margin: 40" .. T.A .. "15\n"
+            .. T.B .. "side margins: 16 and 20" .. T.A .. "10\n"
+            .. T.B .. "page turns: right to left" .. T.LAYOUT,
+            "again: style off: everything listed, unequal sides named both")
+        shown[1].ok_callback()
+        eq(T.closed, 1, "again: the menu is closed before the book is opened again")
+        eq(T.handlers(), "onToggleReadingOrder", "again: only the page turns go as an event (the view saves them at closing)")
+        eq(T.cfg.embedded_css == 1 and T.cfg.embedded_fonts == 1 and T.cfg.font_base_weight == 0
+            and T.cfg.t_page_margin == 15 and SG.same(T.cfg.h_page_margins, { 10, 10 }), true,
+            "again: style, weight and margins are in the book's options")
+        T.d = q.ui.doc_settings._d
+        eq(T.d.copt_embedded_css == 1 and T.d.copt_embedded_fonts == 1 and T.d.copt_font_base_weight == 0
+            and T.d.copt_t_page_margin == 15 and SG.same(T.d.copt_h_page_margins, { 10, 10 }), true,
+            "again: and in its settings")
+        eq(T.d.copt_h_page_margins ~= T.cfg.h_page_margins, true, "again: as tables of their own")
+        eq(T.cfg.sync_t_b_page_margins == 0 and T.d.copt_sync_t_b_page_margins == 0, true,
+            "again: Sync T/B switched off, the top and bottom now differ (as KOReader does)")
+        eq(T.cfg.b_page_margin, 20, "again: the bottom margin is not touched")
+        eq(c.reloaded, 0, "again: the reopen waits for the next tick")
+        runTicks()
+        eq(c.reloaded, 1, "again: the book is opened again once")
+        eq(T.d.quran_style_guard.state == "fixed" and T.d.quran_style_guard.notice == nil, true,
+            "again: the mark says fixed and owes no notice")
+        shown = {}
+        QS.onReaderReady(q); runTicks()
+        eq(#shown, 0, "again: the next opening says nothing")
+        -- no Quran book open
+        q._is_quran_book = false
+        eq(T.turns.text_func(), "This book's page turns (open a Quran book)", "setup-turns: outside a Quran book it says why")
+        eq(T.turns.enabled_func(), false, "setup-turns: and is greyed out")
+        eq(T.again.text_func(), "Set this book up again (open a Quran book)", "again: outside a Quran book it says why")
+        eq(T.again.enabled_func(), false, "again: and is greyed out")
+        eq(QS.setupState(q), nil, "again: no state without a Quran book")
+        eq(QS.askSetUpAgain(q), false, "again: and nothing is asked")
+        eq(QS.setUpAgain(q, nil), false, "again: nor set")
+        eq(QS.turnsState(q), nil, "setup-turns: no state either")
+        q._is_quran_book = true
+        q.ui.view = nil
+        eq(QS.turnsState(q), nil, "setup-turns: without a reader view there is nothing to show")
+        eq(QS.setTurns(q, true), false, "setup-turns: nor to set")
+        -- the rows are one menu line each; no em dash anywhere
+        T.dash, T.long = false, 0
+        for _i, t in ipairs({ "This book's page turns: right to left", "This book's page turns: left to right",
+                "This book's page turns (open a Quran book)", "Set this book up again (open a Quran book)",
+                T.turns.help_text, T.again.help_text, T.item.sub_item_table[6].help_text, T.item.help_text }) do
+            if t:find("\226\128\148", 1, true) then T.dash = true end
+        end
+        for _i, t in ipairs({ "This book's page turns (open a Quran book)", "Set this book up again (open a Quran book)" }) do
+            local n = select(2, t:gsub("[^\128-\191]", ""))
+            if n > T.long then T.long = n end
+        end
+        eq(T.dash, false, "setup-turns: no em dash in the rows or their help")
+        eq(T.long <= 48, true, "setup-turns: the longest new row is short enough for one menu line (" .. T.long .. ")")
+        eq(T.item.sub_item_table[6].help_text:find("turns them right to left", 1, true) ~= nil, true,
+            "setup-menu: the guard's help names the page turns")
+        package.loaded["device"], package.loaded["ui/font"] = T.dev, T.font
+        package.loaded["ui/widget/textwidget"], package.loaded["ui/bidi"] = T.tw, T.bd
+        G_reader_settings = T.grs
     end
     UIMg.show, UIMg.nextTick = saved_show, saved_tick
 

@@ -60,7 +60,9 @@ The EPUBs themselves (and manual asset ZIPs, as a fallback) live on the
 One KOReader setting the plugin needs for footer juz' display:
 Status bar → Status bar items → check **External content**.
 
-**Setup** (Top Menu → Tool icon → Quran → Setup) looks after five things:
+**Setup** (Top Menu → Tool icon → Quran → Setup) looks after six things.
+When the plugin sets up a new Quran book it tells you once, in a short
+list.
 
 - **The book's own style and fonts.** A Quran book needs KOReader's
   "Embedded Style" and "Embedded Fonts" switched on. If they are off when
@@ -83,6 +85,11 @@ Status bar → Status bar items → check **External content**.
   When you switch the top bar on, or give it a larger font, and the open
   book's top margin is too small, the plugin asks first. The Setup menu
   shows the open book's margins and sets what they need on a tap.
+- **The page turns.** KOReader turns pages left to right unless you tell
+  it otherwise; it does not read a book's own direction. A new Quran book
+  gets right-to-left page turns (the next page is a tap on the left
+  side). A book that has its own setting keeps it. The Setup menu shows
+  the open book's page turns and switches them on a tap.
 - **The fonts of popups.** KOReader draws a note popup, and a dictionary
   entry shown as HTML, with fonts of its own, whatever the book says:
   Arabic, Urdu, Persian, Bengali and Hindi letters come from a fallback
@@ -96,6 +103,12 @@ Status bar → Status bar items → check **External content**.
   popups as they were.
 - **Gestures.** Give the quick panel, go to ayah, the Explorer and the
   other actions a gesture, or remove one, without leaving the plugin.
+
+**Set this book up again**, a row in the Setup menu, does the first four
+anew for the open book, as for a new one. It also lowers a margin that is
+larger than a new book would get, for instance after you made the top bar
+smaller or switched KOReader's page numbers off. It lists what it would
+change and asks first.
 
 ## Feedback
 
