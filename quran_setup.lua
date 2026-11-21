@@ -87,7 +87,8 @@ touched. The Setup menu shows the open book's page turns and switches
 them on a tap.
 
 The notice (2026-11-21) is a short list: one line for each thing that was
-done, and one closing line.
+done (under the page turns' line, where the next page is), and two closing
+sentences, each on a line of its own.
 
 "One of ours" is narrower than the plugin's book detection: a subject
 that is exactly "Quran" (the line our builder writes), or a book the
@@ -512,6 +513,18 @@ local function defaultTurns()
     return G ~= nil and G:readSetting(TURNS_KEY) == true
 end
 
+--- Are the reader's page-turn taps on the left and the right side of the
+--- screen (KOReader's usual zones, or the reader's own "left and right"
+--- ones)? With zones at the top and the bottom the page-turn switch moves
+--- no tap, and the notice then says nothing about one. Read without a
+--- default, so that nothing is written into the reader's settings.
+local function sideTaps()
+    local G = rawget(_G, "G_reader_settings")   -- KOReader's global
+    local ok, zones = pcall(function() return G:readSetting("page_turns_tap_zones") end)
+    if not ok then return true end
+    return zones ~= "top_bottom" and zones ~= "bottom_top"
+end
+
 --- KOReader's stock value of a book option ("t_page_margin": 15,
 --- "h_page_margins": { 10, 10 }, "sync_t_b_page_margins": 0), read from
 --- its own table of options, so that a change there is followed.
@@ -766,10 +779,13 @@ end
 
 -- What the plugin did to a new book, as a short list: one line for each
 -- thing done (the weight with the default the book would have taken, the
--- margins with what they are now), and a closing line; with the page
--- turns, the closing line first says where the next page is. nil when
--- there is nothing to say.
-local function noticeText(style, weight, top_to, sides_to, turns)
+-- margins with what they are now). Where the next page is stands right
+-- under the page turns' line, as a line of its own, while the reader's
+-- page-turn taps are left and right (`side_taps`). Then two closing
+-- lines, each a whole sentence on a line of its own: a sentence set
+-- beside another one was read as belonging to it. nil when there is
+-- nothing to say.
+local function noticeText(style, weight, top_to, sides_to, turns, side_taps)
     local lines = {}
     if style then
         lines[#lines + 1] = bullet(_("style and fonts: on (your default: off)"))
@@ -785,11 +801,14 @@ local function noticeText(style, weight, top_to, sides_to, turns)
     end
     if turns then
         lines[#lines + 1] = bullet(_("page turns: right to left"))
+        if side_taps then
+            lines[#lines + 1] = "   " .. _("(next page: tap the left side)")
+        end
     end
     if #lines == 0 then return nil end
-    local closing = _("Once per book. What you change yourself stays. Quran menu > Setup shows all of it.")
-    if turns then closing = _("The next page is a tap on the left side.") .. " " .. closing end
-    return _("The Quran plugin set this book up:") .. "\n\n" .. table.concat(lines, "\n") .. "\n\n" .. closing
+    return _("The Quran plugin set this book up:") .. "\n\n" .. table.concat(lines, "\n") .. "\n\n"
+        .. _("The plugin does this once per book.") .. "\n"
+        .. _("Change anything in Quran menu > Setup.")
 end
 
 -- The notice's box: wider than KOReader's usual one and without its icon,
@@ -809,7 +828,7 @@ end
 -- Tell the reader what was done, once the book's start-up has run to its
 -- end (noticeText says what)
 local function showNotice(style, weight, top_to, sides_to, turns)
-    local text = noticeText(style, weight, top_to, sides_to, turns)
+    local text = noticeText(style, weight, top_to, sides_to, turns, sideTaps())
     if text == nil then return end
     local UIManager = require("ui/uimanager")
     UIManager:nextTick(function()

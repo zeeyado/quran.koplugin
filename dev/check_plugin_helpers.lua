@@ -9387,8 +9387,8 @@ do
             "guard-side-ready: with the sides it got")
         eq(shown[1] and shown[1].text:find("top bar", 1, true), nil, "guard-side-ready: the top bar is not claimed")
         eq(shown[1] and shown[1].text:find("style and fonts", 1, true), nil, "guard-side-ready: nor the style")
-        eq(shown[1] and shown[1].text:find("What you change yourself stays.", 1, true) ~= nil, true,
-            "guard-side-ready: and that the plugin leaves a margin the reader sets")
+        eq(shown[1] and shown[1].text:find("The plugin does this once per book.", 1, true) ~= nil, true,
+            "guard-side-ready: and that the plugin does this once per book")
         shown = {}
         local q4 = reader(1, 1, { state = "fixed", notice = true, top = 15, top_to = 28,
             sides = { 10, 20 }, sides_to = { 16, 20 } })
@@ -9399,7 +9399,7 @@ do
         eq(text:find("top margin: 28, for the top bar", 1, true) ~= nil
             and text:find("side margins: 16 and 20, for the page numbers", 1, true) ~= nil, true,
             "guard-side-ready: top and sides in one notice, unequal sides named both")
-        local _a, n_leaves = text:gsub("What you change yourself stays", "")
+        local _a, n_leaves = text:gsub("The plugin does this once per book", "")
         eq(n_leaves, 1, "guard-side-ready: the closing sentence once")
         eq(text:find("\226\128\148", 1, true), nil, "guard-side-ready: no em dash")
         shown = {}
@@ -9413,10 +9413,10 @@ do
     -- and KOReader's own event sets it.
     do
         local R = { keep_bd = package.loaded["ui/bidi"], B = "\226\128\162 ",
-            END = "Once per book. What you change yourself stays. Quran menu > Setup shows all of it.",
-            -- the closing line when the page turns were set
-            ENDT = "The next page is a tap on the left side. Once per book. What you change yourself stays."
-                .. " Quran menu > Setup shows all of it." }
+            -- the two closing lines, each a sentence on a line of its own
+            END = "The plugin does this once per book.\nChange anything in Quran menu > Setup.",
+            -- under the page turns' line: where the next page is
+            HINT = "\n   (next page: tap the left side)" }
         package.loaded["ui/bidi"] = { mirroredUILayout = function() return R.mirrored == true end }
         R.mk = function(css, fonts, flag, inverse, saved)
             local q, c = reader(css, fonts, flag, false)
@@ -9436,7 +9436,7 @@ do
         QS.onReaderReady(q); runTicks()
         eq(#shown, 1, "guard-turns-ready: page turns set before loading are told")
         eq(shown[1] and shown[1].text, "The Quran plugin set this book up:\n\n" .. R.B
-            .. "page turns: right to left\n\n" .. R.ENDT,
+            .. "page turns: right to left" .. R.HINT .. "\n\n" .. R.END,
             "notice: one thing done: the same form, with one line")
         eq(#ev, 0, "guard-turns-ready: and nothing is sent")
         shown = {}
@@ -9455,7 +9455,7 @@ do
             .. R.B .. "font weight: 0 (your default: -0.5)\n"
             .. R.B .. "top margin: 28, for the top bar\n"
             .. R.B .. "side margins: 16, for the page numbers\n"
-            .. R.B .. "page turns: right to left\n\n" .. R.ENDT
+            .. R.B .. "page turns: right to left" .. R.HINT .. "\n\n" .. R.END
         eq(shown[1] and shown[1].text, R.all, "notice: all five lines, in this order, and the closing line")
         eq(R.all:find("\226\128\148", 1, true), nil, "notice: no em dash")
         R.lines, R.bullets = 0, 0
@@ -9463,7 +9463,8 @@ do
             R.lines = R.lines + 1
             if line:sub(1, 4) == R.B then R.bullets = R.bullets + 1 end
         end
-        eq(R.lines == 7 and R.bullets == 5, true, "notice: seven lines: the heading, five with a bullet, the closing one")
+        eq(R.lines == 9 and R.bullets == 5, true,
+            "notice: nine lines: the heading, five with a bullet, the hint under the last, two closing ones")
         eq(shown[1].show_icon, false, "notice: shown without KOReader's icon")
         eq(shown[1].width, math.floor(require("device").screen:getWidth() * 0.85),
             "notice: in a box 85 in 100 of the screen wide")
@@ -9475,6 +9476,29 @@ do
             end
         end
         eq(R.long, 41, "notice: the longest bullet line is the style's, 41 letters")
+        -- no other line is longer than that one (it stands on one line of
+        -- the screen; a longer one would wrap)
+        R.over = 0
+        for line in shown[1].text:gmatch("[^\n]+") do
+            if select(2, line:gsub("[^\128-\191]", "")) > 41 then R.over = R.over + 1 end
+        end
+        eq(R.over, 0, "notice: no line is longer than the longest bullet line")
+        eq(shown[1].text:find("left side. ", 1, true), nil, "notice: no sentence follows the hint on its line")
+        -- the reader's own tap zones: zones at the top and the bottom are
+        -- not moved by the switch, so the notice names no side
+        R.grs = G_reader_settings
+        for _i, case in ipairs({ { "top_bottom", false }, { "bottom_top", false }, { "left_right", true }, { "default", true } }) do
+            G_reader_settings = { readSetting = function(_, k)
+                if k == "page_turns_tap_zones" then return case[1] end
+            end }
+            shown = {}
+            q = R.mk(1, 1, { state = "fixed", notice = true, turns = true }, true)
+            QS.onReaderReady(q); runTicks()
+            eq(shown[1] and shown[1].text, "The Quran plugin set this book up:\n\n" .. R.B
+                .. "page turns: right to left" .. (case[2] and R.HINT or "") .. "\n\n" .. R.END,
+                "notice: tap zones " .. case[1] .. ": the hint " .. (case[2] and "is given" or "is left out"))
+        end
+        G_reader_settings = R.grs
         -- unequal sides, a heavier weight, the style alone
         shown = {}
         q = R.mk(1, 1, { state = "fixed", notice = true, weight = 1, sides = { 10, 20 }, sides_to = { 16, 20 } }, true)
@@ -9505,7 +9529,7 @@ do
         eq(q.ui.view.inverse_reading_order, true, "guard-turns-late: the view has it")
         eq(c.reloaded, 0, "guard-turns-late: nothing is reopened")
         eq(#shown == 1 and shown[1].text, "The Quran plugin set this book up:\n\n" .. R.B
-            .. "page turns: right to left\n\n" .. R.ENDT,
+            .. "page turns: right to left" .. R.HINT .. "\n\n" .. R.END,
             "guard-turns-late: the reader is told, in the same form")
         eq(shown[1].show_icon == false and shown[1].width == math.floor(require("device").screen:getWidth() * 0.85), true,
             "guard-turns-late: in the same wide box without the icon")
@@ -9536,7 +9560,7 @@ do
         eq(R.flag.turns == true and R.flag.weight == -0.5, true, "guard-turns-late: one mark names both")
         eq(shown[1] and shown[1].text, "The Quran plugin set this book up:\n\n"
             .. R.B .. "font weight: 0 (your default: -0.5)\n"
-            .. R.B .. "page turns: right to left\n\n" .. R.ENDT,
+            .. R.B .. "page turns: right to left" .. R.HINT .. "\n\n" .. R.END,
             "guard-turns-late: one notice names both")
         eq(shown[1] and shown[1].show_icon == false and type(shown[1].width) == "number", true,
             "guard-turns-late: the weight's notice too is the wide box without the icon")
