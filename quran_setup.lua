@@ -116,6 +116,15 @@ gives it a row in the Setup menu.
 
 The fonts of the note popup (quran_popupfont.lua) have their switch here
 too.
+
+Note popups (2026-11-21): KOReader's "Show footnotes in popup" is one
+switch for the whole reader, and it is off in a fresh KOReader: a tap on
+a note mark then jumps to the book's notes page. The Quran books keep a
+translation or their notes in that popup. So while a Quran book is open,
+a tap or a swipe on a link may open KOReader's own note popup whatever
+that switch says (M.notePopup; main.lua's patch on KOReader's link
+function asks it). The reader's switch is never written, other books are
+not touched, and a row here turns this off.
 GPL-3.0.
 ]]
 
@@ -489,6 +498,12 @@ end
 --- the reader turned it off.
 local function popupFontsOn(quran)
     return not (quran.settings and quran.settings:isFalse("popup_script_fonts"))
+end
+
+--- The switch of the note popups in Quran books; on unless the reader
+--- turned it off
+local function notePopupsOn(quran)
+    return not (quran.settings and quran.settings:isFalse("note_popups"))
 end
 
 --- Is the plugin's top bar on? (main.lua paints it; off unless the
@@ -1309,6 +1324,21 @@ function M.askSetUpAgain(quran, done, closing)
     return "asked"
 end
 
+--- May a link in the open Quran book open KOReader's own note popup?
+--- `allow` is what KOReader's link function was handed: false or true
+--- from a tap or a swipe on a link (its reader-wide switch "Show
+--- footnotes in popup", off in a fresh KOReader), nil from every jump
+--- that is no tap (a search result, a highlight, the popup's own "go to
+--- the note"), which must never open a popup. Only the false becomes
+--- true, and only while the plugin's own switch is on. KOReader still
+--- decides whether the link is a note at all; one that is not is
+--- followed as before.
+function M.notePopup(quran, allow)
+    if allow ~= false then return allow end
+    if not notePopupsOn(quran) then return allow end
+    return true
+end
+
 --- The "Setup" row of the Quran menu, with its rows.
 function M.menuItem(quran)
     local UIManager = require("ui/uimanager")
@@ -1451,6 +1481,15 @@ function M.menuItem(quran)
                 checked_func = function() return popupFontsOn(quran) end,
                 callback = function()
                     quran.settings:saveSetting("popup_script_fonts", not popupFontsOn(quran))
+                    quran.settings:flush()
+                end,
+            },
+            {
+                text = _("Notes in a popup in Quran books"),
+                help_text = _("KOReader has one switch for all books, \"Show footnotes in popup\" (gear menu, under Taps and gestures > Links), and it is off in a fresh KOReader: a tap on a note mark then jumps to the notes page. The Quran books show a translation or their notes in that popup. With this on, a tap on a note mark in a Quran book opens KOReader's own note popup whatever that switch says. KOReader's switch is not changed, and other books are not touched."),
+                checked_func = function() return notePopupsOn(quran) end,
+                callback = function()
+                    quran.settings:saveSetting("note_popups", not notePopupsOn(quran))
                     quran.settings:flush()
                 end,
                 separator = true,

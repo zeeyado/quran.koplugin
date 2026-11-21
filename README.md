@@ -60,7 +60,7 @@ The EPUBs themselves (and manual asset ZIPs, as a fallback) live on the
 One KOReader setting the plugin needs for footer juz' display:
 Status bar → Status bar items → check **External content**.
 
-**Setup** (Top Menu → Tool icon → Quran → Setup) looks after six things.
+**Setup** (Top Menu → Tool icon → Quran → Setup) looks after seven things.
 When the plugin sets up a new Quran book it tells you once, in a short
 list.
 
@@ -101,6 +101,14 @@ list.
   pieces. A dictionary that brings its own stylesheet or its own resource
   folder keeps its own look. Untick the row in the Setup menu to get the
   popups as they were.
+- **Notes in a popup.** Many of the Quran books show a translation or
+  their notes in KOReader's note popup, at a tap on an ayah number or a
+  note mark. KOReader has one switch for that, for all books ("Show
+  footnotes in popup"), and it is off in a fresh KOReader: the tap then
+  jumps to the notes page. While a Quran book is open the plugin lets
+  the tap open KOReader's own popup whatever that switch says. It does
+  not change KOReader's switch, and other books are not touched. Untick
+  the row in the Setup menu to have it as KOReader alone does it.
 - **Gestures.** Give the quick panel, go to ayah, the Explorer and the
   other actions a gesture, or remove one, without leaving the plugin.
 

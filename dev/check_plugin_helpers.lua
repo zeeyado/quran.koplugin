@@ -7769,6 +7769,12 @@ do
     local msrc = io.open(PLUGIN_DIR .. "/main.lua"):read("*a")
     eq(msrc:find("ReaderLink.onGotoLink = function", 1, true) ~= nil, true,
         "nd26-pin: Patch 6 wraps ReaderLink.onGotoLink")
+    -- 2026-11-21: the same patch asks the Setup module whether a tap may
+    -- open KOReader's note popup, and hands both arguments on
+    eq(msrc:find("allow_footnote_popup = setup.notePopup(q, allow_footnote_popup)", 1, true) ~= nil, true,
+        "note-popup-pin: Patch 6 asks the Setup module")
+    eq(msrc:find("return orig_onGotoLink(self_link, link, neglect_current_location, allow_footnote_popup, ...)", 1, true) ~= nil,
+        true, "note-popup-pin: and calls KOReader's function with what it was handed")
     eq(msrc:find("marker.wants(q, link.xpointer, link)", 1, true) ~= nil, true,
         "nd26-pin: matching runs on the RAW xpointer, with the link table")
     -- round 23 regression: `marker and marker.wants(...)` truncated the
@@ -9137,9 +9143,9 @@ do
                                        flush = function() end } }
         local item = QS.menuItem(q)
         eq(item.text, "Setup", "setup-menu: the row is called Setup")
-        eq(#item.sub_item_table, 8, "setup-menu: eight rows")
+        eq(#item.sub_item_table, 9, "setup-menu: nine rows")
         local style, weight, auto, ges = item.sub_item_table[1], item.sub_item_table[2],
-            item.sub_item_table[6], item.sub_item_table[8]
+            item.sub_item_table[6], item.sub_item_table[9]
         do
             -- 2026-11-20: the margins row, with stand-ins for KOReader's
             -- screen, font faces and text widths (a Clara, Noto Sans, the
@@ -9307,6 +9313,32 @@ do
             pf.callback()
             eq(pf.checked_func(), true, "setup-menu: ticking brings them back")
             eq(pf.text:find("\226\128\148", 1, true), nil, "setup-menu: no em dash in the row")
+        end
+        do
+            -- 2026-11-21: the switch of the note popups in Quran books, and
+            -- what KOReader's link function is told. A tap or a swipe on a
+            -- link hands it false or true (KOReader's reader-wide switch),
+            -- every other jump nil.
+            local np = item.sub_item_table[8]
+            eq(np.text, "Notes in a popup in Quran books", "note-popup: its row in the Setup menu")
+            eq(np.checked_func(), true, "note-popup: on by default")
+            eq(QS.notePopup(q, false), true, "note-popup: a tap with KOReader's switch off may open the popup")
+            eq(QS.notePopup(q, true), true, "note-popup: with KOReader's switch on nothing changes")
+            eq(QS.notePopup(q, nil), nil, "note-popup: a jump that is no tap never gets a popup")
+            np.callback()
+            eq(q.settings._d.note_popups, false, "note-popup: unticking saves it off")
+            eq(np.checked_func(), false, "note-popup: and shows unticked")
+            eq(QS.notePopup(q, false), false, "note-popup: off: KOReader's switch decides alone")
+            eq(QS.notePopup(q, true), true, "note-popup: off: KOReader's own yes stays a yes")
+            eq(QS.notePopup(q, nil), nil, "note-popup: off: a jump stays a jump")
+            np.callback()
+            eq(np.checked_func(), true, "note-popup: ticking brings it back")
+            eq(QS.notePopup({}, false), true, "note-popup: without a settings file it is on")
+            eq(np.text:find("\226\128\148", 1, true) == nil and np.help_text:find("\226\128\148", 1, true) == nil,
+                true, "note-popup: no em dash in the row or its help")
+            eq(#np.text <= 53, true, "note-popup: the row's text keeps its line")
+            eq(np.separator, true, "note-popup: the line under the popup rows stands under this one")
+            eq(item.sub_item_table[7].separator, nil, "note-popup: and no longer under the fonts row")
         end
         -- the weight row
         eq(weight.text_func(), "This book's font weight: 0", "setup-menu: a book at 0 says so")

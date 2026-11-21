@@ -1208,9 +1208,13 @@ local function applyMonkeyPatches(quran)
     -- popup (which lives inside onGotoLink), so the override setting
     -- can also capture baked ayah-noteref endnote taps (…#trans-S-A /
     -- …#tafsir-S-A); default DEFERS to the book's own popup.
+    -- And the note popup itself (2026-11-21): KOReader's switch for it
+    -- is reader-wide and off in a fresh KOReader, so in a Quran book
+    -- the Setup module may turn the "no popup" of a tap into a "popup
+    -- allowed" (quran_setup.lua, notePopup, says when).
     local ReaderLink = require("apps/reader/modules/readerlink")
     local orig_onGotoLink = ReaderLink.onGotoLink
-    ReaderLink.onGotoLink = function(self_link, link, ...)
+    ReaderLink.onGotoLink = function(self_link, link, neglect_current_location, allow_footnote_popup, ...)
         local q = _active_quran
         if q and q._is_quran_book and link and link.xpointer
             and not (self_link.ui and self_link.ui.paging) then
@@ -1225,8 +1229,12 @@ local function applyMonkeyPatches(quran)
                     return true
                 end
             end
+            local setup = q._setupModule and q:_setupModule()
+            if setup and setup.notePopup then
+                allow_footnote_popup = setup.notePopup(q, allow_footnote_popup)
+            end
         end
-        return orig_onGotoLink(self_link, link, ...)
+        return orig_onGotoLink(self_link, link, neglect_current_location, allow_footnote_popup, ...)
     end
 end
 
