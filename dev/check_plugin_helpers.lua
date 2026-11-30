@@ -1633,18 +1633,31 @@ package.preload["ui/widget/buttondialog"] =
 local QAS_b = bq._assets_mod
 local srcrow = libmenu.item_table[#libmenu.item_table]
 eq(srcrow.text, "Asset source", "assets: source row is the last library row")
-eq(srcrow.mandatory, "official", "assets: source defaults to official")
+-- No official release holds a book catalog or a package yet, so a new
+-- install downloads from the test build until DEFAULT_SOURCE changes.
+eq(QAS_b.DEFAULT_SOURCE, "test",
+    "assets: the default source is the test build until the first official release")
+eq(srcrow.mandatory, "test build", "assets: a new install shows the test build as its source")
 QAS_b._catalog = { stale = true }
 srcrow.callback()
 local srcdlg = _shown  -- ButtonDialog stub returns its spec
-eq(srcdlg.buttons[2][1].text, "Test build (unvalidated)",
-    "assets: dialog offers the test channel")
-srcdlg.buttons[2][1].callback()
-eq(QAS_b.assetSource(), "test", "assets: picking test persists the source")
+eq(srcdlg.title:find("There is no official release yet", 1, true) ~= nil, true,
+    "assets: the dialog says why the test build is used")
+eq(srcdlg.buttons[1][1].text, "Official releases", "assets: dialog offers the official releases")
+eq(srcdlg.buttons[2][1].text, "✓ Test build", "assets: the dialog ticks the source in use")
+srcdlg.buttons[1][1].callback()
+eq(QAS_b.assetSource(), "official", "assets: picking official persists the source")
 eq(QAS_b._catalog, nil, "assets: switching sources drops the session catalogs")
-eq(libmenu.item_table[#libmenu.item_table].mandatory, "test build",
+eq(libmenu.item_table[#libmenu.item_table].mandatory, "official",
     "assets: source row refreshes in place after the switch")
-QAS_b.setAssetSource("official")  -- leave global state as found
+libmenu.item_table[#libmenu.item_table].callback()
+srcdlg = _shown
+eq(srcdlg.buttons[1][1].text, "✓ Official releases", "assets: a picked source is kept and ticked")
+srcdlg.buttons[2][1].callback()
+eq(QAS_b.assetSource(), "test", "assets: picking the test build persists the source")
+eq(libmenu.item_table[#libmenu.item_table].mandatory, "test build",
+    "assets: source row refreshes in place after the switch back")
+QAS_b.setAssetSource("official")  -- the sections below were written with the official source
 
 -- Q4 reframe: the Content & features screen appends a "Dictionaries (N)"
 -- drill-in after the feature-named data-package rows; the drill-in opens

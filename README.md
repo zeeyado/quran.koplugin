@@ -54,8 +54,15 @@ folder).
    dictionaries, and data packages install from there, no manual
    unzipping.
 
-The EPUBs themselves (and manual asset ZIPs, as a fallback) live on the
-[quran-ebook releases page](https://github.com/zeeyado/quran-ebook/releases).
+**Where the downloads come from.** There is no official release for this
+plugin's books and packages yet. Until there is one, Library & assets
+downloads from the **test build**: the newest test files, replaced
+often. The last row of Library & assets ("Asset source") shows this and
+lets you change it.
+
+The books of the test build are also listed with direct links, with the
+address for KOReader's OPDS catalog, on the
+[`dev` branch of quran-ebook](https://github.com/zeeyado/quran-ebook/tree/dev).
 
 One KOReader setting the plugin needs for footer juz' display:
 Status bar → Status bar items → check **External content**.

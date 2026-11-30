@@ -19,10 +19,12 @@ old_filename as the pre-sweep fallback.
 
 Asset source: "official" (the two split homes below) or "test" (the
 rolling test-build pre-release on quran-ebook, a SINGLE full-parity
-bucket for books and assets alike: unvalidated CI builds, for beta
-testing; a pre-release can never be `latest`, so it needs an explicit
-switch). Manifests embed absolute official URLs, so every fetched URL
-is re-based through M.resolveUrl. GPL-3.0.
+bucket for books and assets alike: test builds, replaced often; a
+pre-release can never be `latest`, so it has its own switch). Until the
+first official release the test build is the DEFAULT source, because
+the official homes hold nothing yet (DEFAULT_SOURCE below). Manifests
+embed absolute official URLs, so every fetched URL is re-based through
+M.resolveUrl. GPL-3.0.
 ]]
 
 local logger = require("logger")
@@ -535,9 +537,19 @@ local function assetSettings()
     return LuaSettings:open(DataStorage:getSettingsDir() .. "/quran_assets.lua")
 end
 
--- Active asset source: "official" | "test" (persisted; default official).
+-- Active asset source: "official" | "test" (persisted). The default is
+-- the test build for now: no official release carries a book catalog or
+-- the dictionary and data packages yet, so both official homes answer
+-- 404 and a new install would find nothing to download. Set
+-- DEFAULT_SOURCE to "official" with the first official release. A source
+-- the reader picked is kept either way.
+local DEFAULT_SOURCE = "test"
+M.DEFAULT_SOURCE = DEFAULT_SOURCE
+
 function M.assetSource()
-    return assetSettings():readSetting("asset_source") == "test" and "test" or "official"
+    local saved = assetSettings():readSetting("asset_source")
+    if saved == "test" or saved == "official" then return saved end
+    return DEFAULT_SOURCE
 end
 
 function M.setAssetSource(src)
@@ -2141,19 +2153,23 @@ function M.showSourceDialog(browser)
         if src == cur then return end
         M.setAssetSource(src)
         notify(src == "test"
-            and _("Downloads now come from the rolling test build: unvalidated CI assets, for testing only.")
-            or _("Downloads now come from official releases."))
+            and _("Downloads now come from the test build.\nIt is for testing and is replaced often.")
+            or (DEFAULT_SOURCE == "test"
+                and _("Downloads now come from official releases.\nThere is no official release yet, so nothing can be downloaded there.")
+                or _("Downloads now come from official releases.")))
         browser:refreshScreen(buildLibraryItems(browser))
     end
     dialog = ButtonDialog:new{
-        title = _("Where dictionaries, data packages and books are downloaded from. The test build is the newest unreleased CI build: unvalidated, for beta testing only."),
+        title = DEFAULT_SOURCE == "test"
+            and _("Where books, dictionaries and data packages are downloaded from.\nThere is no official release yet, so the test build is used.\nThe test build is for testing and is replaced often.")
+            or _("Where books, dictionaries and data packages are downloaded from.\nThe test build is for testing and is replaced often."),
         buttons = {
             {{
                 text = (cur == "official" and "✓ " or "") .. _("Official releases"),
                 callback = function() pick("official") end,
             }},
             {{
-                text = (cur == "test" and "✓ " or "") .. _("Test build (unvalidated)"),
+                text = (cur == "test" and "✓ " or "") .. _("Test build"),
                 callback = function() pick("test") end,
             }},
             {{
