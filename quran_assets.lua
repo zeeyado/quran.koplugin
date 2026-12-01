@@ -9,10 +9,11 @@ Fetches two manifests from GitHub release assets:
                  variants; hosted on quran-ebook's releases)
 and drives the install/update screens inside the Quran browser.
 
-Download + extract follow KOReader's own in-box dictionary downloader
-(readerdictionary.lua): NetworkMgr gate, in-process http with socketutil
-timeouts, unpackArchive (Device method, ffi/archiver fallback when the
-device build lacks it). Integrity: sha256 (ffi/sha2) checked
+Download + extract follow KOReader's own ways: the NetworkMgr gate, http
+with socketutil timeouts, the transfer itself in a process of its own
+that the reader can end with a tap (Trapper, as KOReader's Wikipedia
+lookups and its OPDS sync do; see "Network + integrity"), unpackArchive
+(Device method, ffi/archiver fallback when the device build lacks it). Integrity: sha256 (ffi/sha2) checked
 against the manifest before anything is moved into place. Book identity
 follows the catalog contract: variant id = filename stem, with
 old_filename as the pre-sweep fallback.
@@ -353,21 +354,70 @@ local function notify(text, warn)
     })
 end
 
--- Paint a progress message, run the blocking task, close the message.
+-- What a task returns as its error when the reader ended it. Not a fault:
+-- the note after it says "Stopped." and a batch ends there.
+M.CANCELLED = "ended by the reader"
+
+-- Can a transfer be ended by a tap here? Only inside a coroutine (every
+-- network entry runs in one, see online()), where a process of its own
+-- could be started and could do the transfer, and never on macOS: there
+-- a forked process may not look a name up (the system's network library
+-- is not made for it, and the process dies; seen in the real app on
+-- 2026-12-01, the system's crash report names getaddrinfo "on child side
+-- of fork pre-exec"). os_name: for the checks; the system's own otherwise.
+function M.canCancel(os_name)
+    return coroutine.running() ~= nil and not M._no_subprocess
+        and (os_name or jit.os) ~= "OSX"
+end
+
+-- Paint a progress message, run the task, close the message.
 -- fn returns (result) or (nil, err); a thrown error becomes (nil, msg).
-local function withInfo(text, fn)
+-- net = the task holds a transfer: while that runs, a tap on the message
+-- ends it (transfer() below), and the message says so.
+local function withInfo(text, fn, net)
     local UIManager = require("ui/uimanager")
     local InfoMessage = require("ui/widget/infomessage")
+    if net and M.canCancel() then
+        text = text .. "\n" .. _("Tap to cancel.")
+    end
     local info = InfoMessage:new{ text = text }
+    -- know when the message is gone, by the reader's tap or by us
+    local on_close = info.onCloseWidget
+    info.onCloseWidget = function(widget, ...)
+        info._q_closed = true
+        if on_close then return on_close(widget, ...) end
+    end
     UIManager:show(info)
     UIManager:forceRePaint()
+    local outer = M._busy
+    M._busy = info
     local ok, r1, r2 = pcall(fn)
-    UIManager:close(info)
+    M._busy = outer
+    if not info._q_closed then UIManager:close(info) end
     if not ok then
         logger.info("quran.koplugin: assets task failed:", r1)
         return nil, tostring(r1)
     end
     return r1, r2
+end
+
+-- The note after a task that did not go through. `lead` says what was
+-- being done, when the error's own words do not.
+local function notifyFailure(err, lead)
+    if err == M.CANCELLED then
+        notify(_("Stopped."))
+        return
+    end
+    notify((lead and (lead .. "\n") or "") .. (err or "?"), true)
+end
+
+-- Run fn once the device is online, in a coroutine of its own, which is
+-- what lets a transfer inside it be ended by a tap.
+local function online(fn)
+    local NetworkMgr = require("ui/network/manager")
+    NetworkMgr:runWhenOnline(function()
+        require("ui/trapper"):wrap(fn)
+    end)
 end
 
 -- The question after an install that needs a restart, by what the device
@@ -434,12 +484,77 @@ end
 -- Network + integrity
 -- ---------------------------------------------------------------------
 
-local function fetchToSink(url, sink)
+-- THE NETWORK NEVER HOLDS THE APP (2026-12-01). A reader's e-reader stood
+-- still on "Fetching dictionary catalog…" until KOReader was killed: a
+-- request made in the app's own process stops everything until the
+-- server answers or a timeout ends it, and a name lookup has no timeout
+-- at all. So:
+--   * A transfer runs in a process of its own (transfer() below). The app
+--     stays awake, and a tap on the progress note ends the transfer,
+--     whatever it was waiting for.
+--   * A transfer ends by itself: after LIST_BLOCK or FILE_BLOCK seconds
+--     without a byte, and when it takes longer in all than its allowance
+--     (the lists: LIST_TOTAL; a file: a minute plus its size at
+--     FILE_FLOOR bytes a second). KOReader's own sinks keep the second
+--     limit; the plain ones this module used before did not.
+--   * Only the transfer runs there. What follows it (the checksum, the
+--     unpacking, the records) runs in the app, so nothing the app must
+--     remember is lost with the other process.
+--   * The app keeps a last word: a transfer that is not back LIST_GRACE or
+--     FILE_GRACE seconds after its own limits is ended as a tap would end
+--     it (a name lookup that hangs has no limit of its own).
+-- Where the transfer cannot run in a process of its own it runs in the
+-- app, with the same limits (the app waits, as it did before): on macOS
+-- (see canCancel), where no process can be started, where the process
+-- ends without an answer (then for the rest of the session), and for a
+-- caller that is not inside a coroutine.
+local LIST_BLOCK, LIST_TOTAL, LIST_GRACE = 10, 30, 15
+local FILE_BLOCK, FILE_GRACE = 15, 30
+local FILE_FLOOR = 20 * 1024
+
+-- Pure: the seconds a file of this size may take in all.
+function M.transferAllowance(size)
+    return 60 + math.ceil((tonumber(size) or 0) / FILE_FLOOR)
+end
+
+-- Pure: a failed transfer in a reader's words. `code` is what the
+-- request gave: an HTTP status, or the socket library's word.
+function M.netError(code)
+    if code == M.CANCELLED then return code end
+    local status = tonumber(code)
+    if status then
+        if status == 404 then return _("Not on the server (404).") end
+        if status >= 500 then
+            return _("The server has a fault") .. " (" .. status .. ")."
+                .. "\n" .. _("Try again in a while.")
+        end
+        return _("The server answered") .. " " .. status .. "."
+    end
+    local word = tostring(code or "")
+    if word == "timeout" or word == "wantread" or word == "wantwrite"
+            or word == "sink timeout" then
+        return _("The server did not answer.")
+            .. "\n" .. _("Check the Wi-Fi and try again.")
+    end
+    return _("No connection to the server.")
+        .. "\n" .. _("Check the Wi-Fi and try again.")
+        .. (word ~= "" and ("\n(" .. word .. ")") or "")
+end
+
+-- One request, in whatever process calls it. sink_of(socketutil) makes
+-- the sink once the limits are set (KOReader's sinks read them then).
+-- Returns true, or nil and the raw code.
+local function request(url, sink_of, block, total)
     local socket = require("socket")
     local socketutil = require("socketutil")
     local http = require("socket.http")
     url = M.resolveUrl(url, M.assetSource())
-    socketutil:set_timeout(socketutil.FILE_BLOCK_TIMEOUT, socketutil.FILE_TOTAL_TIMEOUT)
+    socketutil:set_timeout(block, total)
+    local sink, sink_err = sink_of(socketutil)
+    if not sink then
+        socketutil:reset_timeout()
+        return nil, sink_err or "no sink"
+    end
     local code, _headers, status = socket.skip(1, http.request{
         url = url,
         sink = sink,
@@ -447,9 +562,41 @@ local function fetchToSink(url, sink)
     socketutil:reset_timeout()
     if code ~= 200 then
         logger.info("quran.koplugin: fetch failed:", url, status or code)
-        return nil, tostring(status or code or "connection failed")
+        return nil, tostring(code or "connection failed")
     end
     return true
+end
+
+-- Run one transfer so that the reader can end it. task() returns
+-- (true, value) or (nil, raw code); both must be plain values, they cross
+-- from one process to the other. last_word: seconds after which the app
+-- ends it. Returns the same, or nil, M.CANCELLED.
+local function transfer(task, last_word)
+    local info = M._busy
+    if not (info and M.canCancel()) then return task() end
+    local UIManager = require("ui/uimanager")
+    local Trapper = require("ui/trapper")
+    local function watchdog()
+        info._q_overdue = true
+        UIManager:close(info)    -- as a tap does: the other process is ended
+    end
+    UIManager:scheduleIn(last_word, watchdog)
+    local completed, ok, value = Trapper:dismissableRunInSubprocess(task, info)
+    UIManager:unschedule(watchdog)
+    if completed then
+        if ok ~= nil or value ~= nil then return ok, value end
+        -- the other process ended without an answer: it cannot do a
+        -- transfer on this system. Here, and in the app from now on.
+        M._no_subprocess = true
+        logger.info("quran.koplugin: the transfer's process gave no answer; transfers run in the app from now on")
+        return task()
+    end
+    if info._q_overdue then return nil, "timeout" end
+    if info._q_closed then return nil, M.CANCELLED end
+    -- no process could be started on this device: in the app, from now on
+    M._no_subprocess = true
+    logger.info("quran.koplugin: no process for a transfer; it runs in the app")
+    return task()
 end
 
 -- KOReader's bundled JSON decodes null to a FUNCTION sentinel (truthy!) —
@@ -468,28 +615,41 @@ function M.scrubNulls(t)
 end
 
 function M.fetchJSON(url)
-    local ltn12 = require("ltn12")
     local JSON = require("json")
-    local chunks = {}
-    local ok, err = fetchToSink(url, ltn12.sink.table(chunks))
-    if not ok then return nil, err end
-    local decoded, data = pcall(JSON.decode, table.concat(chunks))
+    local ok, body = transfer(function()
+        local chunks = {}
+        local rok, code = request(url, function(socketutil)
+            return (socketutil.table_sink(chunks))
+        end, LIST_BLOCK, LIST_TOTAL)
+        if not rok then return nil, code end
+        return true, table.concat(chunks)
+    end, LIST_TOTAL + LIST_GRACE)
+    if not ok then return nil, M.netError(body) end
+    local decoded, data = pcall(JSON.decode, body)
     if not decoded or type(data) ~= "table" then
         return nil, _("invalid manifest")
     end
     return M.scrubNulls(data)
 end
 
-local function downloadFile(url, dest)
-    local ltn12 = require("ltn12")
-    local f = io.open(dest, "w")
-    if not f then
-        return nil, _("Cannot write to:") .. " " .. dest
-    end
-    local ok, err = fetchToSink(url, ltn12.sink.file(f))
+-- size: the file's size as its list gives it (its allowance of time)
+local function downloadFile(url, dest, size)
+    local ok, code = transfer(function()
+        local f = io.open(dest, "w")
+        if not f then return nil, "cannot write" end
+        local rok, rcode = request(url, function(socketutil)
+            return socketutil.file_sink(f)
+        end, FILE_BLOCK, M.transferAllowance(size))
+        pcall(f.close, f)   -- the sink closes it at a good end only
+        if not rok then return nil, rcode end
+        return true
+    end, M.transferAllowance(size) + FILE_GRACE)
     if not ok then
         os.remove(dest)
-        return nil, err
+        if code == "cannot write" then
+            return nil, _("Cannot write to:") .. " " .. dest
+        end
+        return nil, M.netError(code)
     end
     return true
 end
@@ -510,7 +670,7 @@ end
 
 -- Download entry.url to dest and verify entry.sha256 (when present).
 local function verifiedDownload(entry, dest)
-    local ok, err = downloadFile(entry.url, dest)
+    local ok, err = downloadFile(entry.url, dest, entry.size)
     if not ok then return nil, err end
     if entry.sha256 then
         if M.sha256File(dest) ~= entry.sha256 then
@@ -881,13 +1041,12 @@ local function ensureFetched(cache_key, url, label, cb, force)
             if disk then M[cache_key] = disk; return cb(disk) end
         end
     end
-    local NetworkMgr = require("ui/network/manager")
-    NetworkMgr:runWhenOnline(function()
+    online(function()
         local data, err = withInfo(label, function()
             return M.fetchJSON(url)
-        end)
+        end, true)
         if not data then
-            notify(_("Could not fetch the catalog:") .. "\n" .. (err or "?"), true)
+            notifyFailure(err, _("Could not fetch the catalog:"))
             return
         end
         M[cache_key] = data
@@ -944,14 +1103,13 @@ local function installDictCore(item)
 end
 
 local function installDict(item, after)
-    local NetworkMgr = require("ui/network/manager")
-    NetworkMgr:runWhenOnline(function()
+    online(function()
         local entry = item.entry
         local ok, err = withInfo(
             _("Downloading") .. " " .. entry.name .. " (" .. M.friendlySize(entry.size) .. ")…",
-            function() return installDictCore(item) end)
+            function() return installDictCore(item) end, true)
         if not ok then
-            notify(err or _("Install failed."), true)
+            notifyFailure(err or _("Install failed."))
             return
         end
         if after then after() end
@@ -1077,14 +1235,13 @@ local function installFlatCore(kind, entry)
 end
 
 local function installData(item, after)
-    local NetworkMgr = require("ui/network/manager")
-    NetworkMgr:runWhenOnline(function()
+    online(function()
         local entry = item.entry
         local ok, err = withInfo(
             _("Downloading") .. " " .. entry.name .. " (" .. M.friendlySize(entry.size) .. ")…",
-            function() return installFlatCore("data", entry) end)
+            function() return installFlatCore("data", entry) end, true)
         if not ok then
-            notify(err or _("Install failed."), true)
+            notifyFailure(err or _("Install failed."))
             return
         end
         if after then after() end
@@ -1326,15 +1483,14 @@ local function textInvalidate(browser)
 end
 
 local function installTranslation(browser, item, after)
-    local NetworkMgr = require("ui/network/manager")
-    NetworkMgr:runWhenOnline(function()
+    online(function()
         local entry = item.entry
         local ok, err = withInfo(
             _("Downloading") .. " " .. (entry.bookname or entry.name)
                 .. " (" .. M.friendlySize(entry.size) .. ")…",
-            function() return installFlatCore("translations", entry) end)
+            function() return installFlatCore("translations", entry) end, true)
         if not ok then
-            notify(err or _("Install failed."), true)
+            notifyFailure(err or _("Install failed."))
             return
         end
         textInvalidate(browser)
@@ -1485,13 +1641,12 @@ local function downloadBookCore(variant, dest)
 end
 
 local function downloadBook(variant, dest, after)
-    local NetworkMgr = require("ui/network/manager")
-    NetworkMgr:runWhenOnline(function()
+    online(function()
         local ok, err = withInfo(
             _("Downloading book") .. " (" .. M.friendlySize(variant.size) .. ")…",
-            function() return downloadBookCore(variant, dest) end)
+            function() return downloadBookCore(variant, dest) end, true)
         if not ok then
-            notify(err or _("Download failed."), true)
+            notifyFailure(err or _("Download failed."))
             return
         end
         if after then after() end
@@ -1992,12 +2147,11 @@ local function installPluginCore(quran, p)
 end
 
 local function installPlugin(browser, p)
-    local NetworkMgr = require("ui/network/manager")
-    NetworkMgr:runWhenOnline(function()
+    online(function()
         local ok, err = withInfo(_("Downloading plugin") .. " v" .. p.version .. "…",
-            function() return installPluginCore(browser.quran, p) end)
+            function() return installPluginCore(browser.quran, p) end, true)
         if not ok then
-            notify(err or _("Update failed."), true)
+            notifyFailure(err or _("Update failed."))
             return
         end
         askRestart(_("Plugin updated to") .. " v" .. p.version .. ".")
@@ -2323,23 +2477,28 @@ end
 
 -- Run jobs one after another, each under its own progress note. A job is
 -- { label = "...", run = function() return true end | return nil, err }.
--- Returns how many succeeded and the list of { label, err } that did not.
+-- Returns how many succeeded, the list of { label, err } that did not,
+-- and how many were left undone because the reader ended the batch (a
+-- tap on the note of a transfer ends that job and every job after it).
 local function runJobs(jobs, verb)
     local done, failed = 0, {}
     for i, job in ipairs(jobs) do
         local ok, err = withInfo(
-            verb .. " " .. i .. "/" .. #jobs .. "\n" .. job.label, job.run)
+            verb .. " " .. i .. "/" .. #jobs .. "\n" .. job.label, job.run, true)
         if ok then
             done = done + 1
+        elseif err == M.CANCELLED then
+            return done, failed, #jobs - i + 1
         else
             failed[#failed + 1] = { label = job.label, err = err }
         end
     end
-    return done, failed
+    return done, failed, 0
 end
 
--- Pure: the closing words of a batch.
-function M.batchReport(done, failed)
+-- Pure: the closing words of a batch. left = jobs not done because the
+-- reader ended it.
+function M.batchReport(done, failed, left)
     local lines = { _("Updated:") .. " " .. done .. "." }
     if failed and #failed > 0 then
         lines[#lines + 1] = _("Failed:") .. " " .. #failed .. "."
@@ -2347,6 +2506,10 @@ function M.batchReport(done, failed)
             lines[#lines + 1] = "\194\183 " .. tostring(failed[i].label) .. ": "
                 .. tostring(failed[i].err or "?")
         end
+    end
+    if left and left > 0 then
+        lines[#lines + 1] = _("Stopped.")
+        lines[#lines + 1] = _("Not done:") .. " " .. left .. "."
     end
     return table.concat(lines, "\n")
 end
@@ -2403,12 +2566,11 @@ function M.updateAllContent(browser)
         notify(_("Nothing to update."))
         return
     end
-    local NetworkMgr = require("ui/network/manager")
-    NetworkMgr:runWhenOnline(function()
-        local done, failed = runJobs(jobs, _("Updating"))
+    online(function()
+        local done, failed, left = runJobs(jobs, _("Updating"))
         textInvalidate(browser)
         rerender(browser)
-        local report = M.batchReport(done, failed)
+        local report = M.batchReport(done, failed, left)
         if has_dict and done > 0 then
             askRestart(report .. "\n" .. RESTART_FOR_DICTS)
         else
@@ -2432,11 +2594,11 @@ function M.updateAllBooks(browser)
             .. _("The reading position may shift."),
         ok_text = _("Update all"),
         ok_callback = function()
-            local NetworkMgr = require("ui/network/manager")
-            NetworkMgr:runWhenOnline(function()
-                local done, failed = runJobs(jobs, _("Updating book"))
+            online(function()
+                local done, failed, left = runJobs(jobs, _("Updating book"))
                 browser:refreshScreen(M.myBooksItems(browser))
-                notify(M.batchReport(done, failed) .. "\n" .. REOPEN_BOOK, #failed > 0)
+                notify(M.batchReport(done, failed, left)
+                    .. (done > 0 and ("\n" .. REOPEN_BOOK) or ""), #failed > 0)
             end)
         end,
     })
@@ -2451,7 +2613,8 @@ function M.checkByHand(browser)
     if not man then return end
     local lfs = require("libs/libkoreader-lfs")
     local function size_of(path) return lfs.attributes(path, "size") end
-    local same, differs, untold = 0, 0, 0
+    -- per verdict, how many of each kind
+    local found = { same = {}, differs = {}, untold = {} }
     withInfo(_("Checking the files put here by hand…"), function()
         local kinds = {
             { key = "dicts", merged = mergedDicts(man) },
@@ -2464,37 +2627,52 @@ function M.checkByHand(browser)
                     local verdict = M.compareWithList(it.entry, it.dir, size_of, M.sha256File)
                     if verdict == "same" then
                         recordInstall(k.key, it.entry.name, it.entry.version)
-                        same = same + 1
                     elseif verdict == "differs" then
                         recordDiffers(k.key, it.entry.name, it.entry.version)
-                        differs = differs + 1
                     else
-                        untold = untold + 1
+                        verdict = "untold"
                     end
+                    found[verdict][k.key] = (found[verdict][k.key] or 0) + 1
                 end
             end
         end
         return true
     end)
     rerender(browser)
-    notify(M.byHandReport(same, differs, untold))
+    notify(M.byHandReport(found))
 end
 
--- Pure: what the check of hand-placed files found, a line for each kind.
-function M.byHandReport(same, differs, untold)
+-- Pure: what the check of hand-placed files found: per verdict the number
+-- and, under it, how many of each kind (a reader asked "which files?").
+--   found = { same = { dicts = n, data = n, translations = n },
+--             differs = { ... }, untold = { ... } }
+function M.byHandReport(found)
+    local KINDS = {
+        { "dicts", _("Dictionaries:") },
+        { "data", _("Data packages:") },
+        { "translations", _("Translations:") },
+    }
     local lines = {}
-    if same > 0 then
-        lines[#lines + 1] = _("The current build:") .. " " .. same .. "."
+    local function part(verdict, head)
+        local counts, total = found and found[verdict] or {}, 0
+        for _i, kind in ipairs(KINDS) do total = total + (counts[kind[1]] or 0) end
+        if total == 0 then return false end
+        lines[#lines + 1] = head .. " " .. total .. "."
+        for _i, kind in ipairs(KINDS) do
+            local n = counts[kind[1]] or 0
+            if n > 0 then lines[#lines + 1] = "\194\183 " .. kind[2] .. " " .. n .. "." end
+        end
+        return true
+    end
+    if part("same", _("The current build:")) then
         lines[#lines + 1] = _("They are tracked from now on.")
     end
-    if differs > 0 then
-        lines[#lines + 1] = _("Another build:") .. " " .. differs .. "."
+    if part("differs", _("Another build:")) then
         lines[#lines + 1] = _("They are left as they are.")
+        lines[#lines + 1] = _("Each is marked ≠ in its list.")
         lines[#lines + 1] = _("Tap one to replace it.")
     end
-    if untold > 0 then
-        lines[#lines + 1] = _("Could not be compared:") .. " " .. untold .. "."
-    end
+    part("untold", _("Could not be compared:"))
     if #lines == 0 then lines[1] = _("Nothing was put here by hand.") end
     return table.concat(lines, "\n")
 end
@@ -2559,16 +2737,15 @@ end
 --- One tap for the whole state: both lists asked afresh, every book of
 -- the books folder checked, one window that says what was found.
 function M.checkForUpdates(browser)
-    local NetworkMgr = require("ui/network/manager")
-    NetworkMgr:runWhenOnline(function()
-        local man, cat, err
+    online(function()
+        local man, cat, err, cat_err
         withInfo(_("Checking for updates…"), function()
             man, err = M.fetchJSON(dictsBase() .. "/dicts.json")
-            if man then cat = M.fetchJSON(booksBase() .. "/catalog.json") end
+            if man then cat, cat_err = M.fetchJSON(booksBase() .. "/catalog.json") end
             return true
-        end)
-        if not man then
-            notify(_("Could not fetch the catalog:") .. "\n" .. (err or "?"), true)
+        end, true)
+        if not man or cat_err == M.CANCELLED then
+            notifyFailure(err or cat_err, _("Could not fetch the catalog:"))
             return
         end
         M._manifest = man
@@ -2622,7 +2799,7 @@ function M.checkForUpdates(browser)
         if n > 0 then
             table.insert(buttons, {{
                 text = _("Update all") .. " (" .. n .. ")",
-                callback = function()
+                callback = function() online(function()
                     UIManager:close(dialog)
                     local jobs = {}
                     for _i, job in ipairs(content_jobs) do jobs[#jobs + 1] = job end
@@ -2637,10 +2814,10 @@ function M.checkForUpdates(browser)
                                 return ok, why
                             end }
                     end
-                    local done, failed = runJobs(jobs, _("Updating"))
+                    local done, failed, left = runJobs(jobs, _("Updating"))
                     textInvalidate(browser)
-                    local report = M.batchReport(done, failed)
-                    if #book_jobs > 0 then report = report .. "\n" .. REOPEN_BOOK end
+                    local report = M.batchReport(done, failed, left)
+                    if #book_jobs > 0 and left == 0 then report = report .. "\n" .. REOPEN_BOOK end
                     if plugin_done or (has_dict and done > 0) then
                         -- say what the restart is for, and nothing that
                         -- did not happen
@@ -2653,7 +2830,7 @@ function M.checkForUpdates(browser)
                     else
                         notify(report, #failed > 0)
                     end
-                end,
+                end) end,
             }})
         end
         table.insert(buttons, {{

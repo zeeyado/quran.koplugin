@@ -1797,11 +1797,27 @@ do
     eq(QAS.compareWithList({ name = "old" }, "/d", size_of, sha_of), nil,
         "by hand: a manifest without a file list says nothing")
     eq(QAS.compareWithList(entry, nil, size_of, sha_of), nil, "by hand: nothing to compare without a folder")
-    eq(QAS.byHandReport(2, 0, 0), "The current build: 2.\nThey are tracked from now on.",
+    -- the report says how many of each kind (a reader, 2026-12-01, after
+    -- "The current build: 35.": "dont know which files?")
+    eq(QAS.byHandReport({ same = { dicts = 2 } }),
+        "The current build: 2.\n\194\183 Dictionaries: 2.\nThey are tracked from now on.",
         "by hand: the report when all are the manifest's build")
-    eq(QAS.byHandReport(0, 1, 0):find("Another build: 1.", 1, true) ~= nil, true, "by hand: the report names another build")
-    eq(QAS.byHandReport(0, 0, 0), "Nothing was put here by hand.", "by hand: the report when there was nothing")
-    for line in (QAS.byHandReport(3, 2, 1) .. "\n"):gmatch("(.-)\n") do
+    eq(QAS.byHandReport({ same = { dicts = 31, data = 4 } }),
+        "The current build: 35.\n\194\183 Dictionaries: 31.\n\194\183 Data packages: 4.\nThey are tracked from now on.",
+        "by hand: the report says how many of each kind")
+    local differs_report = QAS.byHandReport({ differs = { data = 1 } })
+    eq(differs_report:find("Another build: 1.\n\194\183 Data packages: 1.", 1, true) ~= nil, true,
+        "by hand: the report names another build, with its kind")
+    eq(differs_report:find("Each is marked \226\137\160 in its list.", 1, true) ~= nil, true,
+        "by hand: and says how to find it in the lists")
+    eq(QAS.stateLabel({ state = "differs", entry = { version = "9.1" } }):find("\226\137\160", 1, true) ~= nil, true,
+        "by hand: the sign the report names is the sign a row shows")
+    eq(QAS.byHandReport({}), "Nothing was put here by hand.", "by hand: the report when there was nothing")
+    eq(QAS.byHandReport(nil), "Nothing was put here by hand.", "by hand: the report is nil safe")
+    eq(QAS.byHandReport({ untold = { translations = 2 } }),
+        "Could not be compared: 2.\n\194\183 Translations: 2.", "by hand: what could not be compared, with its kind")
+    for line in (QAS.byHandReport({ same = { dicts = 31, data = 4, translations = 12 }, differs = { dicts = 2 },
+            untold = { data = 1 } }) .. "\n"):gmatch("(.-)\n") do
         eq(#line <= 31, true, "by hand: a line of the report keeps its line in a notice (" .. #line .. ": " .. line .. ")")
     end
 
@@ -1815,6 +1831,9 @@ do
 
     -- the closing words of a batch, and of the one-tap check
     eq(QAS.batchReport(3, {}), "Updated: 3.", "batch: all done")
+    eq(QAS.batchReport(3, {}, 0), "Updated: 3.", "batch: nothing left undone, nothing said about a stop")
+    eq(QAS.batchReport(2, {}, 3), "Updated: 2.\nStopped.\nNot done: 3.",
+        "batch: ended by the reader: what was done and what was left, a thought a line")
     eq(QAS.batchReport(1, { { label = "A book", err = "timeout" } }), "Updated: 1.\nFailed: 1.\n\194\183 A book: timeout",
         "batch: a failure is named with its reason")
     local lines, n = QAS.updateReport(
@@ -1844,6 +1863,77 @@ do
     eq(lines[4], "Books: none in your books folder.", "check: no books")
     lines = QAS.updateReport(nil, nil, { total = 2, update = 0, no_catalog = true })
     eq(lines[1], "Books: the book list did not load.", "check: no claim about books without the list")
+end
+
+-- 2026-12-01: the network never holds the app. A reader's e-reader stood
+-- still on "Fetching dictionary catalog…" until KOReader was killed. A
+-- transfer runs in a process of its own that a tap ends, with limits that
+-- end it by itself, and a failure is told in a reader's words.
+do
+    local net_src = io.open(PLUGIN_DIR .. "/quran_assets.lua"):read("*a")
+    -- a failed transfer in a reader's words
+    eq(QAS.netError(404), "Not on the server (404).", "net: a file that is not there")
+    eq(QAS.netError("502"), "The server has a fault (502).\nTry again in a while.", "net: a fault of the server")
+    eq(QAS.netError(403), "The server answered 403.", "net: any other status is named")
+    eq(QAS.netError("timeout"), "The server did not answer.\nCheck the Wi-Fi and try again.", "net: no answer in time")
+    eq(QAS.netError("wantread"), QAS.netError("timeout"), "net: a secure connection that waits is the same to a reader")
+    eq(QAS.netError("sink timeout"), QAS.netError("timeout"), "net: so is a transfer that took longer than its allowance")
+    eq(QAS.netError("connection refused"),
+        "No connection to the server.\nCheck the Wi-Fi and try again.\n(connection refused)",
+        "net: no connection, with the library's own word for the record")
+    eq(QAS.netError(nil), "No connection to the server.\nCheck the Wi-Fi and try again.", "net: nil safe")
+    eq(QAS.netError(QAS.CANCELLED), QAS.CANCELLED, "net: the reader's own stop is passed on as it is")
+    for _i, code in ipairs({ 404, 502, 403, "timeout", "host not found" }) do
+        for line in (QAS.netError(code) .. "\n"):gmatch("(.-)\n") do
+            eq(#line <= 31, true, "net: a line keeps its line in a notice (" .. #line .. ": " .. line .. ")")
+        end
+    end
+    -- how long a transfer may take in all
+    eq(QAS.transferAllowance(0), 60, "net: a small file has a minute")
+    eq(QAS.transferAllowance(nil), 60, "net: so has one of unknown size")
+    eq(QAS.transferAllowance(46 * 1024 * 1024), 60 + 2356, "net: a large one has a minute and its size at 20 KB a second")
+    -- the shape of the code that keeps it so
+    local _c, gates = net_src:gsub("runWhenOnline%(", "")
+    eq(gates, 1, "net: one way to the network, which wraps the flow in a coroutine")
+    local online_fn = net_src:match("\nlocal function online%(fn%).-\nend\n") or ""
+    eq(online_fn:find('require("ui/trapper"):wrap(fn)', 1, true) ~= nil, true, "net: that way is KOReader's own wrapper")
+    eq(net_src:find("ltn12.sink", 1, true), nil, "net: no sink without a total limit is left")
+    eq(net_src:find("socketutil.table_sink(chunks)", 1, true) ~= nil
+        and net_src:find("socketutil.file_sink(f)", 1, true) ~= nil, true, "net: both transfers use KOReader's timed sinks")
+    local transfer_fn = net_src:match("\nlocal function transfer%(task, last_word%).-\nend\n") or ""
+    eq(transfer_fn:find("dismissableRunInSubprocess(task, info)", 1, true) ~= nil, true,
+        "net: a transfer runs in a process of its own, under the note the reader can tap")
+    eq(transfer_fn:find("return nil, M.CANCELLED", 1, true) ~= nil, true, "net: a tap ends it as the reader's stop")
+    eq(transfer_fn:find("M._no_subprocess = true", 1, true) ~= nil, true,
+        "net: where no process can be started, the transfer runs in the app")
+    -- a process that ends without an answer (it cannot do a transfer on
+    -- this system): the transfer is done in the app, and so are the next
+    local no_answer = transfer_fn:match("if completed then(.-)\n    end\n") or ""
+    eq(no_answer:find("if ok ~= nil or value ~= nil then return ok, value end", 1, true) ~= nil
+        and no_answer:find("M._no_subprocess = true", 1, true) ~= nil
+        and no_answer:find("return task()", 1, true) ~= nil, true,
+        "net: a process that gives no answer: the transfer is done in the app, from then on")
+    -- the app's last word on a transfer that does not come back
+    eq(transfer_fn:find("UIManager:scheduleIn(last_word, watchdog)", 1, true) ~= nil
+        and transfer_fn:find("UIManager:unschedule(watchdog)", 1, true) ~= nil
+        and transfer_fn:find('if info._q_overdue then return nil, "timeout" end', 1, true) ~= nil, true,
+        "net: the app ends a transfer that is not back after its limits, and says it as no answer")
+    eq(net_src:find("end, LIST_TOTAL + LIST_GRACE)", 1, true) ~= nil
+        and net_src:find("end, M.transferAllowance(size) + FILE_GRACE)", 1, true) ~= nil, true,
+        "net: both transfers name the app's last word")
+    -- outside a coroutine nothing can be cancelled, and nothing says so
+    eq(QAS.canCancel("Linux"), false, "net: outside a coroutine a transfer cannot be ended")
+    local inside, on_mac
+    coroutine.wrap(function() inside, on_mac = QAS.canCancel("Linux"), QAS.canCancel("OSX") end)()
+    eq(inside, true, "net: inside one it can")
+    -- macOS: a forked process may not look a name up (it dies in the
+    -- system's network library; seen in the real app)
+    eq(on_mac, false, "net: never in a process of its own on macOS")
+    local runner = net_src:match("\nlocal function runJobs%(jobs, verb%).-\nend\n") or ""
+    eq(runner:find("elseif err == M.CANCELLED then", 1, true) ~= nil
+        and runner:find("return done, failed, #jobs - i + 1", 1, true) ~= nil, true,
+        "net: a batch ends at the reader's stop and says how many jobs were left")
+    eq(net_src:find("notify(err or", 1, true), nil, "net: every failure note goes through the one routine that knows a stop")
 end
 
 -- 2026-12-01: a screen that shows state says how to build its rows afresh;
