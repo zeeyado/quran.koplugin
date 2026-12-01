@@ -29,12 +29,25 @@ Path resolution (all auto-detected, override via env):
 | `QURAN_EBOOK_DIR` | `../quran-ebook` | `data/*.sqlite` + `output/` build artifacts for the real-db round trips (skip when absent) |
 | `KOREADER_DIR` | `/Applications/KOReader.app/Contents/koreader` | sqlite binding + CREngine for the real-document tests (skip when absent) |
 
-Full run on the reference setup: 2203 tests (2026-11-11). Stock-luajit
-run without KOReader/data: 1664 tests + skips, still authoritative for
-everything that ran.
+Full run on the reference setup: 3091 checks (2026-12-02). Stock-luajit
+run without KOReader/data: about 2550 checks + skips, still authoritative
+for everything that ran.
 
 CI (`.github/workflows/check.yml`) parse-checks every Lua file and runs
-the harness on stock LuaJIT.
+the harness on the LuaJIT of the runner's Ubuntu.
+
+**Not every LuaJIT answers alike.** KOReader's LuaJIT, and Homebrew's,
+follow Lua 5.1: on the main thread `coroutine.running()` is nil. The
+LuaJIT that Ubuntu 26.04 installs is built with the habits of Lua 5.2:
+there it names the main thread and adds `true`. A check that passed here
+failed in CI for that (2026-12-01). Code that asks "am I in a coroutine"
+goes through `inCoroutine()` in `quran_assets.lua`, which reads both
+forms. To run the harness on CI's LuaJIT before a push:
+
+```zsh
+docker run --rm -v "$PWD":/w:ro -w /w ubuntu:26.04 sh -c \
+  'apt-get update -qq && apt-get install -y -qq luajit >/dev/null && luajit dev/check_plugin_helpers.lua | tail -1'
+```
 
 ## Headless screenshots (macOS)
 

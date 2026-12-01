@@ -1893,8 +1893,11 @@ do
     eq(QAS.transferAllowance(nil), 60, "net: so has one of unknown size")
     eq(QAS.transferAllowance(46 * 1024 * 1024), 60 + 2356, "net: a large one has a minute and its size at 20 KB a second")
     -- the shape of the code that keeps it so
-    local _c, gates = net_src:gsub("runWhenOnline%(", "")
+    local _c, gates = net_src:gsub("runWhenConnected%(", "")
     eq(gates, 1, "net: one way to the network, which wraps the flow in a coroutine")
+    -- KOReader's "online" looks a name up inside the app, without a limit
+    -- of ours, and drops the task where that fails on a connected device
+    eq(net_src:find("runWhenOnline(", 1, true), nil, "net: the way in asks for a connection, not for a name lookup inside the app")
     local online_fn = net_src:match("\nlocal function online%(fn%).-\nend\n") or ""
     eq(online_fn:find('require("ui/trapper"):wrap(fn)', 1, true) ~= nil, true, "net: that way is KOReader's own wrapper")
     eq(net_src:find("ltn12.sink", 1, true), nil, "net: no sink without a total limit is left")
@@ -1926,6 +1929,14 @@ do
     local inside, on_mac
     coroutine.wrap(function() inside, on_mac = QAS.canCancel("Linux"), QAS.canCancel("OSX") end)()
     eq(inside, true, "net: inside one it can")
+    -- "am I in a coroutine" in both forms a LuaJIT gives: Lua 5.1 says
+    -- nil on the main thread, a build with the habits of Lua 5.2 names
+    -- the main thread and adds true (the LuaJIT of a newer Ubuntu does)
+    eq(QAS.inCoroutine(function() return nil end), false, "net: the main thread, the way Lua 5.1 says it")
+    eq(QAS.inCoroutine(function() return {}, true end), false, "net: the main thread, the way Lua 5.2 says it")
+    eq(QAS.inCoroutine(function() return {}, false end), true, "net: a coroutine, the way Lua 5.2 says it")
+    eq(QAS.inCoroutine(function() return {} end), true, "net: a coroutine, the way Lua 5.1 says it")
+    eq(net_src:find("coroutine.running() ~= nil", 1, true), nil, "net: no test that only one kind of LuaJIT answers rightly")
     -- macOS: a forked process may not look a name up (it dies in the
     -- system's network library; seen in the real app)
     eq(on_mac, false, "net: never in a process of its own on macOS")
@@ -2290,6 +2301,48 @@ do
     QAS._catalog = nil
     eq(QAS.cachedCatalog(), nil, "cache: Refresh (clearAssetCache) drops the persisted catalog")
     QAS._catalog = nil
+
+    -- 2026-12-01: a reader never refreshes by hand. A kept list has the
+    -- time it was fetched; an old one is asked for again by the screen
+    -- that shows it; a check the reader asks for always asks the server.
+    QAS.writeAssetCache("_catalog", { variants = {} }, 1000)
+    eq(QAS.readAssetCacheTime("_catalog"), 1000, "lists: the kept book list has the time it was fetched")
+    QAS._catalog = nil
+    QAS.cachedCatalog()
+    eq(QAS._catalog_at, 1000, "lists: and the session takes that time with the list")
+    QAS.clearAssetCache()
+    eq(QAS.readAssetCacheTime("_catalog"), nil, "lists: a cleared list has no time")
+    QAS._manifest, QAS._manifest_at, QAS._manifest_tried = {}, 5, 6
+    QAS.forgetLists()
+    eq(QAS._manifest == nil and QAS._manifest_at == nil and QAS._manifest_tried == nil
+        and QAS._catalog == nil and QAS._catalog_at == nil, true, "lists: forgetting the lists forgets their times")
+
+    eq(QAS.listIsOld(nil, 5000), true, "lists: a list without a time is asked for again")
+    eq(QAS.listIsOld(5000, 5000), false, "lists: a list of this moment is taken as it is")
+    eq(QAS.listIsOld(5000, 5000 + 3600), false, "lists: and for an hour")
+    eq(QAS.listIsOld(5000, 5000 + 3601), true, "lists: after an hour it is asked for again")
+    eq(QAS.listIsOld(5000, 4000), true, "lists: a list from the future (the clock went back) is asked for again")
+    eq(QAS.mayRetryList(nil, 5000), true, "lists: no try by itself yet: it may try")
+    eq(QAS.mayRetryList(5000, 5000 + 600), false, "lists: a try by itself that failed waits ten minutes")
+    eq(QAS.mayRetryList(5000, 5000 + 601), true, "lists: and then tries again")
+    eq(QAS.mayRetryList(5000, 4000), true, "lists: a clock that went back does not stop a try")
+
+    local src = io.open(PLUGIN_DIR .. "/quran_assets.lua"):read("*a")
+    local fetcher = src:match("\nlocal function ensureFetched%(cache_key, url, label, cb, force%).-\nend\n") or ""
+    eq(fetcher:find("and M.mayRetryList(M[cache_key .. \"_tried\"]) and connected()", 1, true) ~= nil, true,
+        "lists: by itself only when the device is connected already (never a Wi-Fi question)")
+    eq(fetcher:find("if by_itself then return cb(have) end", 1, true) ~= nil, true,
+        "lists: a try nobody asked for fails without a note, and the list in hand is shown")
+    local plugin_check = src:match("\nfunction M%.checkPluginUpdate%(browser%).-\nend\n") or ""
+    eq(plugin_check:find("\n    end, true)\nend\n", 1, true) ~= nil, true,
+        "lists: the plugin's own update check always asks the server")
+    local all_check = src:match("\nfunction M%.checkForUpdates%(browser%).-\nend\n") or ""
+    eq(all_check:find('man, err = M.fetchJSON(dictsBase() .. "/dicts.json")', 1, true) ~= nil
+        and all_check:find('holdList("_manifest", man)', 1, true) ~= nil, true,
+        "lists: so does the check of everything, and the screens then show its list")
+    local my_books = src:match("\nfunction M%.myBooksItems%(browser%).-\nend\n") or ""
+    eq(my_books:find("local cat = M.cachedCatalog()", 1, true) ~= nil, true,
+        "lists: My books still never asks the network by itself")
 end
 
 -- DA-6 uninstall: removeDictFiles / removeDataFiles delete the right files

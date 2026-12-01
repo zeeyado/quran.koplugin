@@ -366,8 +366,18 @@ M.CANCELLED = "ended by the reader"
 -- 2026-12-01, the system's crash report names getaddrinfo "on child side
 -- of fork pre-exec"). os_name: for the checks; the system's own otherwise.
 function M.canCancel(os_name)
-    return coroutine.running() ~= nil and not M._no_subprocess
+    return M.inCoroutine() and not M._no_subprocess
         and (os_name or jit.os) ~= "OSX"
+end
+
+-- Is this code running inside a coroutine? Lua 5.1 answers nil on the
+-- main thread, and KOReader's LuaJIT does too. A LuaJIT built with the
+-- habits of Lua 5.2 names the main thread and adds `true`. Both are read
+-- here, so the answer does not hang on how a LuaJIT was built.
+-- running: for the checks; the language's own otherwise.
+function M.inCoroutine(running)
+    local co, is_main = (running or coroutine.running)()
+    return co ~= nil and not is_main
 end
 
 -- Paint a progress message, run the task, close the message.
@@ -411,13 +421,27 @@ local function notifyFailure(err, lead)
     notify((lead and (lead .. "\n") or "") .. (err or "?"), true)
 end
 
--- Run fn once the device is online, in a coroutine of its own, which is
--- what lets a transfer inside it be ended by a tap.
+-- Run fn once the device is connected, in a coroutine of its own, which
+-- is what lets a transfer inside it be ended by a tap.
+-- "Connected", not KOReader's "online": that one looks a name up first,
+-- inside the app, with no limit of ours, and where the device is
+-- connected but the lookup fails it drops the task without a word. Here
+-- the lookup is part of the transfer: it has the transfer's limits, a
+-- tap ends it, and a failure is said in the plugin's own words.
 local function online(fn)
     local NetworkMgr = require("ui/network/manager")
-    NetworkMgr:runWhenOnline(function()
+    NetworkMgr:runWhenConnected(function()
         require("ui/trapper"):wrap(fn)
     end)
+end
+
+-- Is the device connected right now? Asks only (never a Wi-Fi question,
+-- never a request); false when KOReader cannot say.
+local function connected()
+    local ok, yes = pcall(function()
+        return require("ui/network/manager"):isConnected()
+    end)
+    return ok and yes and true or false
 end
 
 -- The question after an install that needs a restart, by what the device
@@ -835,7 +859,14 @@ function M.setAssetSource(src)
     s:saveSetting("asset_source", src == "test" and "test" or "official")
     s:flush()
     -- session-cached catalogs belong to the previous source
-    M._manifest, M._catalog = nil, nil
+    M.forgetLists()
+end
+
+-- The lists held for this session are dropped, with their times.
+function M.forgetLists()
+    for _i, key in ipairs({ "_manifest", "_catalog" }) do
+        M[key], M[key .. "_at"], M[key .. "_tried"] = nil, nil, nil
+    end
 end
 
 -- Per-manifest official homes (test mode is one bucket for both)
@@ -986,7 +1017,40 @@ end
 -- catalog, so My books shows full titles every session with NO re-fetch.
 -- (The dicts/data manifest stays session-only: its versions drive the
 -- install/update state, which must not go stale.) Refresh clears both.
+--
+-- A reader never has to refresh by hand (the maintainer, 2026-12-01: "i
+-- had to refresh catalogs first ... why doesnt it check directly?"):
+--   * a check the reader asks for ("Check for updates", "Check for
+--     plugin update") always asks the server;
+--   * a list a screen shows is taken as it is for LIST_FRESH seconds.
+--     After that the screen asks the server again by itself, but only
+--     when the device is connected already (never a Wi-Fi question for
+--     it), and a failure of that asking is silent: the list in hand is
+--     shown, and the next try waits LIST_RETRY seconds;
+--   * My books never asks the network by itself (cachedCatalog).
 -- ---------------------------------------------------------------------
+
+local LIST_FRESH = 3600
+local LIST_RETRY = 600
+
+--- Pure: is a list that was fetched at `fetched_at` due for a new asking
+--- at `now`? A list without a time is. So is one from the future (the
+--- device's clock went back): its age cannot be told.
+function M.listIsOld(fetched_at, now)
+    fetched_at = tonumber(fetched_at)
+    if not fetched_at then return true end
+    local age = (now or os.time()) - fetched_at
+    return age < 0 or age > LIST_FRESH
+end
+
+--- Pure: may the plugin ask again by itself at `now`, when its last own
+--- try was at `tried_at` (nil: none)?
+function M.mayRetryList(tried_at, now)
+    tried_at = tonumber(tried_at)
+    if not tried_at then return true end
+    local since = (now or os.time()) - tried_at
+    return since < 0 or since > LIST_RETRY
+end
 
 -- Dedicated LuaSettings store for the persisted catalog (kept out of the
 -- main quran_assets settings so it never bloats them).
@@ -1007,10 +1071,19 @@ function M.readAssetCache(cache_key)
     return (type(data) == "table") and data or nil
 end
 
-function M.writeAssetCache(cache_key, data)
+-- When the kept list was fetched (seconds; nil for a list kept by an
+-- older plugin, which makes it due for a new asking).
+function M.readAssetCacheTime(cache_key)
+    local ok, store = pcall(assetCacheStore)
+    if not ok or not store then return nil end
+    return tonumber(store:readSetting(cacheKeyFor(cache_key) .. "_at"))
+end
+
+function M.writeAssetCache(cache_key, data, at)
     local ok, store = pcall(assetCacheStore)
     if not ok or not store then return end
     store:saveSetting(cacheKeyFor(cache_key), data)
+    store:saveSetting(cacheKeyFor(cache_key) .. "_at", at or os.time())
     store:flush()
 end
 
@@ -1018,39 +1091,57 @@ function M.clearAssetCache()
     local ok, store = pcall(assetCacheStore)
     if not ok or not store then return end
     for _i, k in ipairs({ "catalog", "manifest" }) do
-        store:delSetting(k .. "_official")
-        store:delSetting(k .. "_test")
+        for _j, src in ipairs({ "_official", "_test" }) do
+            store:delSetting(k .. src)
+            store:delSetting(k .. src .. "_at")
+        end
     end
     store:flush()
+end
+
+-- A list just fetched: held for the session with its time, and the books
+-- catalog kept on disk too.
+local function holdList(cache_key, data)
+    M[cache_key] = data
+    M[cache_key .. "_at"] = os.time()
+    M[cache_key .. "_tried"] = nil
+    if cache_key == "_catalog" then M.writeAssetCache(cache_key, data, M[cache_key .. "_at"]) end
 end
 
 -- Catalog for a LOCAL list (My books): session cache, else the disk cache —
 -- never the network. nil only when it has genuinely never been fetched.
 function M.cachedCatalog()
-    if not M._catalog then M._catalog = M.readAssetCache("_catalog") end
+    if not M._catalog then
+        M._catalog = M.readAssetCache("_catalog")
+        M._catalog_at = M._catalog and M.readAssetCacheTime("_catalog") or nil
+    end
     return M._catalog
 end
 
 local function ensureFetched(cache_key, url, label, cb, force)
     -- only the books catalog persists to disk (see the section note)
-    local persist = (cache_key == "_catalog")
-    if not force then
-        if M[cache_key] then return cb(M[cache_key]) end
-        if persist then
-            local disk = M.readAssetCache(cache_key)
-            if disk then M[cache_key] = disk; return cb(disk) end
-        end
+    if cache_key == "_catalog" then M.cachedCatalog() end
+    local have = M[cache_key]
+    -- asked again by the plugin itself: the list in hand is old, the
+    -- device is connected, and the last such try is not a moment ago
+    local by_itself = false
+    if have and not force then
+        by_itself = M.listIsOld(M[cache_key .. "_at"])
+            and M.mayRetryList(M[cache_key .. "_tried"]) and connected()
+        if not by_itself then return cb(have) end
+        M[cache_key .. "_tried"] = os.time()
     end
     online(function()
         local data, err = withInfo(label, function()
             return M.fetchJSON(url)
         end, true)
         if not data then
+            -- nobody asked for this try: no note, the list in hand
+            if by_itself then return cb(have) end
             notifyFailure(err, _("Could not fetch the catalog:"))
             return
         end
-        M[cache_key] = data
-        if persist then M.writeAssetCache(cache_key, data) end
+        holdList(cache_key, data)
         cb(data)
     end)
 end
@@ -2167,6 +2258,7 @@ local function isDevInstall(path)
 end
 
 function M.checkPluginUpdate(browser)
+    -- a check the reader asks for: always the server's list of now
     ensureManifest(function(man)
         local p = man.plugin
         if not p then
@@ -2191,7 +2283,7 @@ function M.checkPluginUpdate(browser)
             ok_text = _("Update"),
             ok_callback = function() installPlugin(browser, p) end,
         })
-    end)
+    end, true)
 end
 
 -- ---------------------------------------------------------------------
@@ -2748,11 +2840,8 @@ function M.checkForUpdates(browser)
             notifyFailure(err or cat_err, _("Could not fetch the catalog:"))
             return
         end
-        M._manifest = man
-        if cat then
-            M._catalog = cat
-            M.writeAssetCache("_catalog", cat)
-        end
+        holdList("_manifest", man)
+        if cat then holdList("_catalog", cat) end
         cat = cat or M.cachedCatalog()
 
         local quran = browser.quran
@@ -2897,8 +2986,7 @@ local function buildLibraryItems(browser)
         {
             text = _("Refresh catalogs"),
             callback = function()
-                M._manifest = nil
-                M._catalog = nil
+                M.forgetLists()
                 M.clearAssetCache()   -- drop the persisted books catalog too
                 notify(_("Catalogs cleared. They will be re-fetched on next use."))
             end,
