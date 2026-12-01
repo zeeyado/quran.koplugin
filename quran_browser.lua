@@ -24,20 +24,43 @@ local Browser = {}
 -- Navigation engine (X-ray browser idiom)
 -- ---------------------------------------------------------------------
 
+--- The row to name to Menu:switchItemTable so that a list stays on the
+-- page the reader is on. A switch that names no row goes to page 1: a
+-- list jumped back there after every install (2026-12-01). nil = page 1.
+function Browser.pageKeeper(first_visible, n_items)
+    if type(first_visible) ~= "number" or first_visible <= 1 then return nil end
+    if type(n_items) ~= "number" or n_items < 1 then return nil end
+    return math.min(first_visible, n_items)
+end
+
+function Browser:firstVisible()
+    local menu = self.menu
+    if not menu then return 1 end
+    if menu.getFirstVisibleItemIndex then
+        return menu:getFirstVisibleItemIndex() or 1
+    end
+    return ((menu.page or 1) - 1) * (menu.perpage or 1) + 1
+end
+
+--- opts.rebuild: a function that returns this screen's rows afresh. A
+-- screen that shows state (what is installed, what has an update) passes
+-- it, so that the screen is right again when the reader comes back to it
+-- from a screen below, and so that refreshScreen() can redraw it.
 function Browser:navigateForward(title, items, focus_idx, opts)
     if not self.menu then return end
     table.insert(self.nav_stack, {
         title = self.current_title,
         items = self.menu.item_table,
+        rebuild = self.current_rebuild,
         single_line = self.menu.single_line,
         items_max_lines = self.menu.items_max_lines,
         -- F30: first visible row, so ←/↑ restore this screen at its
         -- scroll offset instead of page 1 (itemnumber-based, survives
         -- perpage differences between screens).
-        first_visible = self.menu.getFirstVisibleItemIndex
-            and self.menu:getFirstVisibleItemIndex() or 1,
+        first_visible = self:firstVisible(),
     })
     self.current_title = title
+    self.current_rebuild = opts and opts.rebuild or nil
     -- D-R3-6: long titles (themes) must not truncate — a screen can opt
     -- into two-line rows. items_max_lines is the Menu mechanism that
     -- actually delivers wrapped rows (variable item heights + its own
@@ -52,10 +75,20 @@ function Browser:navigateForward(title, items, focus_idx, opts)
 end
 
 --- Rebuild the CURRENT screen's items in place (expand/collapse
--- toggles) — no nav_stack push, so ← still leaves the screen in one
--- tap. focus_idx keeps the tapped row on the visible page.
+-- toggles, the state after an install) — no nav_stack push, so ← still
+-- leaves the screen in one tap. focus_idx keeps the tapped row on the
+-- visible page; without it the list stays on the page it is on. items
+-- may be left out when the screen was opened with opts.rebuild.
 function Browser:refreshScreen(items, focus_idx)
     if not self.menu then return end
+    if items == nil and self.current_rebuild then
+        local ok, fresh = pcall(self.current_rebuild)
+        if ok and type(fresh) == "table" then items = fresh end
+    end
+    if type(items) ~= "table" then return end
+    if focus_idx == nil then
+        focus_idx = Browser.pageKeeper(self:firstVisible(), #items)
+    end
     self.menu:switchItemTable(self.current_title, items, focus_idx)
 end
 
@@ -67,12 +100,27 @@ function Browser:navigateBack()
     end
     local prev = table.remove(self.nav_stack)
     self.current_title = prev.title
+    self.current_rebuild = prev.rebuild
     self.menu.single_line = prev.single_line
     self.menu.items_max_lines = prev.items_max_lines
     table.remove(self.menu.paths)
+    -- A screen that shows state is built afresh: the rows kept on the way
+    -- down are from before whatever was installed or removed below.
+    local items = prev.items
     -- F30: land on the page holding the saved first-visible row (-1 was
     -- "keep the CHILD's page", which reads as reset-to-page-1).
-    self.menu:switchItemTable(prev.title, prev.items, prev.first_visible or -1)
+    local first = prev.first_visible
+    if prev.rebuild then
+        local ok, fresh = pcall(prev.rebuild)
+        if ok and type(fresh) == "table" then
+            items = fresh
+            -- a list built afresh can be shorter than the saved row says
+            if type(first) == "number" and #items > 0 then
+                first = math.min(first, #items)
+            end
+        end
+    end
+    self.menu:switchItemTable(prev.title, items, first or -1)
 end
 
 -- The Reader back label for surfaces launched from the LIVE browser
@@ -1474,6 +1522,7 @@ function M.show(quran, actions, land)
     Browser.actions = actions
     Browser.nav_stack = {}
     Browser.current_title = _("Quran")
+    Browser.current_rebuild = nil
 
     Browser.menu = Menu:new{
         title = Browser.current_title,
@@ -1581,6 +1630,7 @@ function M.show(quran, actions, land)
     Browser.menu.onCloseWidget = function(menu_self)
         Browser.menu = nil
         Browser.nav_stack = {}
+        Browser.current_rebuild = nil
         Browser.quran = nil
         Browser.actions = nil
         if orig_onCloseWidget then

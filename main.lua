@@ -2010,6 +2010,42 @@ function Quran:_booksFolder()
     return home and (home .. "/Quran") or nil
 end
 
+--- A path for a one-line row: quran_assets.shortPath (the whole path when
+-- it fits, else its last folders behind "…/"); the last folder alone when
+-- that module cannot be loaded.
+function Quran:_shortPath(path, max)
+    if not self._assets_mod then
+        local ok, mod = pcall(dofile, (self.path or "") .. "/quran_assets.lua")
+        if ok and type(mod) == "table" then self._assets_mod = mod end
+    end
+    local assets = self._assets_mod
+    if assets and assets.shortPath then return assets.shortPath(path, max) end
+    return tostring(path):match("([^/]+)/?$") or tostring(path)
+end
+
+--- Pure: the picker's row labels. A file name alone when it is the only
+-- one of that name; where two candidates share a name (the same edition
+-- in two folders), each row leads with its folder, so that the rows can
+-- be told apart even when the end of a long name is cut off.
+function Quran.pickerLabels(files, short)
+    local count = {}
+    for _i, f in ipairs(files) do
+        local name = f:match("([^/]+)%.epub$") or f
+        count[name] = (count[name] or 0) + 1
+    end
+    local labels = {}
+    for i, f in ipairs(files) do
+        local name = f:match("([^/]+)%.epub$") or f
+        if count[name] > 1 then
+            local dir = f:match("^(.*)/[^/]+$") or ""
+            labels[i] = (short and short(dir) or dir) .. ": " .. name
+        else
+            labels[i] = name
+        end
+    end
+    return labels
+end
+
 function Quran:_pickPreferredBook(then_cb)
     local UIManager = require("ui/uimanager")
     local ButtonDialog = require("ui/widget/buttondialog")
@@ -2053,9 +2089,14 @@ function Quran:_pickPreferredBook(then_cb)
         if then_cb then then_cb() end
     end
     local rows = {}
-    for _i, f in ipairs(files) do
+    local current = self.settings:readSetting("preferred_book")
+    local labels = Quran.pickerLabels(files, function(dir)
+        return quran:_shortPath(dir, 22)
+    end)
+    for i, f in ipairs(files) do
         local file = f
-        local label = file:match("([^/]+)%.epub$") or file
+        -- the book in use carries a tick
+        local label = (file == current and "\226\156\147 " or "") .. labels[i]   -- ✓
         table.insert(rows, { {
             text = label,
             font_bold = false,
@@ -5877,15 +5918,21 @@ function Quran:addToMainMenu(menu_items)
                         keep_menu_open = true,
                     },
                     {
+                        -- the path, as much of its end as the row holds (a
+                        -- row is one line; the last folder alone, as it
+                        -- was, does not say where that folder is)
                         text_func = function()
                             local dir = self:_booksFolder()
                             return _("Quran books folder: ")
-                                .. (dir and (dir:match("([^/]+)/?$") or dir)
-                                    or _("not set"))
+                                .. (dir and self:_shortPath(dir, 32) or _("not set"))
                         end,
-                        help_text = _("Where the book picker looks for Quran EPUBs, besides your last-opened book and reading history. Defaults to a Quran folder in your home directory; point it anywhere."),
+                        help_text_func = function()
+                            local dir = self:_booksFolder()
+                            return _("Where downloaded books are saved, what \"My books\" lists, and where the book picker looks for Quran EPUBs. Defaults to a Quran folder in your home directory; point it anywhere.")
+                                .. (dir and ("\n\n" .. _("Now:") .. " " .. dir) or "")
+                        end,
                         keep_menu_open = true,
-                        callback = function()
+                        callback = function(touchmenu_instance)
                             local PathChooser = require("ui/widget/pathchooser")
                             local UIManager = require("ui/uimanager")
                             UIManager:show(PathChooser:new{
@@ -5895,6 +5942,7 @@ function Quran:addToMainMenu(menu_items)
                                 onConfirm = function(dir)
                                     self.settings:saveSetting("books_folder", dir)
                                     self.settings:flush()
+                                    if touchmenu_instance then touchmenu_instance:updateItems() end
                                 end,
                             })
                         end,

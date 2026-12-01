@@ -1362,11 +1362,32 @@ do
         "restart: branches on Device:canRestart")
     eq(ar:find('_("Restart KOReader now?")', 1, true) ~= nil, true,
         "restart: the question only on the button-capable branch")
-    eq(ar:find('_("Restart KOReader to activate it.")', 1, true) ~= nil,
-        true, "restart: statement wording on the button-less branch")
+    -- 2026-12-01: where KOReader cannot restart itself, the question offers
+    -- KOReader's own Exit (what its menu has on such a device) in place of
+    -- a statement without a button
+    eq(ar:find('_("Restart KOReader to activate it.")', 1, true), nil,
+        "restart: the statement without a button is gone")
+    eq(ar:find('Event:new("Exit")', 1, true) ~= nil, true,
+        "restart: where KOReader cannot restart, the question offers its Exit")
+    eq(ar:find('_("Close KOReader")', 1, true) ~= nil, true,
+        "restart: that button says what it does")
+    eq(ar:find('_("Later")', 1, true) ~= nil, true,
+        "restart: and the other button puts it off")
+    -- KOReader ends when its windows are closed, and its own exit closes
+    -- only the reader or the file browser: the plugin's window goes first
+    -- (seen in the real app: without it KOReader stayed up with the
+    -- plugin's list standing alone)
+    local close_at, exit_at = ar:find("browser.close", 1, true), ar:find('Event:new("Exit")', 1, true)
+    eq(close_at ~= nil and exit_at ~= nil and close_at < exit_at, true,
+        "restart: the plugin's own window is closed before KOReader's exit is asked for")
+    eq(asrc8:find("M._browser = browser", 1, true) ~= nil, true,
+        "restart: the Library remembers the window it lives in")
+    eq(QAS.restartOffer(true, true), "restart", "restart: a device that can restart gets KOReader's own question")
+    eq(QAS.restartOffer(false, true), "exit", "restart: a device that cannot gets the exit question")
+    eq(QAS.restartOffer(true, false), "exit", "restart: so does a KOReader without the question function")
     local n_ar = 0
     for _ in asrc8:gmatch("askRestart%(") do n_ar = n_ar + 1 end
-    eq(n_ar, 4, "restart: one helper + exactly 3 entry points ride it")
+    eq(n_ar, 6, "restart: one helper + exactly 5 entry points ride it")
     -- round 10 (owner 2026-07-27): the word-study ref pick is
     -- locus-true. The position filter stashes the detected tap ayah
     -- (reset every lookup, cleared on book close), and _popupWordInfo
@@ -1468,18 +1489,24 @@ do
     eq(bsrc28:find("searchTranslationAll(quran, tconn", 1, true) ~= nil,
         true, "nd28: global search spans installed packages")
     local asrc28 = io.open(PLUGIN_DIR .. "/quran_assets.lua"):read("*a")
-    eq(asrc28:find('recordInstall("translations"', 1, true) ~= nil, true,
+    -- since 2026-12-01 a data package and a translation package install
+    -- through one routine, which records under the kind it is given
+    eq(asrc28:find('installFlatCore("translations", entry)', 1, true) ~= nil, true,
+        "nd28: a translation installs through the shared routine, under its own kind")
+    local flat = asrc28:match("local function installFlatCore.-\nend")
+    eq(flat ~= nil and flat:find("recordInstall(kind, entry.name, entry.version)", 1, true) ~= nil, true,
         "nd28: installs recorded under their own kind")
     local n_inv = 0
     for _ in asrc28:gmatch("textInvalidate%(browser%)") do
         n_inv = n_inv + 1
     end
-    -- 3 = the helper definition + the install call + the uninstall call
-    eq(n_inv, 3, "nd28: install AND uninstall drop the text conn cache")
+    -- 5 = the helper definition + the install call + the uninstall call
+    -- + the two "update all" runs (Content & features, Check for updates)
+    eq(n_inv, 5, "nd28: install, uninstall and both update-all runs drop the text conn cache")
     eq(asrc28:find('_("Ready to use. No restart needed.")', 1, true) ~= nil,
         true, "nd28: no-restart contract on install")
-    eq(asrc28:find('_("Translations") .. " (" .. nt', 1, true) ~= nil, true,
-        "nd28: Content & features carries the Translations door")
+    eq(asrc28:find('text = _("Translations"),\n            mandatory = M.doorLabel(ct),', 1, true) ~= nil, true,
+        "nd28: Content & features carries the Translations door, with its count of installed ones")
 end
 
 -- Shared facet taxonomy (owner 2026-07-20): entry titles, language shelf
@@ -1614,8 +1641,13 @@ local libmenu = _shown
 eq(libmenu.switch_log[1].title, "Library & assets", "assets: library screen opens")
 -- Q4 reframe dropped the standalone dicts row (7→6); Phase-1 My books adds
 -- the inventory row at the top of the library root (6→7); ND-25 P3 adds
--- the reading-side Browse-dictionaries index door (7→8).
-eq(libmenu.switch_log[1].n, 8, "assets: library screen has 8 items (My books + dict index + asset-source switch)")
+-- the reading-side Browse-dictionaries index door (7→8); 2026-12-01 adds
+-- "Check for updates", the one tap for everything (8→9).
+eq(libmenu.switch_log[1].n, 9, "assets: library screen has 9 items (My books + dict index + check for updates + asset-source switch)")
+eq(libmenu.item_table[6].text, "Check for updates",
+    "updates: the one-tap check stands before the plugin's own check")
+eq(libmenu.item_table[7].text, "Check for plugin update",
+    "updates: the plugin's own check stays")
 eq(libmenu.item_table[1].text, "My books",
     "mybooks: the inventory row leads the library root")
 eq(libmenu.item_table[2].text, "Content & features",
@@ -1679,11 +1711,211 @@ eq(libmenu.switch_log[#libmenu.switch_log].title, "Content & features",
 local content = libmenu.item_table
 eq(#content, 3, "reframe: 2 data features + 1 dictionaries drill-in")
 eq(content[2].separator, true, "reframe: drill-in separated from the feature rows")
-eq(content[3].text, "Dictionaries (3)",
-    "reframe: dictionaries drill-in shows the catalog count")
+-- 2026-12-01: the door says how many of the list are on the device (the
+-- owner: "doesnt reflect if anything is installed or not, should probably
+-- do that like N/X")
+eq(content[3].text, "Dictionaries", "reframe: the dictionaries drill-in")
+eq(content[3].mandatory, "0/3 installed",
+    "doors: the drill-in says how many are installed, of how many")
 content[3].callback()   -- drill into the dictionary list
 eq(libmenu.switch_log[#libmenu.switch_log].title, "Dictionaries",
     "reframe: drill-in opens the dictionary list")
+end
+
+-- 2026-12-01: the states of a package, their row texts, and the lists that
+-- redraw themselves (the owner's remarks after a first set-up through the
+-- plugin: a list went back to page 1 after an install; a list above did
+-- not show what was installed below it; files copied by hand showed as
+-- "installed" for ever and were never offered an update).
+do
+    -- a package on the device without a record was put there by hand
+    local m = QAS.mergeDictState(
+        { { name = "a", version = "2.0", size = 10 }, { name = "b", version = "2.0", size = 2 * 1024 * 1024 },
+          { name = "c", version = "2.0", size = 10 }, { name = "d", version = "2.0", size = 10 },
+          { name = "e", version = "2.0", size = 10 } },
+        { a = "/x", b = "/x", c = "/x", d = "/x" },
+        { a = { version = "2.0" }, b = { version = "1.0" },
+          d = { differs = true, against = "2.0" } })
+    local by = {}
+    for _i, it in ipairs(m) do by[it.entry.name] = it end
+    eq(by.a.state, "current", "states: a recorded version that is the manifest's")
+    eq(by.b.state, "update", "states: a recorded version older than the manifest's")
+    eq(by.c.state, "unknown", "states: on the device without a record (put there by hand)")
+    eq(by.d.state, "differs", "states: compared and found another build")
+    eq(by.e.state, "absent", "states: not on the device")
+    local stale = QAS.mergeDictState({ { name = "d", version = "3.0" } }, { d = "/x" },
+        { d = { differs = true, against = "2.0" } })
+    eq(stale[1].state, "unknown", "states: a verdict against an older manifest version does not stand for the new one")
+    eq(QAS.mergeDictState({ { name = "g", version = "1.0" } }, {}, { g = { version = "1.0" } })[1].state, "absent",
+        "states: a record without files is not installed")
+    -- the row's right-hand text
+    eq(QAS.stateLabel(by.a, "x"), "v2.0", "label: current shows its version")
+    eq(QAS.stateLabel(by.b, "x"), "v1.0 → v2.0", "label: an update shows both versions")
+    eq(QAS.stateLabel(by.c, "x"), "installed", "label: by hand, not compared")
+    eq(QAS.stateLabel(by.d, "x"), "\226\137\160 v2.0", "label: another build than the manifest's")
+    eq(QAS.stateLabel(by.e, "v2.0 · 10 KB"), "v2.0 · 10 KB", "label: absent shows what it is given")
+    -- the first button and the line that says what is on the device
+    local act, line = QAS.packageAction(by.e)
+    eq(act, "Install v2.0 (0 KB)", "action: absent installs")
+    eq(line, nil, "action: nothing on the device, no line")
+    act, line = QAS.packageAction(by.b)
+    eq(act, "Update to v2.0 (2 MB)", "action: an update")
+    eq(line, "On this device: v1.0", "action: the line names the installed version")
+    act, line = QAS.packageAction(by.c)
+    eq(act, "Reinstall v2.0 (0 KB)", "action: by hand, a reinstall is offered")
+    eq(line, "Put here by hand.\nIts version is not known.", "action: and two lines say why no version shows")
+    act, line = QAS.packageAction(by.d)
+    eq(act, "Replace with v2.0 (0 KB)", "action: another build can be replaced")
+    eq(line, "Put here by hand.\nIt is another build.", "action: and two lines say so")
+    -- counts and the door's text
+    local c = QAS.countStates(m)
+    eq(c.total, 5, "counts: all of the list")
+    eq(c.installed, 4, "counts: on the device")
+    eq(c.update, 1, "counts: with an update")
+    eq(c.bytes, 2 * 1024 * 1024, "counts: the bytes its updates would download")
+    eq(c.unknown, 1, "counts: by hand")
+    eq(c.differs, 1, "counts: another build")
+    eq(QAS.doorLabel(c), "4/5 installed · 1 to update", "doors: installed of total, and updates when there are any")
+    eq(QAS.doorLabel(QAS.countStates({})), "0/0 installed", "doors: an empty list")
+
+    -- comparing files that lie on the device with the manifest's list
+    local sizes = { ["/d/a.ifo"] = 10, ["/d/a.idx"] = 20, ["/d/b.sqlite"] = 5 }
+    local sums = { ["/d/a.ifo"] = "s1", ["/d/a.idx"] = "s2", ["/d/b.sqlite"] = "s3" }
+    local hashed = 0
+    local function size_of(p) return sizes[p] end
+    local function sha_of(p) hashed = hashed + 1 return sums[p] end
+    local entry = { files = { { name = "a.ifo", size = 10, sha256 = "s1" }, { name = "a.idx", size = 20, sha256 = "s2" } } }
+    eq(QAS.compareWithList(entry, "/d", size_of, sha_of), "same", "by hand: the same sizes and checksums are the same build")
+    hashed = 0
+    eq(QAS.compareWithList({ files = { { name = "a.ifo", size = 11, sha256 = "s1" }, { name = "a.idx", size = 20, sha256 = "s2" } } },
+        "/d", size_of, sha_of), "differs", "by hand: another size is another build")
+    eq(hashed, 0, "by hand: and no file is read for it (sizes are compared first)")
+    eq(QAS.compareWithList({ files = { { name = "a.ifo", size = 10, sha256 = "other" } } }, "/d", size_of, sha_of),
+        "differs", "by hand: the same size with another checksum is another build")
+    eq(QAS.compareWithList({ files = { { name = "missing.idx", size = 1, sha256 = "x" } } }, "/d", size_of, sha_of),
+        "differs", "by hand: a file of the list that is not there")
+    eq(QAS.compareWithList({ name = "old" }, "/d", size_of, sha_of), nil,
+        "by hand: a manifest without a file list says nothing")
+    eq(QAS.compareWithList(entry, nil, size_of, sha_of), nil, "by hand: nothing to compare without a folder")
+    eq(QAS.byHandReport(2, 0, 0), "The current build: 2.\nThey are tracked from now on.",
+        "by hand: the report when all are the manifest's build")
+    eq(QAS.byHandReport(0, 1, 0):find("Another build: 1.", 1, true) ~= nil, true, "by hand: the report names another build")
+    eq(QAS.byHandReport(0, 0, 0), "Nothing was put here by hand.", "by hand: the report when there was nothing")
+    for line in (QAS.byHandReport(3, 2, 1) .. "\n"):gmatch("(.-)\n") do
+        eq(#line <= 31, true, "by hand: a line of the report keeps its line in a notice (" .. #line .. ": " .. line .. ")")
+    end
+
+    -- a path for a one-line row
+    eq(QAS.shortPath("/home/me/books/Quran", 32), "/home/me/books/Quran", "path: one that fits is shown whole")
+    eq(QAS.shortPath("/storage/emulated/0/Documents/qurantest", 32), "\226\128\166/0/Documents/qurantest",
+        "path: a longer one keeps its last folders behind an ellipsis")
+    eq(QAS.shortPath("/a/b/c/averyveryveryverylongfoldername_that_is_too_long", 20),
+        "\226\128\166/averyveryveryverylongfoldername_that_is_too_long", "path: the last folder is never cut")
+    eq(QAS.shortPath(nil, 10), "", "path: nil safe")
+
+    -- the closing words of a batch, and of the one-tap check
+    eq(QAS.batchReport(3, {}), "Updated: 3.", "batch: all done")
+    eq(QAS.batchReport(1, { { label = "A book", err = "timeout" } }), "Updated: 1.\nFailed: 1.\n\194\183 A book: timeout",
+        "batch: a failure is named with its reason")
+    local lines, n = QAS.updateReport(
+        { cur = "0.1.0", new = "9.12011", newer = true, dev = false },
+        { installed = 14, update = 2, bytes = 3 * 1024 * 1024, unknown = 4, differs = 1 },
+        { total = 5, update = 3 }, 7 * 1024 * 1024)
+    eq(n, 6, "check: the button counts the plugin, the packages and the books")
+    eq(lines[1], "Plugin v0.1.0: v9.12011 is available.", "check: the plugin's line")
+    eq(lines[2], "Dictionaries and data to update: 2.", "check: the packages' line")
+    eq(lines[3], "Put here by hand, not compared: 4.", "check: files put there by hand are named")
+    eq(lines[4], "Another build, left alone: 1.", "check: so is another build")
+    eq(lines[5], "Books to update: 3.", "check: the books' line")
+    eq(lines[6], "To download: 7 MB.", "check: one size for all of it")
+    for _i, l in ipairs(lines) do
+        eq(#l <= 41, true, "check: a line keeps its line in the window (" .. #l .. ": " .. l .. ")")
+    end
+    lines, n = QAS.updateReport({ cur = "9.12011", new = "9.12011", newer = false },
+        { installed = 3, update = 0, bytes = 0, unknown = 0, differs = 0 }, { total = 2, update = 0 })
+    eq(n, 0, "check: nothing to do")
+    eq(table.concat(lines, "|"), "Plugin v9.12011: up to date.|Dictionaries and data: up to date.|Books: up to date.",
+        "check: three lines when all is current, and no size")
+    lines, n = QAS.updateReport({ cur = "0.1.0", new = "9.1", newer = true, dev = true },
+        { installed = 0, update = 0, bytes = 0, unknown = 0, differs = 0 }, { total = 0, update = 0 })
+    eq(n, 0, "check: a development install is not counted")
+    eq(lines[2], "A development install is not updated.", "check: and the window says why")
+    eq(lines[3], "Dictionaries and data: none installed.", "check: nothing installed")
+    eq(lines[4], "Books: none in your books folder.", "check: no books")
+    lines = QAS.updateReport(nil, nil, { total = 2, update = 0, no_catalog = true })
+    eq(lines[1], "Books: the book list did not load.", "check: no claim about books without the list")
+end
+
+-- 2026-12-01: a screen that shows state says how to build its rows afresh;
+-- going back to it shows them fresh, and a redraw keeps the page.
+do
+local QB_pageKeeper
+QB.show(bq, QA, function(b)
+    QB_pageKeeper = b.pageKeeper
+    eq(type(QB_pageKeeper), "function", "nav: the page keeper is reachable")
+    local built = 0
+    local function build()
+        built = built + 1
+        local rows = {}
+        for i = 1, 40 do rows[i] = { text = "row " .. i .. " #" .. built } end
+        return rows
+    end
+    b:navigateForward("Stateful", build(), nil, { rebuild = build })
+    eq(b.current_rebuild, build, "nav: the screen on top keeps its rebuild function")
+    b.menu._first_visible = 29          -- the reader is on a later page
+    b:refreshScreen()
+    local last = b.menu.switch_log[#b.menu.switch_log]
+    eq(last.title, "Stateful", "nav: a redraw keeps the title")
+    eq(last.focus, 29, "nav: a redraw without a row keeps the page the reader is on")
+    eq(b.menu.item_table[1].text, "row 1 #2", "nav: a redraw without rows takes them from the rebuild function")
+    b:refreshScreen({ { text = "only" } })
+    eq(b.menu.switch_log[#b.menu.switch_log].focus, 1, "nav: a shorter list lands on its last row's page")
+    b.menu._first_visible = 1
+    b:refreshScreen(build())
+    eq(b.menu.switch_log[#b.menu.switch_log].focus, nil, "nav: a list on its first page stays there")
+    b:refreshScreen(build(), 7)
+    eq(b.menu.switch_log[#b.menu.switch_log].focus, 7, "nav: a named row still wins")
+    -- a screen below, then back: the rows are built afresh
+    b.menu._first_visible = 15
+    local before = built
+    b:navigateForward("Below", { { text = "x" } })
+    eq(b.current_rebuild, nil, "nav: a screen without a rebuild function has none")
+    b:refreshScreen()
+    eq(b.menu.item_table[1].text, "x", "nav: a redraw without rows and without a rebuild function changes nothing")
+    b:navigateBack()
+    eq(built, before + 1, "nav: going back builds the screen afresh")
+    eq(b.menu.switch_log[#b.menu.switch_log].focus, 15, "nav: and lands on the page the reader left")
+    eq(b.current_rebuild, build, "nav: the screen is redrawable again")
+    b:navigateBack()
+    eq(b.current_rebuild, nil, "nav: the root has no rebuild function")
+end)
+eq(QB_pageKeeper(1, 10), nil, "page: the first page needs no row")
+eq(QB_pageKeeper(15, 40), 15, "page: a later page is kept by its first row")
+eq(QB_pageKeeper(15, 9), 9, "page: a shorter list lands on its last row")
+eq(QB_pageKeeper(15, 0), nil, "page: an empty list")
+eq(QB_pageKeeper(nil, 10), nil, "page: nil safe")
+end
+
+-- 2026-12-01: the books folder's row shows where the folder is, and the
+-- picker of the preferred book tells two copies of one edition apart (the
+-- owner had the same file name in two folders after a first download).
+do
+    local chunk = src:match("function Quran%.pickerLabels.-\nend")
+    eq(chunk ~= nil, true, "picker: the labels function sliced from main.lua")
+    local labels_of = loadstring("local Quran = {}\n" .. chunk .. "\nreturn Quran.pickerLabels")()
+    local labels = labels_of({ "/a/out/x.epub", "/b/quran/x.epub", "/b/quran/y.epub" },
+        function(dir) return "[" .. dir .. "]" end)
+    eq(labels[1], "[/a/out]: x", "picker: two files of one name lead with their folder")
+    eq(labels[2], "[/b/quran]: x", "picker: so that the rows differ at their start")
+    eq(labels[3], "y", "picker: a name that stands alone is shown alone")
+    eq(labels_of({ "/a/x.epub" })[1], "x", "picker: one file, its name")
+    eq(#labels_of({}), 0, "picker: no files safe")
+    eq(src:find('self:_shortPath(dir, 32)', 1, true) ~= nil, true,
+        "folder row: the row shows as much of the path as it holds")
+    eq(src:find('(dir:match("([^/]+)/?$") or dir)', 1, true), nil,
+        "folder row: the last folder alone is gone")
+    eq(src:find('_("Now:") .. " " .. dir', 1, true) ~= nil, true,
+        "folder row: a long press names the whole path")
 end
 
 -- My books (Phase 1 + owner feedback 2026-07-22): every book list uses the

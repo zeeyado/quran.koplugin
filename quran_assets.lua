@@ -62,7 +62,11 @@ end
 -- .ifo}; recorded: {name -> {version = "1.1"}} (nil for dicts installed
 -- by hand, before the manager existed).
 -- Returns a name-sorted list of {entry, dir, state, installed_version}
--- with state: "absent" | "current" | "update" | "unknown".
+-- with state: "absent" | "current" | "update" | "unknown" | "differs".
+-- "unknown": files put there by hand, never compared. "differs": a
+-- comparison with the manifest's file list found another build than the
+-- one the manifest has now (recorded as {differs = true, against =
+-- version}; a newer manifest version makes it "unknown" again).
 function M.mergeDictState(manifest_dicts, installed_map, recorded)
     local out = {}
     for _i, d in ipairs(manifest_dicts or {}) do
@@ -73,7 +77,8 @@ function M.mergeDictState(manifest_dicts, installed_map, recorded)
         if not dir then
             state = "absent"
         elseif not have then
-            state = "unknown"
+            state = (rec and rec.differs and rec.against == d.version)
+                and "differs" or "unknown"
         elseif M.versionNewer(d.version, have) then
             state = "update"
         else
@@ -85,6 +90,98 @@ function M.mergeDictState(manifest_dicts, installed_map, recorded)
     end
     table.sort(out, function(a, b) return a.entry.name < b.entry.name end)
     return out
+end
+
+-- The first button of a package's window, and the line under its name
+-- that says what is on the device (nil when nothing is).
+function M.packageAction(it)
+    local e = it.entry
+    local tail = " v" .. e.version .. " (" .. M.friendlySize(e.size) .. ")"
+    if it.state == "absent" then
+        return _("Install") .. tail, nil
+    elseif it.state == "update" then
+        return _("Update to") .. tail,
+            _("On this device:") .. " v" .. (it.installed_version or "?")
+    elseif it.state == "unknown" then
+        return _("Reinstall") .. tail,
+            _("Put here by hand.") .. "\n" .. _("Its version is not known.")
+    elseif it.state == "differs" then
+        return _("Replace with") .. tail,
+            _("Put here by hand.") .. "\n" .. _("It is another build.")
+    end
+    return _("Reinstall") .. tail, _("On this device:") .. " v" .. e.version
+end
+
+-- The right-hand text of a package's row, by its state. absent_text is
+-- what a package that is not installed shows (its version and size).
+function M.stateLabel(it, absent_text)
+    local e = it.entry
+    if it.state == "update" then
+        return "v" .. (it.installed_version or "?") .. " → v" .. e.version
+    elseif it.state == "unknown" then
+        return _("installed")
+    elseif it.state == "differs" then
+        return "\226\137\160 v" .. e.version   -- ≠: another build than the manifest's
+    elseif it.state == "current" then
+        return "v" .. e.version
+    end
+    return absent_text
+end
+
+-- How many of a merged list are in each state, and the bytes its updates
+-- would download: { installed, total, update, unknown, differs, bytes }.
+function M.countStates(merged)
+    local c = { installed = 0, total = 0, update = 0, unknown = 0, differs = 0, bytes = 0 }
+    for _i, it in ipairs(merged or {}) do
+        c.total = c.total + 1
+        if it.state ~= "absent" then c.installed = c.installed + 1 end
+        if it.state == "update" then
+            c.update = c.update + 1
+            c.bytes = c.bytes + (tonumber(it.entry.size) or 0)
+        elseif it.state == "unknown" then
+            c.unknown = c.unknown + 1
+        elseif it.state == "differs" then
+            c.differs = c.differs + 1
+        end
+    end
+    return c
+end
+
+-- Compare the files of a package that lies in `dir` with the list its
+-- manifest entry gives ("files": { {name, size, sha256}, ... }, the files
+-- inside the package). Sizes first (free), checksums only when every size
+-- agrees. Returns "same", "differs", or nil when the manifest names no
+-- files for it (an older manifest: nothing can be said).
+function M.compareWithList(entry, dir, size_of, sha_of)
+    local files = entry and entry.files
+    if type(files) ~= "table" or #files == 0 or not dir then return nil end
+    for _i, f in ipairs(files) do
+        local size = size_of(dir .. "/" .. f.name)
+        if size == nil or (f.size and size ~= f.size) then return "differs" end
+    end
+    for _i, f in ipairs(files) do
+        if f.sha256 and sha_of(dir .. "/" .. f.name) ~= f.sha256 then
+            return "differs"
+        end
+    end
+    return "same"
+end
+
+-- A path for a row that has room for `max` letters: whole when it fits,
+-- else as many of its last folders as fit, behind "…/".
+function M.shortPath(path, max)
+    path = tostring(path or "")
+    max = max or 30
+    if #path <= max then return path end
+    local parts = {}
+    for part in path:gmatch("[^/]+") do parts[#parts + 1] = part end
+    local out = parts[#parts] or path
+    for i = #parts - 1, 1, -1 do
+        local longer = parts[i] .. "/" .. out
+        if #longer + 4 > max then break end   -- 4 = the bytes of "…/"
+        out = longer
+    end
+    return "\226\128\166/" .. out   -- …/
 end
 
 -- ---- Shared facet taxonomy (owner presentation pass 2026-07-20) ------
@@ -273,13 +370,19 @@ local function withInfo(text, fn)
     return r1, r2
 end
 
--- Restart notice, capability-aware (owner 2026-07-26: "asks 'restart
--- koreader now' but gives no restart button"). askForRestart only
--- yields a Restart-now ConfirmBox when Device:canRestart(); on the
--- rest (Android canRestart=no, the macOS .app canRestart=notOSX) it
--- degrades to a button-less InfoMessage, so a "now?" question there
--- asks for a tap that cannot exist. Branch on the capability: real
--- button where possible, plain statement where not.
+-- The question after an install that needs a restart, by what the device
+-- can do (owner 2026-07-26: "asks 'restart koreader now' but gives no
+-- restart button"; 2026-12-01: "would be nice to have the proper restart
+-- button"). Where KOReader can restart itself (Device:canRestart) this
+-- is its own question with "Restart now". Where it cannot (Android, the
+-- macOS app) KOReader's own menu offers only "Exit"; the question then
+-- offers that same exit, so that one tap closes KOReader and the reader
+-- opens it again. Returns "restart" or "exit" (what was offered).
+function M.restartOffer(can_restart, has_ask)
+    if can_restart and has_ask then return "restart" end
+    return "exit"
+end
+
 local function askRestart(text)
     local UIManager = require("ui/uimanager")
     local can_restart = false
@@ -287,11 +390,26 @@ local function askRestart(text)
     if okd and Device and Device.canRestart then
         can_restart = Device:canRestart() and true or false
     end
-    if can_restart and UIManager.askForRestart then
+    if M.restartOffer(can_restart, UIManager.askForRestart ~= nil) == "restart" then
         UIManager:askForRestart(text .. "\n" .. _("Restart KOReader now?"))
-    else
-        notify(text .. "\n" .. _("Restart KOReader to activate it."))
+        return
     end
+    local ConfirmBox = require("ui/widget/confirmbox")
+    local Event = require("ui/event")
+    UIManager:show(ConfirmBox:new{
+        text = text .. "\n" .. _("KOReader cannot restart here.")
+            .. "\n" .. _("Close it now and open it again?"),
+        ok_text = _("Close KOReader"),
+        cancel_text = _("Later"),
+        ok_callback = function()
+            -- KOReader ends when its windows are closed, and its own exit
+            -- closes only the reader or the file browser: the plugin's
+            -- window goes first, or it would be left standing alone
+            local browser = M._browser
+            if browser and browser.close then pcall(browser.close, browser) end
+            UIManager:broadcastEvent(Event:new("Exit"))
+        end,
+    })
 end
 
 -- Prepare a URL for the active asset source: trim stray whitespace and
@@ -569,11 +687,22 @@ local function dictsBase()
     return M.assetSource() == "test" and TEST_BASE or OFFICIAL_DICTS_BASE
 end
 
--- kind: "dicts" | "data"
+-- kind: "dicts" | "data" | "translations"
 local function recordInstall(kind, name, version)
     local s = assetSettings()
     local rec = s:readSetting(kind) or {}
     rec[name] = { version = version }
+    s:saveSetting(kind, rec)
+    s:flush()
+end
+
+-- A package put there by hand that a comparison found to be another build
+-- than the manifest's `against` version: it stays the reader's own, shows
+-- as such, and no "update all" touches it.
+local function recordDiffers(kind, name, against)
+    local s = assetSettings()
+    local rec = s:readSetting(kind) or {}
+    rec[name] = { differs = true, against = against }
     s:saveSetting(kind, rec)
     s:flush()
 end
@@ -767,8 +896,9 @@ local function ensureFetched(cache_key, url, label, cb, force)
     end)
 end
 
-local function ensureManifest(cb)
-    ensureFetched("_manifest", dictsBase() .. "/dicts.json", _("Fetching dictionary catalog…"), cb)
+-- force=true asks the network even when this session has the list.
+local function ensureManifest(cb, force)
+    ensureFetched("_manifest", dictsBase() .. "/dicts.json", _("Fetching dictionary catalog…"), cb, force)
 end
 
 -- force=true bypasses both caches for a fresh check (the update checker).
@@ -780,67 +910,85 @@ end
 -- Dictionaries: install / update
 -- ---------------------------------------------------------------------
 
+-- One dictionary: download, verify, unpack, record. No window of its own
+-- (a single install and "update all" both run it). Returns true, or nil
+-- and the reason.
+local function installDictCore(item)
+    local util = require("util")
+    local lfs = require("libs/libkoreader-lfs")
+    local entry = item.entry
+    -- Update in place wherever the dict already lives; new installs
+    -- get their own folder. The ZIP carries a "<name>/" root that
+    -- unpackArchive strips.
+    local target = item.dir or (dictDataDir() .. "/" .. entry.name)
+    util.makePath(dictDataDir())
+    local tmp = dictDataDir() .. "/" .. entry.filename
+    local dok, derr = verifiedDownload(entry, tmp)
+    if not dok then
+        os.remove(tmp)
+        return nil, derr
+    end
+    util.makePath(target)
+    local uok, uerr = unpackArchive(tmp, target, true)
+    os.remove(tmp)
+    if not uok then return nil, tostring(uerr) end
+    -- the offset cache KOReader built beside the old index
+    pcall(function()
+        for name in lfs.dir(target) do
+            if name:match("%.oft$") then os.remove(target .. "/" .. name) end
+        end
+    end)
+    recordInstall("dicts", entry.name, entry.version)
+    logger.info("quran.koplugin: installed dict", entry.name, "v" .. entry.version, "->", target)
+    return true
+end
+
 local function installDict(item, after)
     local NetworkMgr = require("ui/network/manager")
     NetworkMgr:runWhenOnline(function()
-        local util = require("util")
         local entry = item.entry
-        -- Update in place wherever the dict already lives; new installs
-        -- get their own folder. The ZIP carries a "<name>/" root that
-        -- unpackArchive strips.
-        local target = item.dir or (dictDataDir() .. "/" .. entry.name)
-        local tmp = dictDataDir() .. "/" .. entry.filename
         local ok, err = withInfo(
             _("Downloading") .. " " .. entry.name .. " (" .. M.friendlySize(entry.size) .. ")…",
-            function()
-                local dok, derr = verifiedDownload(entry, tmp)
-                if not dok then return nil, derr end
-                util.makePath(target)
-                local uok, uerr = unpackArchive(tmp, target, true)
-                if not uok then return nil, tostring(uerr) end
-                return true
-            end)
-        os.remove(tmp)
+            function() return installDictCore(item) end)
         if not ok then
             notify(err or _("Install failed."), true)
             return
         end
-        recordInstall("dicts", entry.name, entry.version)
-        logger.info("quran.koplugin: installed dict", entry.name, "v" .. entry.version, "->", target)
         if after then after() end
-        askRestart(_("Dictionary installed:") .. " " .. (entry.bookname or entry.name) .. "\n"
-            .. _("It appears in dictionary lookups after a restart."))
+        askRestart(_("Dictionary installed:") .. "\n" .. (entry.bookname or entry.name) .. "\n"
+            .. _("It is used after a restart."))
     end)
 end
 
+local function mergedDicts(man)
+    return M.mergeDictState(
+        man and man.dicts, M.findInstalledDicts(), assetSettings():readSetting("dicts"))
+end
+
 local function buildDictItems(browser, man)
-    local merged = M.mergeDictState(
-        man.dicts, M.findInstalledDicts(), assetSettings():readSetting("dicts"))
     local items = {}
-    for _i, it in ipairs(merged) do
+    for _i, it in ipairs(mergedDicts(man)) do
         local e = it.entry
-        local mandatory
-        if it.state == "update" then
-            mandatory = "v" .. (it.installed_version or "?") .. " → v" .. e.version
-        elseif it.state == "unknown" then
-            mandatory = _("installed")
-        elseif it.state == "current" then
-            mandatory = "v" .. e.version
-        else
-            mandatory = "v" .. e.version .. " · " .. M.friendlySize(e.size)
-        end
         table.insert(items, {
             text = (it.state ~= "absent" and "✓ " or "") .. (e.bookname or e.name),
-            mandatory = mandatory,
+            mandatory = M.stateLabel(it, "v" .. e.version .. " · " .. M.friendlySize(e.size)),
             callback = function() M.showDictDialog(browser, it) end,
         })
     end
     return items
 end
 
+-- The screen on top is redrawn from its own rebuild function, on the page
+-- the reader is on (each list is opened with opts.rebuild).
+local function rerender(browser)
+    if browser and browser.menu and browser.refreshScreen then
+        browser:refreshScreen()
+    end
+end
+
 local function rerenderDicts(browser)
-    if not (browser.menu and M._manifest) then return end
-    browser.menu:switchItemTable(_("Dictionaries"), buildDictItems(browser, M._manifest))
+    if not M._manifest then return end
+    rerender(browser)
 end
 
 local function uninstallDict(browser, it)
@@ -850,8 +998,8 @@ local function uninstallDict(browser, it)
     logger.info("quran.koplugin: uninstalled dict", e.name,
         "(" .. removed .. " files)", "from", tostring(it.dir))
     rerenderDicts(browser)
-    askRestart(_("Dictionary removed:") .. " " .. (e.bookname or e.name) .. "\n"
-        .. _("It leaves dictionary lookups after a restart."))
+    askRestart(_("Dictionary removed:") .. "\n" .. (e.bookname or e.name) .. "\n"
+        .. _("It is gone after a restart."))
 end
 
 function M.showDictDialog(browser, it)
@@ -859,14 +1007,7 @@ function M.showDictDialog(browser, it)
     local ButtonDialog = require("ui/widget/buttondialog")
     local ConfirmBox = require("ui/widget/confirmbox")
     local e = it.entry
-    local action
-    if it.state == "absent" then
-        action = _("Install") .. " v" .. e.version .. " (" .. M.friendlySize(e.size) .. ")"
-    elseif it.state == "update" then
-        action = _("Update to") .. " v" .. e.version .. " (" .. M.friendlySize(e.size) .. ")"
-    else
-        action = _("Reinstall") .. " v" .. e.version .. " (" .. M.friendlySize(e.size) .. ")"
-    end
+    local action, on_device = M.packageAction(it)
     local dialog
     local buttons = {
         {{
@@ -896,7 +1037,8 @@ function M.showDictDialog(browser, it)
         callback = function() UIManager:close(dialog) end,
     }})
     dialog = ButtonDialog:new{
-        title = (e.bookname or e.name) .. "\n" .. e.filename,
+        title = (e.bookname or e.name) .. "\n" .. e.filename
+            .. (on_device and ("\n" .. on_device) or ""),
         buttons = buttons,
     }
     UIManager:show(dialog)
@@ -904,7 +1046,8 @@ end
 
 function M.showDicts(browser)
     ensureManifest(function(man)
-        browser:navigateForward(_("Dictionaries"), buildDictItems(browser, man))
+        browser:navigateForward(_("Dictionaries"), buildDictItems(browser, man), nil,
+            { rebuild = function() return buildDictItems(browser, M._manifest or man) end })
     end)
 end
 
@@ -912,80 +1055,129 @@ end
 -- Data packages (non-StarDict payloads, e.g. the root-explorer extract)
 -- ---------------------------------------------------------------------
 
+-- One data package or one translation package (same shape: a zip whose
+-- files go flat into the data folder): download, verify, unpack, record.
+-- No window of its own. kind: "data" | "translations".
+local function installFlatCore(kind, entry)
+    local util = require("util")
+    local target = dataInstallDir()
+    local tmp = target .. "/" .. entry.filename
+    util.makePath(target)
+    local dok, derr = verifiedDownload(entry, tmp)
+    if not dok then
+        os.remove(tmp)
+        return nil, derr
+    end
+    local uok, uerr = unpackArchive(tmp, target, true)
+    os.remove(tmp)
+    if not uok then return nil, tostring(uerr) end
+    recordInstall(kind, entry.name, entry.version)
+    logger.info("quran.koplugin: installed", kind, "package", entry.name, "v" .. entry.version)
+    return true
+end
+
 local function installData(item, after)
     local NetworkMgr = require("ui/network/manager")
     NetworkMgr:runWhenOnline(function()
-        local util = require("util")
         local entry = item.entry
-        local target = dataInstallDir()
-        local tmp = target .. "/" .. entry.filename
         local ok, err = withInfo(
             _("Downloading") .. " " .. entry.name .. " (" .. M.friendlySize(entry.size) .. ")…",
-            function()
-                util.makePath(target)
-                local dok, derr = verifiedDownload(entry, tmp)
-                if not dok then return nil, derr end
-                local uok, uerr = unpackArchive(tmp, target, true)
-                if not uok then return nil, tostring(uerr) end
-                return true
-            end)
-        os.remove(tmp)
+            function() return installFlatCore("data", entry) end)
         if not ok then
             notify(err or _("Install failed."), true)
             return
         end
-        recordInstall("data", entry.name, entry.version)
-        logger.info("quran.koplugin: installed data package", entry.name, "v" .. entry.version)
         if after then after() end
         notify(_("Installed:") .. " " .. (DATA_LABELS[entry.name] or entry.name)
             .. "\n" .. _("Ready to use. No restart needed."))
     end)
 end
 
+local function mergedData(man)
+    return M.mergeDictState(
+        man and man.data, M.findInstalledData(), assetSettings():readSetting("data"))
+end
+
+local function mergedTranslations(man)
+    return M.mergeDictState(
+        man and man.translations, M.findInstalledTranslations(),
+        assetSettings():readSetting("translations"))
+end
+
 local function buildDataItems(browser, man)
-    local merged = M.mergeDictState(
-        man.data, M.findInstalledData(), assetSettings():readSetting("data"))
     local items = {}
-    for _i, it in ipairs(merged) do
+    for _i, it in ipairs(mergedData(man)) do
         local e = it.entry
-        local mandatory
-        if it.state == "update" then
-            mandatory = "v" .. (it.installed_version or "?") .. " → v" .. e.version
-        elseif it.state == "unknown" then
-            mandatory = _("installed")
-        elseif it.state == "current" then
-            mandatory = "v" .. e.version
-        else
-            mandatory = "v" .. e.version .. " · " .. M.friendlySize(e.size)
-        end
         table.insert(items, {
             text = (it.state ~= "absent" and "✓ " or "") .. (DATA_LABELS[e.name] or e.name),
-            mandatory = mandatory,
+            mandatory = M.stateLabel(it, "v" .. e.version .. " · " .. M.friendlySize(e.size)),
             callback = function() M.showDataDialog(browser, it) end,
         })
     end
     return items
 end
 
+-- What a list's door shows at its right end: how many of it are on the
+-- device, and how many of those have an update.
+function M.doorLabel(counts)
+    local text = counts.installed .. "/" .. counts.total .. " " .. _("installed")
+    if counts.update > 0 then
+        text = text .. " · " .. counts.update .. " " .. _("to update")
+    end
+    return text
+end
+
 -- Q4 reframe: the "Content & features" screen = the feature-named data
 -- packages, then drill-in doors for the two large content-named lists:
--- "Translations (N)" by language (ND-28) and "Dictionaries (N)".
+-- "Translations" by language (ND-28) and "Dictionaries". Since
+-- 2026-12-01 each door says how many are installed, and two rows lead the
+-- screen when they have something to do: "Update all" (packages whose
+-- recorded version is older than the manifest's) and "Check files put
+-- here by hand" (packages on the device that the plugin has no record
+-- of, where the manifest lists the files to compare them with).
 local function buildContentItems(browser, man)
-    local items = buildDataItems(browser, man)
-    local nt = (man and man.translations) and #man.translations or 0
-    local nd = (man and man.dicts) and #man.dicts or 0
-    if (nt > 0 or nd > 0) and #items > 0 then
+    local data_m, dict_m, trans_m = mergedData(man), mergedDicts(man), mergedTranslations(man)
+    local cd, cdi, ct = M.countStates(data_m), M.countStates(dict_m), M.countStates(trans_m)
+    local items = {}
+    local n_update = cd.update + cdi.update + ct.update
+    if n_update > 0 then
+        table.insert(items, {
+            text = _("Update all"),
+            mandatory = n_update .. " · " .. M.friendlySize(cd.bytes + cdi.bytes + ct.bytes),
+            callback = function() M.updateAllContent(browser) end,
+        })
+    end
+    local n_by_hand = 0
+    for _i, list in ipairs({ data_m, dict_m, trans_m }) do
+        for _j, it in ipairs(list) do
+            if it.state == "unknown" and type(it.entry.files) == "table" then
+                n_by_hand = n_by_hand + 1
+            end
+        end
+    end
+    if n_by_hand > 0 then
+        table.insert(items, {
+            text = _("Check files put here by hand"),
+            mandatory = tostring(n_by_hand),
+            callback = function() M.checkByHand(browser) end,
+        })
+    end
+    if #items > 0 then items[#items].separator = true end
+    for _i, row in ipairs(buildDataItems(browser, man)) do table.insert(items, row) end
+    if (ct.total > 0 or cdi.total > 0) and #items > 0 then
         items[#items].separator = true
     end
-    if nt > 0 then
+    if ct.total > 0 then
         table.insert(items, {
-            text = _("Translations") .. " (" .. nt .. ")",
+            text = _("Translations"),
+            mandatory = M.doorLabel(ct),
             callback = function() M.showTranslations(browser) end,
         })
     end
-    if nd > 0 then
+    if cdi.total > 0 then
         table.insert(items, {
-            text = _("Dictionaries") .. " (" .. nd .. ")",
+            text = _("Dictionaries"),
+            mandatory = M.doorLabel(cdi),
             callback = function() M.showDicts(browser) end,
         })
     end
@@ -993,8 +1185,8 @@ local function buildContentItems(browser, man)
 end
 
 local function rerenderData(browser)
-    if not (browser.menu and M._manifest) then return end
-    browser.menu:switchItemTable(_("Content & features"), buildContentItems(browser, M._manifest))
+    if not M._manifest then return end
+    rerender(browser)
 end
 
 local function uninstallData(browser, it)
@@ -1013,12 +1205,11 @@ function M.showDataDialog(browser, it)
     local ButtonDialog = require("ui/widget/buttondialog")
     local ConfirmBox = require("ui/widget/confirmbox")
     local e = it.entry
-    local verb = it.state == "absent" and _("Install")
-        or (it.state == "update" and _("Update to") or _("Reinstall"))
+    local action, on_device = M.packageAction(it)
     local dialog
     local buttons = {
         {{
-            text = verb .. " v" .. e.version .. " (" .. M.friendlySize(e.size) .. ")",
+            text = action,
             callback = function()
                 UIManager:close(dialog)
                 installData(it, function() rerenderData(browser) end)
@@ -1044,7 +1235,8 @@ function M.showDataDialog(browser, it)
         callback = function() UIManager:close(dialog) end,
     }})
     dialog = ButtonDialog:new{
-        title = (DATA_LABELS[e.name] or e.name) .. "\n" .. e.filename,
+        title = (DATA_LABELS[e.name] or e.name) .. "\n" .. e.filename
+            .. (on_device and ("\n" .. on_device) or ""),
         buttons = buttons,
     }
     UIManager:show(dialog)
@@ -1059,7 +1251,8 @@ function M.showData(browser)
             notify(_("The catalog lists no content packages yet."))
             return
         end
-        browser:navigateForward(_("Content & features"), buildContentItems(browser, man))
+        browser:navigateForward(_("Content & features"), buildContentItems(browser, man), nil,
+            { rebuild = function() return buildContentItems(browser, M._manifest or man) end })
     end)
 end
 
@@ -1135,30 +1328,16 @@ end
 local function installTranslation(browser, item, after)
     local NetworkMgr = require("ui/network/manager")
     NetworkMgr:runWhenOnline(function()
-        local util = require("util")
         local entry = item.entry
-        local target = dataInstallDir()
-        local tmp = target .. "/" .. entry.filename
         local ok, err = withInfo(
             _("Downloading") .. " " .. (entry.bookname or entry.name)
                 .. " (" .. M.friendlySize(entry.size) .. ")…",
-            function()
-                util.makePath(target)
-                local dok, derr = verifiedDownload(entry, tmp)
-                if not dok then return nil, derr end
-                local uok, uerr = unpackArchive(tmp, target, true)
-                if not uok then return nil, tostring(uerr) end
-                return true
-            end)
-        os.remove(tmp)
+            function() return installFlatCore("translations", entry) end)
         if not ok then
             notify(err or _("Install failed."), true)
             return
         end
-        recordInstall("translations", entry.name, entry.version)
         textInvalidate(browser)
-        logger.info("quran.koplugin: installed translation package",
-            entry.name, "v" .. entry.version)
         if after then after() end
         notify(_("Installed:") .. " " .. (entry.bookname or entry.name)
             .. "\n" .. _("Ready to use. No restart needed."))
@@ -1181,12 +1360,11 @@ function M.showTranslationDialog(browser, it, rerender)
     local ButtonDialog = require("ui/widget/buttondialog")
     local ConfirmBox = require("ui/widget/confirmbox")
     local e = it.entry
-    local verb = it.state == "absent" and _("Install")
-        or (it.state == "update" and _("Update to") or _("Reinstall"))
+    local action, on_device = M.packageAction(it)
     local dialog
     local buttons = {
         {{
-            text = verb .. " v" .. e.version .. " (" .. M.friendlySize(e.size) .. ")",
+            text = action,
             callback = function()
                 UIManager:close(dialog)
                 installTranslation(browser, it, rerender)
@@ -1217,13 +1395,14 @@ function M.showTranslationDialog(browser, it, rerender)
         title = (e.bookname or e.name)
             .. ((e.rows and e.rows > 0 and e.rows < 6236)
                 and ("\n" .. e.rows .. " " .. _("of 6236 ayahs")) or "")
-            .. "\n" .. e.filename,
+            .. "\n" .. e.filename
+            .. (on_device and ("\n" .. on_device) or ""),
         buttons = buttons,
     }
     UIManager:show(dialog)
 end
 
-local function buildTranslationItems(browser, entries, rerender)
+local function buildTranslationItems(browser, entries, redraw)
     local merged = M.mergeDictState(
         entries, M.findInstalledTranslations(),
         assetSettings():readSetting("translations"))
@@ -1236,35 +1415,19 @@ local function buildTranslationItems(browser, entries, rerender)
     local items = {}
     for _i, it in ipairs(merged) do
         local e = it.entry
-        local mandatory
-        if it.state == "update" then
-            mandatory = "v" .. (it.installed_version or "?") .. " → v" .. e.version
-        elseif it.state == "unknown" then
-            mandatory = _("installed")
-        elseif it.state == "current" then
-            mandatory = "v" .. e.version
-        else
-            mandatory = M.friendlySize(e.size)
-        end
         table.insert(items, {
             text = (it.state ~= "absent" and "✓ " or "") .. (e.bookname or e.name),
-            mandatory = mandatory,
-            callback = function() M.showTranslationDialog(browser, it, rerender) end,
+            mandatory = M.stateLabel(it, M.friendlySize(e.size)),
+            callback = function() M.showTranslationDialog(browser, it, redraw) end,
         })
     end
     return items
 end
 
 local function showTranslationLang(browser, lang_name, entries)
-    local rerender
-    rerender = function()
-        if browser.menu then
-            browser.menu:switchItemTable(lang_name,
-                buildTranslationItems(browser, entries, rerender))
-        end
-    end
-    browser:navigateForward(lang_name,
-        buildTranslationItems(browser, entries, rerender))
+    local function redraw() rerender(browser) end
+    local function build() return buildTranslationItems(browser, entries, redraw) end
+    browser:navigateForward(lang_name, build(), nil, { rebuild = build })
 end
 
 function M.showTranslations(browser)
@@ -1275,22 +1438,25 @@ function M.showTranslations(browser)
             return
         end
         local groups = M.groupTranslationsByLang(entries)
-        local installed = M.findInstalledTranslations()
-        local items = {}
-        for _i, g in ipairs(groups) do
-            local n_inst = 0
-            for _j, e in ipairs(g.entries) do
-                if installed[e.name] then n_inst = n_inst + 1 end
+        local function build()
+            local installed = M.findInstalledTranslations()
+            local items = {}
+            for _i, g in ipairs(groups) do
+                local n_inst = 0
+                for _j, e in ipairs(g.entries) do
+                    if installed[e.name] then n_inst = n_inst + 1 end
+                end
+                table.insert(items, {
+                    text = g.lang_name .. " (" .. #g.entries .. ")",
+                    mandatory = n_inst > 0 and ("✓ " .. n_inst) or nil,
+                    callback = function()
+                        showTranslationLang(browser, g.lang_name, g.entries)
+                    end,
+                })
             end
-            table.insert(items, {
-                text = g.lang_name .. " (" .. #g.entries .. ")",
-                mandatory = n_inst > 0 and ("✓ " .. n_inst) or nil,
-                callback = function()
-                    showTranslationLang(browser, g.lang_name, g.entries)
-                end,
-            })
+            return items
         end
-        browser:navigateForward(_("Translations"), items)
+        browser:navigateForward(_("Translations"), build(), nil, { rebuild = build })
     end)
 end
 
@@ -1298,29 +1464,36 @@ end
 -- Books: browse / download / update the open book in place
 -- ---------------------------------------------------------------------
 
+-- One book file: download beside its place, verify, move into place. No
+-- window of its own. Returns true, or nil and the reason.
+local function downloadBookCore(variant, dest)
+    local util = require("util")
+    util.makePath((dest:match("^(.*)/[^/]+$")))
+    local tmp = dest .. ".part"
+    local ok, err = verifiedDownload(variant, tmp)
+    if not ok then
+        os.remove(tmp)
+        return nil, err
+    end
+    local rok, rerr = os.rename(tmp, dest)
+    if not rok then
+        os.remove(tmp)
+        return nil, tostring(rerr)
+    end
+    logger.info("quran.koplugin: downloaded book", variant.id, "->", dest)
+    return true
+end
+
 local function downloadBook(variant, dest, after)
     local NetworkMgr = require("ui/network/manager")
     NetworkMgr:runWhenOnline(function()
-        local util = require("util")
-        util.makePath((dest:match("^(.*)/[^/]+$")))
-        local tmp = dest .. ".part"
         local ok, err = withInfo(
             _("Downloading book") .. " (" .. M.friendlySize(variant.size) .. ")…",
-            function()
-                return verifiedDownload(variant, tmp)
-            end)
+            function() return downloadBookCore(variant, dest) end)
         if not ok then
-            os.remove(tmp)
             notify(err or _("Download failed."), true)
             return
         end
-        local rok, rerr = os.rename(tmp, dest)
-        if not rok then
-            os.remove(tmp)
-            notify(tostring(rerr), true)
-            return
-        end
-        logger.info("quran.koplugin: downloaded book", variant.id, "->", dest)
         if after then after() end
     end)
 end
@@ -1358,6 +1531,29 @@ local function deleteBook(path)
         pcall(ReadHistory.removeItemByPath, ReadHistory, path)
     end
     os.remove(path)
+end
+
+-- Bring one book of the inventory up to date, as the Update button of its
+-- window does: a renamed edition is fetched under its new name (unless it
+-- is there already) and the reading data moves to it; a changed build
+-- replaces the file in place. No window of its own.
+local function updateBookCore(rec)
+    local v = rec.variant
+    if not v then return nil, _("This book is not in the catalog.") end
+    if rec.outdated then
+        local new_path = rec.dir .. "/" .. v.filename
+        if not rec.new_present then
+            local ok, err = downloadBookCore(v, new_path)
+            if not ok then return nil, err end
+        end
+        migrateBookRecords(rec.path, new_path)
+        os.remove(rec.path)
+        return true
+    end
+    local ok, err = downloadBookCore(v, rec.path)
+    if not ok then return nil, err end
+    if M._content_updates then M._content_updates[rec.filename] = nil end
+    return true
 end
 
 -- ---------------------------------------------------------------------
@@ -1553,6 +1749,13 @@ end
 -- exactly the order the OPDS shelf shows.
 local function variantItems(browser, variants, langs, omit)
     local installed = findInstalledBooks(browser.quran)
+    -- after a download or a delete from a book's window the list on top
+    -- (this one) is redrawn where it stands: the tick shows at once
+    local function redraw()
+        if browser.refreshScreen then
+            browser:refreshScreen(variantItems(browser, variants, langs, omit))
+        end
+    end
     local rows = {}
     for _i, v in ipairs(variants) do table.insert(rows, v) end
     table.sort(rows, function(x, y)
@@ -1575,7 +1778,9 @@ local function variantItems(browser, variants, langs, omit)
         table.insert(items, {
             text = text,
             mandatory = mandatory,
-            callback = function() M.showBookDialog(browser, v, dir) end,
+            callback = function()
+                M.showBookDialog(browser, v, { installed_dir = dir, refresh = redraw })
+            end,
         })
     end
     return items
@@ -1746,47 +1951,65 @@ function M.pluginVersion(path)
     if ok and type(meta) == "table" then return meta.version end
 end
 
+-- The plugin's own update: download, verify, unpack beside the plugin,
+-- check the version inside, swap the folders (the old one is kept as
+-- quran.koplugin.bak). No window of its own. Returns true, or nil and the
+-- reason.
+local function installPluginCore(quran, p)
+    local ffiutil = require("ffi/util")
+    local root = quran.path:match("^(.*)/[^/]+$")
+    -- Neither name ends in ".koplugin", so KOReader never loads them.
+    local staging = root .. "/quran.koplugin.new"
+    local backup = root .. "/quran.koplugin.bak"
+    local tmp = root .. "/" .. p.filename
+    local dok, derr = verifiedDownload(p, tmp)
+    if not dok then
+        os.remove(tmp)
+        return nil, derr
+    end
+    pcall(ffiutil.purgeDir, staging)
+    local uok, uerr = unpackArchive(tmp, staging, true)
+    os.remove(tmp)
+    if not uok then
+        pcall(ffiutil.purgeDir, staging)
+        return nil, tostring(uerr)
+    end
+    if M.pluginVersion(staging) ~= p.version then
+        pcall(ffiutil.purgeDir, staging)
+        return nil, _("The extracted plugin is not the expected version.")
+    end
+    pcall(ffiutil.purgeDir, backup)
+    if not os.rename(quran.path, backup) then
+        pcall(ffiutil.purgeDir, staging)
+        return nil, _("Could not move the old plugin out of the way.")
+    end
+    if not os.rename(staging, quran.path) then
+        os.rename(backup, quran.path)
+        return nil, _("Update failed; the previous version was restored.")
+    end
+    logger.info("quran.koplugin: plugin updated to v" .. p.version)
+    return true
+end
+
 local function installPlugin(browser, p)
     local NetworkMgr = require("ui/network/manager")
     NetworkMgr:runWhenOnline(function()
-        local ffiutil = require("ffi/util")
-        local quran = browser.quran
-        local root = quran.path:match("^(.*)/[^/]+$")
-        -- Neither name ends in ".koplugin", so KOReader never loads them.
-        local staging = root .. "/quran.koplugin.new"
-        local backup = root .. "/quran.koplugin.bak"
-        local tmp = root .. "/" .. p.filename
-        local ok, err = withInfo(_("Downloading plugin") .. " v" .. p.version .. "…", function()
-            local dok, derr = verifiedDownload(p, tmp)
-            if not dok then return nil, derr end
-            pcall(ffiutil.purgeDir, staging)
-            local uok, uerr = unpackArchive(tmp, staging, true)
-            if not uok then return nil, tostring(uerr) end
-            if M.pluginVersion(staging) ~= p.version then
-                return nil, _("The extracted plugin is not the expected version.")
-            end
-            return true
-        end)
-        os.remove(tmp)
+        local ok, err = withInfo(_("Downloading plugin") .. " v" .. p.version .. "…",
+            function() return installPluginCore(browser.quran, p) end)
         if not ok then
-            pcall(ffiutil.purgeDir, staging)
             notify(err or _("Update failed."), true)
             return
         end
-        pcall(ffiutil.purgeDir, backup)
-        if not os.rename(quran.path, backup) then
-            pcall(ffiutil.purgeDir, staging)
-            notify(_("Could not move the old plugin out of the way."), true)
-            return
-        end
-        if not os.rename(staging, quran.path) then
-            os.rename(backup, quran.path)
-            notify(_("Update failed; the previous version was restored."), true)
-            return
-        end
-        logger.info("quran.koplugin: plugin updated to v" .. p.version)
         askRestart(_("Plugin updated to") .. " v" .. p.version .. ".")
     end)
+end
+
+-- Dev installs (the repo symlink, or a git checkout) must never be
+-- overwritten by the updater.
+local function isDevInstall(path)
+    local lfs = require("libs/libkoreader-lfs")
+    return ((lfs.symlinkattributes and lfs.symlinkattributes(path, "mode") == "link")
+        or lfs.attributes(path .. "/.git", "mode") == "directory") and true or false
 end
 
 function M.checkPluginUpdate(browser)
@@ -1802,11 +2025,7 @@ function M.checkPluginUpdate(browser)
             notify(_("The plugin is up to date") .. " (v" .. (cur or "?") .. ").")
             return
         end
-        -- Dev installs (the repo symlink, or a git checkout) must never
-        -- be overwritten by the updater.
-        local lfs = require("libs/libkoreader-lfs")
-        if (lfs.symlinkattributes and lfs.symlinkattributes(quran.path, "mode") == "link")
-            or lfs.attributes(quran.path .. "/.git", "mode") == "directory" then
+        if isDevInstall(quran.path) then
             notify("v" .. p.version .. " " .. _("is available, but this is a development install (symlink or git checkout). Update from the repository."), true)
             return
         end
@@ -2043,6 +2262,13 @@ function M.myBooksItems(browser)
     local flagged = 0
     for _i, r in ipairs(recs) do if isFlagged(r) then flagged = flagged + 1 end end
     if flagged > 0 then
+        -- one tap for all of them (2026-12-01: after a test publish every
+        -- book is flagged, and updating them one by one is a chore)
+        table.insert(items, {
+            text = _("Update all"),
+            mandatory = tostring(flagged),
+            callback = function() M.updateAllBooks(browser) end,
+        })
         local label = M._content_updates and _("Updates available")
             or _("Renamed editions")
         table.insert(items, {
@@ -2079,7 +2305,367 @@ end
 
 function M.showMyBooks(browser)
     browser:navigateForward(_("My books"), M.myBooksItems(browser), nil,
-        { multiline = true })
+        { multiline = true, rebuild = function() return M.myBooksItems(browser) end })
+end
+
+-- ---------------------------------------------------------------------
+-- Updates, all at once (2026-12-01). Three doors, one runner:
+--   Content & features > "Update all"   packages with an older record
+--   My books > "Update all"             books flagged by a check
+--   Library & assets > "Check for updates"   asks both lists afresh,
+--       checks every book, says what it found in one window, and offers
+--       one button for all of it (the plugin itself last)
+-- A package put there by hand is never touched by any of them: it is
+-- compared on request ("Check files put here by hand") and, when it is the
+-- manifest's build, recorded with that version, so that it is tracked
+-- from then on.
+-- ---------------------------------------------------------------------
+
+-- Run jobs one after another, each under its own progress note. A job is
+-- { label = "...", run = function() return true end | return nil, err }.
+-- Returns how many succeeded and the list of { label, err } that did not.
+local function runJobs(jobs, verb)
+    local done, failed = 0, {}
+    for i, job in ipairs(jobs) do
+        local ok, err = withInfo(
+            verb .. " " .. i .. "/" .. #jobs .. "\n" .. job.label, job.run)
+        if ok then
+            done = done + 1
+        else
+            failed[#failed + 1] = { label = job.label, err = err }
+        end
+    end
+    return done, failed
+end
+
+-- Pure: the closing words of a batch.
+function M.batchReport(done, failed)
+    local lines = { _("Updated:") .. " " .. done .. "." }
+    if failed and #failed > 0 then
+        lines[#lines + 1] = _("Failed:") .. " " .. #failed .. "."
+        for i = 1, math.min(#failed, 3) do
+            lines[#lines + 1] = "\194\183 " .. tostring(failed[i].label) .. ": "
+                .. tostring(failed[i].err or "?")
+        end
+    end
+    return table.concat(lines, "\n")
+end
+
+-- The jobs that bring every tracked package up to date; second value:
+-- whether a dictionary is among them (KOReader reads dictionaries at start).
+local function contentJobs(man)
+    local jobs, has_dict = {}, false
+    for _i, it in ipairs(mergedDicts(man)) do
+        if it.state == "update" then
+            has_dict = true
+            jobs[#jobs + 1] = { label = it.entry.bookname or it.entry.name,
+                run = function() return installDictCore(it) end }
+        end
+    end
+    for _i, it in ipairs(mergedData(man)) do
+        if it.state == "update" then
+            jobs[#jobs + 1] = { label = DATA_LABELS[it.entry.name] or it.entry.name,
+                run = function() return installFlatCore("data", it.entry) end }
+        end
+    end
+    for _i, it in ipairs(mergedTranslations(man)) do
+        if it.state == "update" then
+            jobs[#jobs + 1] = { label = it.entry.bookname or it.entry.name,
+                run = function() return installFlatCore("translations", it.entry) end }
+        end
+    end
+    return jobs, has_dict
+end
+
+local function isFlaggedBook(r)
+    return (r.outdated or (M._content_updates and M._content_updates[r.filename])) and r.variant ~= nil
+end
+
+local function bookJobs(recs)
+    local jobs = {}
+    for _i, r in ipairs(recs or {}) do
+        if isFlaggedBook(r) then
+            jobs[#jobs + 1] = { label = r.title or r.filename,
+                run = function() return updateBookCore(r) end }
+        end
+    end
+    return jobs
+end
+
+local RESTART_FOR_DICTS = _("Dictionaries need a restart.")
+local REOPEN_BOOK = _("Open a book again to see its new build.")
+
+function M.updateAllContent(browser)
+    local man = M._manifest
+    if not man then return end
+    local jobs, has_dict = contentJobs(man)
+    if #jobs == 0 then
+        notify(_("Nothing to update."))
+        return
+    end
+    local NetworkMgr = require("ui/network/manager")
+    NetworkMgr:runWhenOnline(function()
+        local done, failed = runJobs(jobs, _("Updating"))
+        textInvalidate(browser)
+        rerender(browser)
+        local report = M.batchReport(done, failed)
+        if has_dict and done > 0 then
+            askRestart(report .. "\n" .. RESTART_FOR_DICTS)
+        else
+            notify(report, #failed > 0)
+        end
+    end)
+end
+
+function M.updateAllBooks(browser)
+    local jobs = bookJobs(M.bookInventory(browser.quran, M.cachedCatalog()))
+    if #jobs == 0 then
+        notify(_("No book is flagged for an update."))
+        return
+    end
+    local UIManager = require("ui/uimanager")
+    local ConfirmBox = require("ui/widget/confirmbox")
+    UIManager:show(ConfirmBox:new{
+        text = _("Update all flagged books?") .. " (" .. #jobs .. ")\n"
+            .. _("Each gets the current build.") .. "\n"
+            .. _("Annotations stay.") .. "\n"
+            .. _("The reading position may shift."),
+        ok_text = _("Update all"),
+        ok_callback = function()
+            local NetworkMgr = require("ui/network/manager")
+            NetworkMgr:runWhenOnline(function()
+                local done, failed = runJobs(jobs, _("Updating book"))
+                browser:refreshScreen(M.myBooksItems(browser))
+                notify(M.batchReport(done, failed) .. "\n" .. REOPEN_BOOK, #failed > 0)
+            end)
+        end,
+    })
+end
+
+--- Compare every package that lies on the device without a record with
+-- the file list of its manifest entry. The same build: recorded with the
+-- manifest's version (tracked from now on). Another build: recorded as
+-- such and left alone.
+function M.checkByHand(browser)
+    local man = M._manifest
+    if not man then return end
+    local lfs = require("libs/libkoreader-lfs")
+    local function size_of(path) return lfs.attributes(path, "size") end
+    local same, differs, untold = 0, 0, 0
+    withInfo(_("Checking the files put here by hand…"), function()
+        local kinds = {
+            { key = "dicts", merged = mergedDicts(man) },
+            { key = "data", merged = mergedData(man) },
+            { key = "translations", merged = mergedTranslations(man) },
+        }
+        for _i, k in ipairs(kinds) do
+            for _j, it in ipairs(k.merged) do
+                if it.state == "unknown" then
+                    local verdict = M.compareWithList(it.entry, it.dir, size_of, M.sha256File)
+                    if verdict == "same" then
+                        recordInstall(k.key, it.entry.name, it.entry.version)
+                        same = same + 1
+                    elseif verdict == "differs" then
+                        recordDiffers(k.key, it.entry.name, it.entry.version)
+                        differs = differs + 1
+                    else
+                        untold = untold + 1
+                    end
+                end
+            end
+        end
+        return true
+    end)
+    rerender(browser)
+    notify(M.byHandReport(same, differs, untold))
+end
+
+-- Pure: what the check of hand-placed files found, a line for each kind.
+function M.byHandReport(same, differs, untold)
+    local lines = {}
+    if same > 0 then
+        lines[#lines + 1] = _("The current build:") .. " " .. same .. "."
+        lines[#lines + 1] = _("They are tracked from now on.")
+    end
+    if differs > 0 then
+        lines[#lines + 1] = _("Another build:") .. " " .. differs .. "."
+        lines[#lines + 1] = _("They are left as they are.")
+        lines[#lines + 1] = _("Tap one to replace it.")
+    end
+    if untold > 0 then
+        lines[#lines + 1] = _("Could not be compared:") .. " " .. untold .. "."
+    end
+    if #lines == 0 then lines[1] = _("Nothing was put here by hand.") end
+    return table.concat(lines, "\n")
+end
+
+--- Pure: the lines of the "Check for updates" window, and how many things
+-- its button would update.
+--   plugin  = { cur = "0.1.0", new = "9.12011", newer = bool, dev = bool }
+--   content = counts over all package kinds: { installed, update, bytes,
+--             unknown, differs }
+--   books   = { total = n, update = n, no_catalog = bool }
+--   bytes   = what the button would download, all kinds together
+function M.updateReport(plugin, content, books, bytes)
+    local lines, n = {}, 0
+    if plugin then
+        local head = _("Plugin") .. " v" .. tostring(plugin.cur or "?") .. ": "
+        if not plugin.newer then
+            lines[#lines + 1] = head .. _("up to date.")
+        elseif plugin.dev then
+            lines[#lines + 1] = head .. "v" .. plugin.new .. " " .. _("is available.")
+            lines[#lines + 1] = _("A development install is not updated.")
+        else
+            lines[#lines + 1] = head .. "v" .. plugin.new .. " " .. _("is available.")
+            n = n + 1
+        end
+    end
+    if content then
+        if content.installed == 0 then
+            lines[#lines + 1] = _("Dictionaries and data: none installed.")
+        elseif content.update == 0 then
+            lines[#lines + 1] = _("Dictionaries and data: up to date.")
+        else
+            lines[#lines + 1] = _("Dictionaries and data to update:") .. " "
+                .. content.update .. "."
+            n = n + content.update
+        end
+        if content.unknown > 0 then
+            lines[#lines + 1] = _("Put here by hand, not compared:") .. " " .. content.unknown .. "."
+        end
+        if content.differs > 0 then
+            lines[#lines + 1] = _("Another build, left alone:") .. " " .. content.differs .. "."
+        end
+    end
+    if books then
+        if books.total == 0 then
+            lines[#lines + 1] = _("Books: none in your books folder.")
+        elseif books.no_catalog then
+            lines[#lines + 1] = _("Books: the book list did not load.")
+        elseif books.update == 0 then
+            lines[#lines + 1] = _("Books: up to date.")
+        else
+            lines[#lines + 1] = _("Books to update:") .. " " .. books.update .. "."
+            n = n + books.update
+        end
+    end
+    -- one size for all of it (bytes: what the button would download)
+    if n > 0 and type(bytes) == "number" and bytes > 0 then
+        lines[#lines + 1] = _("To download:") .. " " .. M.friendlySize(bytes) .. "."
+    end
+    return lines, n
+end
+
+--- One tap for the whole state: both lists asked afresh, every book of
+-- the books folder checked, one window that says what was found.
+function M.checkForUpdates(browser)
+    local NetworkMgr = require("ui/network/manager")
+    NetworkMgr:runWhenOnline(function()
+        local man, cat, err
+        withInfo(_("Checking for updates…"), function()
+            man, err = M.fetchJSON(dictsBase() .. "/dicts.json")
+            if man then cat = M.fetchJSON(booksBase() .. "/catalog.json") end
+            return true
+        end)
+        if not man then
+            notify(_("Could not fetch the catalog:") .. "\n" .. (err or "?"), true)
+            return
+        end
+        M._manifest = man
+        if cat then
+            M._catalog = cat
+            M.writeAssetCache("_catalog", cat)
+        end
+        cat = cat or M.cachedCatalog()
+
+        local quran = browser.quran
+        local recs = M.bookInventory(quran, cat)
+        if cat then
+            local plan
+            withInfo(_("Checking your books for updates…"), function()
+                plan = M.updatePlan(recs, function(r) return M.sha256File(r.path) end)
+                return true
+            end)
+            M._content_updates = {}
+            for _i, r in ipairs(plan and plan.content or {}) do
+                M._content_updates[r.filename] = true
+            end
+        end
+        local book_jobs = bookJobs(recs)
+        local content_jobs, has_dict = contentJobs(man)
+
+        local content = { installed = 0, update = 0, bytes = 0, unknown = 0, differs = 0 }
+        for _i, merged in ipairs({ mergedDicts(man), mergedData(man), mergedTranslations(man) }) do
+            local c = M.countStates(merged)
+            for key in pairs(content) do content[key] = content[key] + c[key] end
+        end
+        local p = man.plugin
+        local cur = M.pluginVersion(quran.path)
+        local plugin = p and {
+            cur = cur, new = p.version,
+            newer = M.versionNewer(p.version, cur),
+            dev = isDevInstall(quran.path),
+        } or nil
+        local plugin_due = plugin and plugin.newer and not plugin.dev
+
+        local bytes = content.bytes + (plugin_due and (tonumber(p.size) or 0) or 0)
+        for _i, r in ipairs(recs) do
+            if isFlaggedBook(r) then bytes = bytes + (tonumber(r.variant.size) or 0) end
+        end
+        local lines, n = M.updateReport(plugin, content,
+            { total = #recs, update = #book_jobs, no_catalog = cat == nil }, bytes)
+
+        local UIManager = require("ui/uimanager")
+        local ButtonDialog = require("ui/widget/buttondialog")
+        local dialog
+        local buttons = {}
+        if n > 0 then
+            table.insert(buttons, {{
+                text = _("Update all") .. " (" .. n .. ")",
+                callback = function()
+                    UIManager:close(dialog)
+                    local jobs = {}
+                    for _i, job in ipairs(content_jobs) do jobs[#jobs + 1] = job end
+                    for _i, job in ipairs(book_jobs) do jobs[#jobs + 1] = job end
+                    local plugin_done = false
+                    if plugin_due then
+                        -- last: the folder this code runs from is swapped
+                        jobs[#jobs + 1] = { label = _("Plugin") .. " v" .. p.version,
+                            run = function()
+                                local ok, why = installPluginCore(quran, p)
+                                plugin_done = ok and true or false
+                                return ok, why
+                            end }
+                    end
+                    local done, failed = runJobs(jobs, _("Updating"))
+                    textInvalidate(browser)
+                    local report = M.batchReport(done, failed)
+                    if #book_jobs > 0 then report = report .. "\n" .. REOPEN_BOOK end
+                    if plugin_done or (has_dict and done > 0) then
+                        -- say what the restart is for, and nothing that
+                        -- did not happen
+                        local why = RESTART_FOR_DICTS
+                        if plugin_done then
+                            why = _("The new plugin needs a restart.")
+                                .. (has_dict and ("\n" .. _("So do the dictionaries.")) or "")
+                        end
+                        askRestart(report .. "\n" .. why)
+                    else
+                        notify(report, #failed > 0)
+                    end
+                end,
+            }})
+        end
+        table.insert(buttons, {{
+            text = _("Close"),
+            callback = function() UIManager:close(dialog) end,
+        }})
+        dialog = ButtonDialog:new{
+            title = table.concat(lines, "\n"),
+            buttons = buttons,
+        }
+        UIManager:show(dialog)
+    end)
 end
 
 local function buildLibraryItems(browser)
@@ -2114,11 +2700,17 @@ local function buildLibraryItems(browser)
         {
             -- relocated from the quick panel (design D7: panel = launcher)
             text = _("Restore book data"),
+            separator = true,
             callback = function()
                 if browser.quran and browser.quran.restoreBookData then
                     browser.quran:restoreBookData()
                 end
             end,
+        },
+        {
+            -- everything at once: the plugin, the packages, the books
+            text = _("Check for updates"),
+            callback = function() M.checkForUpdates(browser) end,
         },
         {
             text = _("Check for plugin update"),
@@ -2182,6 +2774,8 @@ function M.showSourceDialog(browser)
 end
 
 function M.showLibrary(browser)
+    -- the window these screens live in (the exit question closes it)
+    M._browser = browser
     browser:navigateForward(_("Library & assets"), buildLibraryItems(browser))
 end
 
