@@ -58,6 +58,101 @@ function M.versionNewer(candidate, current)
     return c2 > u2
 end
 
+-- ---------------------------------------------------------------------
+-- A book's version. Every book says which build made it: on its title
+-- page and in its package file (the "generator" line). A book keeps its
+-- version until it changes: a publish keeps the published file of a book
+-- whose content is the same, so the catalog names a version per book,
+-- and a newer version on the server means a changed book.
+-- ---------------------------------------------------------------------
+
+--- Pure: the version a book carries, from its package file's text.
+function M.versionFromOpf(opf)
+    if type(opf) ~= "string" then return nil end
+    local v = opf:match('<meta name="generator" content="quran%-ebook ([^"]*)"')
+    v = v and v:match("^%s*(.-)%s*$")
+    return (v and v ~= "") and v or nil
+end
+
+--- Pure: a version as a reader is shown it, without the part after "+"
+--- (the commit and the day of a build between two releases).
+function M.shownVersion(v)
+    if type(v) ~= "string" or v == "" then return nil end
+    local shown = v:match("^([^+]*)")
+    return (shown ~= "") and shown or nil
+end
+
+-- A book version as a list of numbers that sorts the way versions do:
+-- 1.0.0.dev3 < 1.0.0a1 < 1.0.0b1 < 1.0.0b2.dev3 < 1.0.0b2 < 1.0.0rc1
+-- < 1.0.0 < 1.0.1.dev1. nil for a text that is no such version.
+local STAGE_RANK = { a = 1, b = 2, rc = 3 }
+local function versionKey(v)
+    v = M.shownVersion(v)
+    if not v then return nil end
+    local base, rest = v:match("^(%d+%.%d+%.?%d*)(.*)$")
+    if not base then return nil end
+    local key = {}
+    for n in base:gmatch("%d+") do key[#key + 1] = tonumber(n) end
+    while #key < 3 do key[#key + 1] = 0 end
+    local stage, stage_n = rest:match("^(%a+)(%d+)")
+    local dev = rest:match("%.dev(%d+)$")
+    local tail = rest
+    if stage then
+        if not STAGE_RANK[stage] then return nil end
+        tail = tail:gsub("^%a+%d+", "", 1)
+    end
+    if dev then tail = tail:gsub("%.dev%d+$", "", 1) end
+    if tail ~= "" then return nil end
+    key[4] = stage and STAGE_RANK[stage] or (dev and 0 or 4)
+    key[5] = tonumber(stage_n) or 0
+    key[6] = dev and 0 or 1
+    key[7] = tonumber(dev) or 0
+    return key
+end
+
+--- Pure: is the book version `candidate` newer than `current`? true or
+--- false; nil when one of them is missing or cannot be read as a version
+--- (then nothing is concluded from the versions).
+function M.bookVersionNewer(candidate, current)
+    local a, b = versionKey(candidate), versionKey(current)
+    if not a or not b then return nil end
+    for i = 1, 7 do
+        if a[i] ~= b[i] then return a[i] > b[i] end
+    end
+    return false
+end
+
+--- Pure: the right-hand text of a book's row in My books. Its version;
+--- with an update, both versions, or only the new one where both would
+--- be too long for a row; the sign alone where no version names it (a
+--- renamed edition, another build of the same version).
+function M.bookVersionLabel(installed, server, flagged)
+    local have, want = M.shownVersion(installed), M.shownVersion(server)
+    if flagged then
+        if have and want and have ~= want then
+            local both = "v" .. have .. " \226\134\146 v" .. want      -- →
+            return (#both <= 24) and both or ("\226\134\146 v" .. want)
+        end
+        return "\226\154\160"   -- ⚠
+    end
+    return have and ("v" .. have) or nil
+end
+
+--- Pure: the version lines of a book's window (one thought per line).
+function M.bookVersionLines(installed, server, on_device)
+    local have, want = M.shownVersion(installed), M.shownVersion(server)
+    if not on_device then
+        return want and { _("Version:") .. " v" .. want } or {}
+    end
+    if have and want and have ~= want then
+        local older = M.bookVersionNewer(server, installed) == false
+        return { _("On this device:") .. " v" .. have,
+            _("On the server:") .. " v" .. want .. (older and (" " .. _("(older)")) or "") }
+    end
+    if have then return { _("Version:") .. " v" .. have } end
+    return want and { _("On the server:") .. " v" .. want } or {}
+end
+
 -- Merge the manifest's dict list with what is on disk and what this
 -- manager previously recorded. installed_map: {name -> dir holding the
 -- .ifo}; recorded: {name -> {version = "1.1"}} (nil for dicts installed
@@ -1808,10 +1903,10 @@ end
 -- Download / Download again · Delete · Close. Update actions share the
 -- library check's state (renamed = catalog old_filename · content = the
 -- last check's sha mismatches) and run IN PLACE, with the G3 silent
--- sidecar migration on renames. VERSION-READY: the title shows the
--- catalog's `version` when present (production packaging stamps the
--- release tag there); until installed-version records exist for books,
--- update detection stays filename + sha256.
+-- sidecar migration on renames. Since 2026-12-02 the window names the
+-- book's version: the file's own (read from the file, no record needed)
+-- and the server's where they differ; a newer version on the server is
+-- an update without a check (a book keeps its version until it changes).
 -- v = catalog variant (nil for an unrecognized file); opts = installed
 -- dir string (legacy Get-books call) or { rec = inventory rec,
 -- refresh = fn } from My books.
@@ -1852,8 +1947,13 @@ function M.showBookDialog(browser, v, opts)
     -- Update state, shared with the My-books ⚠ markers
     local renamed = installed and v and v.old_filename == filename
         and v.filename ~= filename or false
-    local content = (installed and filename and v and M._content_updates
-        and M._content_updates[filename]) and true or false
+    -- the file's own version, and the server's: a newer one there is an
+    -- update without any check; a check finds another build of the same
+    local have_version = installed and ((rec and rec.version) or M.bookVersionOf(path)) or nil
+    local want_version = v and v.version or nil
+    local content = (installed and filename and v
+        and ((M._content_updates and M._content_updates[filename])
+            or M.bookVersionNewer(want_version, have_version) == true)) and true or false
     new_present = renamed and new_present or false
 
     local title = (rec and rec.title)
@@ -1907,8 +2007,10 @@ function M.showBookDialog(browser, v, opts)
             end,
         }})
     elseif content then
+        local to_version = M.shownVersion(want_version)
         table.insert(rows, {{
-            text = _("Update") .. " (" .. M.friendlySize(v.size) .. ")",
+            text = (to_version and (_("Update to") .. " v" .. to_version) or _("Update"))
+                .. " (" .. M.friendlySize(v.size) .. ")",
             callback = function()
                 UIManager:show(ConfirmBox:new{
                     text = title .. "\n\n" .. _("An updated build is available")
@@ -1973,9 +2075,9 @@ function M.showBookDialog(browser, v, opts)
 
     local status_line = v and v.status and v.status ~= "stable"
         and (" · " .. v.status) or ""
-    -- VERSION-READY: shown as soon as the catalog stamps one.
-    local ver_line = v and v.version
-        and ("\n" .. _("Version:") .. " " .. tostring(v.version)) or ""
+    -- the version: the file's own, and the server's where they differ
+    local ver_lines = M.bookVersionLines(have_version, want_version, installed)
+    local ver_line = (#ver_lines > 0) and ("\n" .. table.concat(ver_lines, "\n")) or ""
     local state_line = renamed
         and ("\n\226\154\160 " .. _("Renamed edition available"))   -- ⚠
         or (content and ("\n\226\154\160 " .. _("Update available")) or "")
@@ -2348,6 +2450,59 @@ end
 -- display lines + outdated status. installed = the folder's filename->dir
 -- set (to see whether the up-to-date twin is already present). variants/
 -- langs may be nil (offline): the row degrades to a filename title.
+-- The version of a book file, read from the file itself: one small read
+-- (its package file). Kept for the session by the file's size and time,
+-- so a list that is drawn again reads nothing. nil for a file that
+-- cannot be read or says no version.
+M._book_versions = {}
+function M.bookVersionOf(path)
+    if type(path) ~= "string" then return nil end
+    local lfs = require("libs/libkoreader-lfs")
+    local size, mtime = lfs.attributes(path, "size"), lfs.attributes(path, "modification")
+    if not size then return nil end
+    local kept = M._book_versions[path]
+    if kept and kept.size == size and kept.mtime == mtime then return kept.version or nil end
+    local version, arc
+    pcall(function()
+        local Archiver = require("ffi/archiver")
+        arc = Archiver.Reader:new()
+        if not arc:open(path) then
+            arc = nil
+            return
+        end
+        -- KOReader's reader knows an entry only once it has walked to it:
+        -- walk until the package file (our books: OEBPS/package.opf; any
+        -- other book: the one its container names)
+        local opf, named
+        for entry in arc:iterate() do
+            if entry.path == "OEBPS/package.opf" or (named and entry.path == named) then
+                opf = arc:extractToMemory(entry.path)
+                break
+            elseif entry.path == "META-INF/container.xml" then
+                local container = arc:extractToMemory(entry.path)
+                named = type(container) == "string"
+                    and container:match('full%-path%s*=%s*"([^"]+)"') or nil
+            end
+        end
+        -- a package file that lies before its container: go back for it
+        if not opf and named then opf = arc:extractToMemory(named) end
+        version = M.versionFromOpf(opf)
+    end)
+    if arc then pcall(function() arc:close() end) end
+    M._book_versions[path] = { size = size, mtime = mtime, version = version or false }
+    return version
+end
+
+--- Pure: has this book of the inventory an update? A renamed edition, a
+--- newer version on the server, or another checksum found by a check.
+function M.bookFlagged(r)
+    if not r then return false end
+    if r.outdated then return true end
+    if not r.variant then return false end
+    return (r.newer
+        or (M._content_updates and M._content_updates[r.filename])) and true or false
+end
+
 function M.classifyBook(filename, installed, variants, langs)
     local v = variants and M.matchVariantForFile(variants, filename) or nil
     local rec = { filename = filename, variant = v }
@@ -2390,6 +2545,12 @@ function M.bookInventory(quran, catalog)
         -- otherwise miss last-opened + progress (owner API review 2026-07-22).
         local raw = dir .. "/" .. filename
         rec.path = ffiutil.realpath(raw) or raw
+        if rec.variant and rec.variant.version then
+            -- the catalog names versions: the file's own is read, and a
+            -- newer one on the server is an update, known at once
+            rec.version = M.bookVersionOf(rec.path)
+            rec.newer = M.bookVersionNewer(rec.variant.version, rec.version) == true
+        end
         rec.last_opened = times[rec.path]
         rec.percent = bookProgress(rec.path)
         recs[#recs + 1] = rec
@@ -2422,19 +2583,30 @@ end
 M._content_updates = nil
 
 --- Pure classification for the library-wide check: bookInventory recs +
--- a hash function -> { renamed = {recs}, content = {recs} }.
--- VERSION-READY: when production packaging stamps catalog `version`
--- (release tags) AND books gain installed-version records, version
--- compare slots in here beside the sha path.
+-- a hash function -> { renamed = {recs}, content = {recs}, ahead = n }.
+-- Where the catalog names versions, the versions decide first: a newer
+-- one on the server is an update (the file is not read), a newer file
+-- than the server's is left alone (counted in `ahead`). The checksum
+-- decides for the same version and where there is none to compare.
 function M.updatePlan(recs, sha_of)
     local plan = { renamed = {}, content = {} }
     for _i, r in ipairs(recs) do
         if r.outdated then
             table.insert(plan.renamed, r)
         elseif r.variant and r.variant.sha256 then
-            local sha = sha_of(r)
-            if sha and sha ~= r.variant.sha256 then
+            local newer = M.bookVersionNewer(r.variant.version, r.version)
+            if newer == true then
+                -- the server's version is newer: no need to read the file
                 table.insert(plan.content, r)
+            elseif newer == false and r.version ~= r.variant.version then
+                -- this file is a newer build than the server's: left alone
+                plan.ahead = (plan.ahead or 0) + 1
+            else
+                -- the same version, or none to compare: the checksum says
+                local sha = sha_of(r)
+                if sha and sha ~= r.variant.sha256 then
+                    table.insert(plan.content, r)
+                end
             end
         end
     end
@@ -2500,13 +2672,14 @@ function M.myBooksItems(browser)
     -- at build time, content updates only after a session check — the
     -- banner names which it is showing, so its number never silently
     -- disagrees with the check's (owner 2026-07-26).
-    local function isFlagged(r)
-        return r.outdated
-            or (M._content_updates and M._content_updates[r.filename]
-                and r.variant ~= nil)
+    local isFlagged = M.bookFlagged
+    local flagged, renamed_only = 0, true
+    for _i, r in ipairs(recs) do
+        if isFlagged(r) then
+            flagged = flagged + 1
+            if not r.outdated then renamed_only = false end
+        end
     end
-    local flagged = 0
-    for _i, r in ipairs(recs) do if isFlagged(r) then flagged = flagged + 1 end end
     if flagged > 0 then
         -- one tap for all of them (2026-12-01: after a test publish every
         -- book is flagged, and updating them one by one is a chore)
@@ -2515,8 +2688,7 @@ function M.myBooksItems(browser)
             mandatory = tostring(flagged),
             callback = function() M.updateAllBooks(browser) end,
         })
-        local label = M._content_updates and _("Updates available")
-            or _("Renamed editions")
+        local label = renamed_only and _("Renamed editions") or _("Updates available")
         table.insert(items, {
             text = "\226\154\160 " .. label .. ": " .. flagged,  -- ⚠
             dim = true,
@@ -2528,7 +2700,8 @@ function M.myBooksItems(browser)
     for _i, r in ipairs(recs) do
         table.insert(items, {
             text = r.title,       -- the canonical dot-joined title (wraps if long)
-            mandatory = isFlagged(r) and "\226\154\160" or nil,   -- ⚠ = update available
+            -- its version; with an update, both versions (or the sign)
+            mandatory = M.bookVersionLabel(r.version, r.variant and r.variant.version, isFlagged(r)),
             -- Owner 2026-07-26: tap opens the unified book dialog (Open ·
             -- Update · Download again · Delete), not the book directly;
             -- Open is its first button.
@@ -2632,8 +2805,9 @@ local function contentJobs(man)
     return jobs, has_dict
 end
 
+-- a flagged book that the catalog knows: one that can be updated
 local function isFlaggedBook(r)
-    return (r.outdated or (M._content_updates and M._content_updates[r.filename])) and r.variant ~= nil
+    return M.bookFlagged(r) and r.variant ~= nil
 end
 
 local function bookJobs(recs)

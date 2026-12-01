@@ -2223,10 +2223,26 @@ do
         "bookdlg: Download again for an installed book")
     eq(btexts():find("Delete", 1, true) ~= nil, true,
         "bookdlg: Delete for an installed book")
-    eq(dlg.title:find("Version: 0.11.0", 1, true) ~= nil, true,
-        "bookdlg: version line rendered when the catalog carries one (tag-ready)")
+    eq(dlg.title:find("On the server: v0.11.0", 1, true) ~= nil, true,
+        "bookdlg: the server's version is named (the file here says none)")
+    eq(btexts():find("Update to v0.11.0 (", 1, true) ~= nil, true,
+        "bookdlg: the Update row names the version it leads to")
     eq(dlg.title:find("Update available", 1, true) ~= nil, true,
         "bookdlg: ⚠ state line for a content update")
+    -- the file's own version beside it, and the update offered without a check
+    local saved_flags = QAS._content_updates
+    QAS._content_updates = nil
+    QAS.showBookDialog(fake, vA, { rec = { filename = "a.epub", title = "A", path = "/d/a.epub",
+        dir = "/d", variant = vA, version = "0.10.0", newer = true } })
+    eq(dlg.title:find("On this device: v0.10.0\nOn the server: v0.11.0", 1, true) ~= nil, true,
+        "bookdlg: both versions, each on its line")
+    eq(btexts():find("Update to v0.11.0 (", 1, true) ~= nil, true,
+        "bookdlg: a newer version on the server is offered without a check")
+    QAS.showBookDialog(fake, vA, { rec = { filename = "a.epub", title = "A", path = "/d/a.epub",
+        dir = "/d", variant = vA, version = "0.11.0" } })
+    eq(dlg.title:find("Version: v0.11.0", 1, true) ~= nil and btexts():find("Update", 1, true) == nil, true,
+        "bookdlg: the server's own version: one line, no Update row")
+    QAS._content_updates = saved_flags
     -- renamed rec: the Update row goes down the renamed-edition route
     local vB = { filename = "new.epub", old_filename = "old.epub", size = 7,
         axes = { translation = { name = "B", language = "en" }, layout_label = "L" } }
@@ -2281,6 +2297,148 @@ do
     package.loaded["ui/widget/buttondialog"] = nil
     QAS.bookInventory, QAS._catalog, QAS._content_updates =
         saved_inv, saved_cat, saved_cu
+end
+
+-- 2026-12-02: a book's version. A book keeps its version until it changes,
+-- the catalog names a version per book, and the plugin reads a file's own
+-- version from the file (the maintainer: "the plugin might as well show
+-- the versions now ... we are building the final version here").
+do
+    local opf = '<metadata>\n    <meta property="quran:status">stable</meta>\n'
+        .. '    <meta property="dcterms:modified">2026-11-19T15:01:54Z</meta>\n'
+        .. '    <meta name="generator" content="quran-ebook 0.10.1.dev235+gb575ce6"/>\n</metadata>'
+    eq(QAS.versionFromOpf(opf), "0.10.1.dev235+gb575ce6", "bookver: the version is read from the package file's generator line")
+    eq(QAS.versionFromOpf('<meta name="generator" content="quran-ebook 0.10.0"/>'), "0.10.0", "bookver: a book of a release")
+    eq(QAS.versionFromOpf('<meta name="generator" content="calibre 7.0"/>'), nil, "bookver: another maker's book has none")
+    eq(QAS.versionFromOpf(nil), nil, "bookver: no package file, no version")
+    eq(QAS.shownVersion("0.10.1.dev235+gb575ce6"), "0.10.1.dev235", "bookver: shown without the part after +")
+    eq(QAS.shownVersion("1.0.0"), "1.0.0", "bookver: a release version is shown as it is")
+    eq(QAS.shownVersion(nil), nil, "bookver: nothing to show for no version")
+
+    -- the order of versions
+    local order = { "0.10.0", "0.10.1.dev235+gb575ce6", "0.10.1.dev240+g1234567", "1.0.0.dev3", "1.0.0a1",
+        "1.0.0b1", "1.0.0b2.dev3+gabc", "1.0.0b2", "1.0.0rc1", "1.0.0", "1.0.1.dev1+gabc", "1.0.1", "1.10.0" }
+    local ordered = true
+    for i = 1, #order - 1 do
+        if QAS.bookVersionNewer(order[i + 1], order[i]) ~= true
+            or QAS.bookVersionNewer(order[i], order[i + 1]) ~= false then
+            ordered = false
+            print("  not in order: " .. order[i] .. " < " .. order[i + 1])
+        end
+    end
+    eq(ordered, true, "bookver: thirteen versions in their order (dev, a, b, rc, release; 1.10 after 1.9)")
+    eq(QAS.bookVersionNewer("1.0.0", "1.0.0"), false, "bookver: the same version is not newer")
+    eq(QAS.bookVersionNewer("0.10.1.dev235+gaaa", "0.10.1.dev235+gbbb"), false, "bookver: the part after + does not count")
+    eq(QAS.bookVersionNewer("1.0.0", nil), nil, "bookver: no version on one side: nothing is concluded")
+    eq(QAS.bookVersionNewer(nil, "1.0.0"), nil, "bookver: nor on the other")
+    eq(QAS.bookVersionNewer("dev", "1.0.0"), nil, "bookver: a text that is no version: nothing is concluded")
+    eq(QAS.bookVersionNewer("1.0.0x1", "1.0.0"), nil, "bookver: an unknown stage: nothing is concluded")
+
+    -- a row's right-hand text
+    eq(QAS.bookVersionLabel("1.0.0", "1.0.0", false), "v1.0.0", "bookver: a row shows the book's version")
+    eq(QAS.bookVersionLabel("1.0.0", "1.0.1", true), "v1.0.0 \226\134\146 v1.0.1", "bookver: with an update, both versions")
+    eq(QAS.bookVersionLabel("0.10.1.dev235+ga", "0.10.1.dev240+gb", true), "\226\134\146 v0.10.1.dev240",
+        "bookver: where both would be too long for a row, the new one")
+    eq(QAS.bookVersionLabel("1.0.0", "1.0.0", true), "\226\154\160", "bookver: another build of the same version shows the sign")
+    eq(QAS.bookVersionLabel(nil, "1.0.0", true), "\226\154\160", "bookver: an update without a version to name shows the sign")
+    eq(QAS.bookVersionLabel(nil, nil, false), nil, "bookver: no version, no text")
+    eq(QAS.bookVersionLabel("0.10.1.dev235+ga", nil, false), "v0.10.1.dev235", "bookver: a file's version is shown without a catalog too")
+
+    -- the window's lines
+    local function lines(a, b, c) return table.concat(QAS.bookVersionLines(a, b, c), " | ") end
+    eq(lines("1.0.0", "1.0.0", true), "Version: v1.0.0", "bookver: window: one line when the file is the server's version")
+    eq(lines("1.0.0", "1.0.1", true), "On this device: v1.0.0 | On the server: v1.0.1", "bookver: window: both when they differ")
+    eq(lines("1.0.1", "1.0.0", true), "On this device: v1.0.1 | On the server: v1.0.0 (older)", "bookver: window: a newer file says so")
+    eq(lines(nil, "1.0.1", false), "Version: v1.0.1", "bookver: window: a book not on the device shows the server's")
+    eq(lines(nil, "1.0.1", true), "On the server: v1.0.1", "bookver: window: a file without a version shows the server's")
+    eq(lines("0.10.0", nil, true), "Version: v0.10.0", "bookver: window: a file outside the catalog shows its own")
+    eq(lines(nil, nil, true), "", "bookver: window: nothing to say without versions")
+    for _i, line in ipairs(QAS.bookVersionLines("0.10.1.dev235+gaaaaaaa", "0.10.1.dev1240+gbbbbbbb", true)) do
+        eq(#line <= 41, true, "bookver: window: a line keeps its line (" .. #line .. ": " .. line .. ")")
+    end
+    for _i, line in ipairs(QAS.bookVersionLines("1.0.1.dev1240+gbbbbbbb", "0.10.1.dev235+gaaaaaaa", true)) do
+        eq(#line <= 41, true, "bookver: window: a line keeps its line (" .. #line .. ": " .. line .. ")")
+    end
+
+    -- the plan of a check: versions first, the checksum where they say nothing
+    local hashed = {}
+    local recs = {
+        { filename = "newer_on_server.epub", version = "1.0.0", variant = { sha256 = "s1", version = "1.0.1" } },
+        { filename = "newer_here.epub", version = "1.0.2.dev3+gabc", variant = { sha256 = "s2", version = "1.0.1" } },
+        { filename = "same_version_same_file.epub", version = "1.0.1", variant = { sha256 = "s3", version = "1.0.1" } },
+        { filename = "same_version_other_file.epub", version = "1.0.1", variant = { sha256 = "s4", version = "1.0.1" } },
+        { filename = "no_version_in_file.epub", variant = { sha256 = "s5", version = "1.0.1" } },
+        { filename = "no_version_in_catalog.epub", version = "1.0.0", variant = { sha256 = "s6" } },
+        { filename = "renamed.epub", outdated = true, version = "0.10.0", variant = { sha256 = "s7", version = "1.0.1" } },
+    }
+    local plan = QAS.updatePlan(recs, function(r)
+        hashed[r.filename] = true
+        return ({ ["same_version_same_file.epub"] = "s3", ["same_version_other_file.epub"] = "OTHER",
+            ["no_version_in_file.epub"] = "OTHER", ["no_version_in_catalog.epub"] = "s6" })[r.filename]
+    end)
+    local got = {}
+    for _i, r in ipairs(plan.content) do got[#got + 1] = r.filename end
+    table.sort(got)
+    eq(table.concat(got, ","), "newer_on_server.epub,no_version_in_file.epub,same_version_other_file.epub",
+        "bookver: plan: a newer version on the server, and another checksum where the versions say nothing")
+    eq(hashed["newer_on_server.epub"], nil, "bookver: plan: a newer version needs no reading of the file")
+    eq(hashed["newer_here.epub"], nil, "bookver: plan: a newer file than the server's is not read")
+    eq(plan.ahead, 1, "bookver: plan: and is left alone, counted")
+    eq(hashed["same_version_same_file.epub"] and hashed["no_version_in_catalog.epub"], true,
+        "bookver: plan: the same version, or none in the catalog: the checksum decides")
+    eq(#plan.renamed, 1, "bookver: plan: a renamed edition stays a renamed edition")
+
+    -- one flag for the list, the window and the jobs
+    local saved_cu = QAS._content_updates
+    QAS._content_updates = nil
+    eq(QAS.bookFlagged({ filename = "a.epub", variant = {}, newer = true }), true, "bookver: flagged by a newer version, before any check")
+    eq(QAS.bookFlagged({ filename = "a.epub", variant = {} }), false, "bookver: not flagged without a sign of an update")
+    eq(QAS.bookFlagged({ filename = "a.epub", outdated = true }), true, "bookver: a renamed edition is flagged")
+    QAS._content_updates = { ["a.epub"] = true }
+    eq(QAS.bookFlagged({ filename = "a.epub", variant = {} }), true, "bookver: flagged by a check's checksum")
+    eq(QAS.bookFlagged({ filename = "a.epub" }), false, "bookver: a file the catalog does not know is not flagged by it")
+    QAS._content_updates = nil
+
+    -- My books: versions in the rows, an update known at once
+    local saved_inv, saved_cat = QAS.bookInventory, QAS._catalog
+    QAS.bookInventory = function()
+        return {
+            { title = "Current", filename = "c.epub", path = "/d/c.epub", version = "1.0.1",
+              variant = { version = "1.0.1", sha256 = "x" } },
+            { title = "Behind", filename = "b.epub", path = "/d/b.epub", version = "1.0.0", newer = true,
+              variant = { version = "1.0.1", sha256 = "y" } },
+            { title = "Elsewhere", filename = "e.epub", path = "/d/e.epub" },
+        }
+    end
+    QAS._catalog = { variants = {} }
+    local fake = { quran = {}, refreshScreen = function() end,
+        closeThen = function(_, fn) return function() fn() end end }
+    local items, by = QAS.myBooksItems(fake), {}
+    for _i, it in ipairs(items) do by[it.text] = it end
+    eq(by["Current"].mandatory, "v1.0.1", "bookver: My books: a current book shows its version")
+    eq(by["Behind"].mandatory, "v1.0.0 \226\134\146 v1.0.1", "bookver: My books: a book behind shows both, with no check run")
+    eq(by["Elsewhere"].mandatory, nil, "bookver: My books: a file without a version shows none")
+    eq(by["Update all"] ~= nil and by["Update all"].mandatory, "1", "bookver: My books: and Update all counts it")
+    local banner
+    for _i, it in ipairs(items) do
+        if it.text:find("Updates available: 1", 1, true) then banner = it end
+    end
+    eq(banner ~= nil, true, "bookver: My books: the banner says updates, not renamed editions")
+    QAS.bookInventory, QAS._catalog, QAS._content_updates = saved_inv, saved_cat, saved_cu
+
+    -- the shape of the code that keeps it so
+    local src = io.open(PLUGIN_DIR .. "/quran_assets.lua"):read("*a")
+    local inv = src:match("\nfunction M%.bookInventory%(quran, catalog%).-\nend\n") or ""
+    eq(inv:find("if rec.variant and rec.variant.version then", 1, true) ~= nil, true,
+        "bookver: a book file is opened for its version only when the catalog names versions")
+    local reader = src:match("\nfunction M%.bookVersionOf%(path%).-\nend\n") or ""
+    eq(reader:find("kept.size == size and kept.mtime == mtime", 1, true) ~= nil, true,
+        "bookver: a file's version is read once, until the file changes")
+    local window = src:match("\nfunction M%.showBookDialog%(browser, v, opts%).-\nend\n") or ""
+    eq(window:find("M.bookVersionLines(have_version, want_version, installed)", 1, true) ~= nil, true,
+        "bookver: the book's window names the versions")
+    eq(window:find("M.bookVersionNewer(want_version, have_version) == true", 1, true) ~= nil, true,
+        "bookver: and offers the update for a newer version without a check")
 end
 
 -- Disk-persisted catalog cache (owner 2026-07-22): fetched once, then every
