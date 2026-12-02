@@ -10648,7 +10648,8 @@ do
         N.q = N.mk(1, 1, { state = "ok" }, { on = true, visible = 2 })
         N.st, N.can = QS.notesState(N.q)
         eq(N.st == "in" and N.can == false, true, "setup-notes: the same with two pages on the screen")
-        -- KOReader's own event leaves its page caches as they were: the
+        -- KOReader's own event leaves its page caches as they were until
+        -- KOReader opens the book again by itself: for that time the
         -- switch says one thing, the status bar another
         newSession()
         N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = false, hidden = true })
@@ -10791,8 +10792,9 @@ do
         eq(QS.setupState(N.q), false, "again: in scroll view the notes are not offered (the switch hides nothing there)")
         N.q.ui.view.view_mode = "page"
         N.q.ui.rolling.hide_nonlinear_flows = true
-        -- KOReader's own row used in the open book: the switch says one
-        -- thing, KOReader's page caches (and so its status bar) another
+        -- KOReader's own row used in the open book: until KOReader's own
+        -- reload the switch says one thing, its page caches (and so its
+        -- status bar) another
         N.r0, N.cl0 = N.c.reloaded, N.closed
         N.q.stale(false)      -- the switch on, the notes still counted
         eq(N.notes.text_func(), "This book's notes: inside the page count",

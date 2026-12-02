@@ -100,19 +100,30 @@ happens before the book is loaded, so the book is laid out once. The notes
 stay reachable through a note's mark and through their entry in the
 contents list. A switch the book already has saved (every book KOReader
 has opened has one) is never touched.
-In an OPEN book the plugin never sends KOReader's own event for the
+In an OPEN book the plugin does not send KOReader's own event for the
 switch (ToggleHideNonlinear). That event starts a new layout of the book,
-and in KOReader's default mode of partial renderings it leaves KOReader's
-own page caches as they were. Measured in the real app (the stable release
-2026.07.1 and a newer build), both ways: the status bar keeps the old page
-count until the book is opened again, whichever way the switch went; a
-page turn at the end of the last surah follows at once when the switch
-went off, and still goes on into the notes when it went on. So the switch
-of an open book is changed in one
-way only: it is saved (in KOReader's page-turning module, which writes
+and in KOReader's default mode of partial renderings KOReader goes through
+steps of its own (ReaderRolling's rerendering automation): the part on
+the screen is laid out at once; once its menus are closed the whole book
+is laid out in a background process; and when the reader has been idle
+for some seconds KOReader opens the book again by itself. Until that
+reload the document's page caches are as they were. Measured in the real
+app (the stable release 2026.07.1 and a newer build), both ways: for that
+time the status bar keeps the old page count, whichever way the switch
+went; a page turn at the end of the last surah follows at once when the
+switch went off, and still goes on into the notes when it went on; after
+KOReader's own reload (8 to 9 seconds after the event on a fast machine;
+the background layout takes as long as a first opening of the book)
+everything agrees. That is a passing state, as KOReader means it, not a
+fault of KOReader's. The plugin takes the short way to the same end: the
+switch is saved (in KOReader's page-turning module, which writes
 its value when the book closes, and in the book's settings) and the book
-is opened again; the opening reads the switch before it lays the book
-out, and everything agrees. The check after loading does that only where
+is opened again at once; the opening reads the switch before it lays the
+book out, and the row, the status bar and the page turns agree as soon as
+the book is back. The price: the layout is waited for, as with the style's
+row, where KOReader's own way lets the reader go on reading meanwhile
+with a page count that is not yet right. The check after loading does
+that only where
 it opens the book again anyway (the style off); otherwise a book the
 plugin cannot recognise early keeps its notes as they are. The Setup row
 and "Set this book up again" do it on the reader's tap. KOReader hides
@@ -120,9 +131,10 @@ such a part only in page view with one page on the screen. The Setup row
 therefore says what KOReader does at this moment (its page caches hide
 the part or they do not: what the status bar counts), not what the switch
 says: in scroll view the notes are inside the page count whatever the
-switch says, and after KOReader's own menu row was used in the open book
-the row still agrees with the status bar. A tap then saves the wanted
-state and opens the book again, after which everything agrees.
+switch says, and in the passing state after KOReader's own menu row was
+used in the open book the row still agrees with the status bar. A tap
+then saves the wanted state and opens the book again, after which
+everything agrees.
 
 The page numbers of the print (2026-12-02). Our books carry the pages of
 their printed mushaf; KOReader calls them "Stable page numbers" and has two
@@ -1034,8 +1046,9 @@ end
 --- is in the document's page caches (CreDocument:hasHiddenFlows), built at
 --- an opening and at a change of view: the status bar and the page turns
 --- follow those, so `hidden` is what the reader sees. It differs from the
---- switch in a view where the switch takes no effect, and after KOReader's
---- own event for the switch in an open book (see the head of this file).
+--- switch in a view where the switch takes no effect, and for a time after
+--- KOReader's own event for the switch in an open book (see the head of
+--- this file).
 local function notesNow(ui)
     local doc, rolling = ui and ui.document, ui and ui.rolling
     if not (type(doc) == "table" and type(rolling) == "table"
@@ -1123,8 +1136,8 @@ end
 --- KOReader's own event for the switch is not used: see the head of this
 --- file.
 --- "So already" needs both the switch and what KOReader does at this
---- moment: after KOReader's own event the two differ, and the opening
---- brings them together.
+--- moment: after KOReader's own event the two differ until KOReader's own
+--- reload, and the opening brings them together at once.
 --- @return "reopening"; "saved" when the book cannot be opened again from
 --- here, or when the switch takes no effect in this view (the switch then
 --- holds from the next opening); "same" when it is so already; false when
