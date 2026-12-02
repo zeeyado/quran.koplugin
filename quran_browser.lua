@@ -227,8 +227,10 @@ end
 -- ---------------------------------------------------------------------
 
 -- Go to a resolved page (with a location-stack entry so the device's
--- back gesture returns to the previous position).
-function Browser:gotoPage(page)
+-- back gesture returns to the previous position). ref: the anchor that
+-- resolved to the page, when there is one: the landing then shows the
+-- mark beside its line (actions.landOnAnchor).
+function Browser:gotoPage(page, ref)
     local quran = self.quran
     if not page then
         notifyWarn(_("Could not locate that position in this book."))
@@ -238,7 +240,12 @@ function Browser:gotoPage(page)
     if quran.ui and quran.ui.link and quran.ui.link.addCurrentLocationToStack then
         quran.ui.link:addCurrentLocationToStack()
     end
+    -- closing the window lets go of the actions module: take it first
+    local actions = self.actions
     self:close()
+    if ref and actions and actions.landOnAnchor and actions.landOnAnchor(quran, ref, page) then
+        return
+    end
     quran.ui:handleEvent(Event:new("GotoPage", page))
 end
 
@@ -262,16 +269,16 @@ function Browser:gotoAyah(surah, ayah)
         end
         return
     end
-    local page
+    local ref, page
     if ayah and ayah > 1 then
         local conv = self.actions.anchorConvention
             and self.actions.anchorConvention(self.quran) or "end"
-        page = self.actions.resolveAnchorPage(self.quran, surah,
+        ref, page = self.actions.resolveAnchorRef(self.quran, surah,
             conv == "start" and ayah or (ayah - 1))
     else
-        page = self.actions.resolveAnchorPage(self.quran, surah, nil)
+        ref, page = self.actions.resolveAnchorRef(self.quran, surah, nil)
     end
-    self:gotoPage(page)
+    self:gotoPage(page, ref)
 end
 
 -- ---------------------------------------------------------------------

@@ -1180,9 +1180,9 @@ package.loaded["ui/event"] = nil
 local jump_log = {}
 local QA_start = setmetatable({
     anchorConvention = function() return "start" end,
-    resolveAnchorPage = function(_q, js, ja)
+    resolveAnchorRef = function(_q, js, ja)
         table.insert(jump_log, js .. ":" .. tostring(ja))
-        return 99
+        return "#the-anchor", 99
     end,
 }, { __index = QA })
 local bq_jump = {
@@ -1208,9 +1208,9 @@ _shown.item_table[2].callback()          -- Go to this ayah
 eq(jump_log[1], "77:33", "uap-goto: start-anchored book resolves anchor A")
 local QA_end = setmetatable({
     anchorConvention = function() return "end" end,
-    resolveAnchorPage = function(_q, js, ja)
+    resolveAnchorRef = function(_q, js, ja)
         table.insert(jump_log, js .. ":" .. tostring(ja))
-        return 99
+        return "#the-anchor", 99
     end,
 }, { __index = QA })
 QB.show(bq_jump, QA_end)
@@ -2443,8 +2443,8 @@ end
 
 -- Disk-persisted catalog cache (owner 2026-07-22): fetched once, then every
 -- session shows full titles with NO re-fetch. cachedCatalog = session -> disk
--- -> nil; Refresh (clearAssetCache) drops it. Exercised against the in-memory
--- LuaSettings stand-in.
+-- -> nil; clearAssetCache drops it (no row of the Library calls that since
+-- 2026-12-02). Exercised against the in-memory LuaSettings stand-in.
 do
     QAS._catalog = nil
     QAS.clearAssetCache()
@@ -2457,7 +2457,7 @@ do
         "cache: cachedCatalog reads the persisted catalog with no network")
     QAS.clearAssetCache()
     QAS._catalog = nil
-    eq(QAS.cachedCatalog(), nil, "cache: Refresh (clearAssetCache) drops the persisted catalog")
+    eq(QAS.cachedCatalog(), nil, "cache: clearing drops the persisted catalog")
     QAS._catalog = nil
 
     -- 2026-12-01: a reader never refreshes by hand. A kept list has the
@@ -2486,10 +2486,10 @@ do
     eq(QAS.mayRetryList(5000, 4000), true, "lists: a clock that went back does not stop a try")
 
     local src = io.open(PLUGIN_DIR .. "/quran_assets.lua"):read("*a")
-    local fetcher = src:match("\nlocal function ensureFetched%(cache_key, url, label, cb, force%).-\nend\n") or ""
+    local fetcher = src:match("\nlocal function ensureFetched%(cache_key, url, label, cb, force, quiet%).-\nend\n") or ""
     eq(fetcher:find("and M.mayRetryList(M[cache_key .. \"_tried\"]) and connected()", 1, true) ~= nil, true,
         "lists: by itself only when the device is connected already (never a Wi-Fi question)")
-    eq(fetcher:find("if by_itself then return cb(have) end", 1, true) ~= nil, true,
+    eq(fetcher:find("if by_itself or quiet then return cb(have) end", 1, true) ~= nil, true,
         "lists: a try nobody asked for fails without a note, and the list in hand is shown")
     local plugin_check = src:match("\nfunction M%.checkPluginUpdate%(browser%).-\nend\n") or ""
     eq(plugin_check:find("\n    end, true)\nend\n", 1, true) ~= nil, true,
@@ -2500,7 +2500,36 @@ do
         "lists: so does the check of everything, and the screens then show its list")
     local my_books = src:match("\nfunction M%.myBooksItems%(browser%).-\nend\n") or ""
     eq(my_books:find("local cat = M.cachedCatalog()", 1, true) ~= nil, true,
-        "lists: My books still never asks the network by itself")
+        "lists: the rows of My books are built from the kept list alone")
+
+    -- 2026-12-02: My books keeps its titles. "Refresh catalogs" threw the
+    -- kept list away (also on disk), and My books never fetched it by
+    -- itself: after a refresh and a restart it showed file names.
+    eq(QAS.myBooksFetchesFirst(true, true, nil, 5000), false,
+        "titles: with a book list in hand My books asks nothing")
+    eq(QAS.myBooksFetchesFirst(false, false, nil, 5000), false,
+        "titles: without a list and not connected it asks nothing (a row offers the fetch)")
+    eq(QAS.myBooksFetchesFirst(false, true, nil, 5000), true,
+        "titles: without a list and connected it fetches the list by itself")
+    eq(QAS.myBooksFetchesFirst(false, true, 5000, 5000 + 600), false,
+        "titles: a try that did not go through is not repeated at every opening")
+    eq(QAS.myBooksFetchesFirst(false, true, 5000, 5000 + 601), true,
+        "titles: ten minutes later it tries again")
+    local opener = src:match("\nfunction M%.showMyBooks%(browser%).-\nend\n") or ""
+    eq(opener:find("M.myBooksFetchesFirst(M.cachedCatalog() ~= nil, connected(), M._catalog_tried)", 1, true) ~= nil
+        and opener:find("ensureCatalog(show, false, true)", 1, true) ~= nil, true,
+        "titles: that fetch is a quiet one: when it does not go through, the list opens as it is")
+    local refresh = src:match("\nfunction M%.refreshLists%(%).-\nend\n") or ""
+    eq(refresh ~= "" and refresh:find("forgetLists", 1, true) == nil
+        and refresh:find("clearAssetCache", 1, true) == nil, true,
+        "titles: a refresh throws no list away")
+    eq(refresh:find('if man then holdList("_manifest", man) end', 1, true) ~= nil
+        and refresh:find('if cat then holdList("_catalog", cat) end', 1, true) ~= nil, true,
+        "titles: a list is replaced only when its new one is here")
+    local library = src:match("\nlocal function buildLibraryItems%(browser%).-\nend\n") or ""
+    eq(library:find("M.refreshLists()", 1, true) ~= nil and library:find("clearAssetCache", 1, true) == nil
+        and library:find("forgetLists", 1, true) == nil, true,
+        "titles: no row of the Library deletes the kept list")
 end
 
 -- DA-6 uninstall: removeDictFiles / removeDataFiles delete the right files
@@ -3943,15 +3972,19 @@ do
         "picker-empty: honest title, no dead-end InfoMessage")
     UM.show = old_show
     G_reader_settings = old_grs
-    local resolved, went
+    local resolved, went, landed
     local conv = "end"
     bkq._actionsModule = function()
         return {
-            resolveAnchorPage = function(_q, s, a)
+            resolveAnchorRef = function(_q, s, a)
                 resolved = tostring(s) .. ":" .. tostring(a)
-                return 42
+                return "#the-anchor", 42
             end,
             anchorConvention = function() return conv end,
+            landOnAnchor = function(q, ref, page)
+                landed = tostring(ref) .. " on page " .. tostring(page)
+                return QA.landOnAnchor(q, ref, page)
+            end,
         }
     end
     bkq._hafsToWarsh = function(_, _s, a) return a end
@@ -3959,7 +3992,36 @@ do
     bkq:_gotoAyahInBook(2, 255)
     eq(resolved, "2:254",
         "bookless-jump: end-convention resolves A-1 (browser parity)")
-    eq(went ~= nil, true, "bookless-jump: GotoPage dispatched")
+    eq(landed, "#the-anchor on page 42", "bookless-jump: the landing gets the anchor and its page")
+    eq(went ~= nil and went.handler == "onGotoPage" and went.args[1] == 42, true,
+        "bookless-jump: without an engine that names the place, the page is the landing")
+
+    -- 2026-12-02: the mark beside the landing line (KOReader's own, the
+    -- one a followed link gets). The anchor goes to the reader as the
+    -- engine writes a place, as the target and as the place of the mark.
+    do
+        local sent
+        local q = { ui = {
+            handleEvent = function(_, e) sent = e end,
+            document = { getNormalizedXPointer = function(_, ref)
+                return ref == "#the-anchor" and "/body/DocFragment[3]/body/div/p[7]" or false
+            end },
+        } }
+        eq(QA.landOnAnchor(q, "#the-anchor", 42), true, "landing: the reader is sent to the anchor")
+        eq(sent.handler, "onGotoXPointer", "landing: as a place in the book, not as a page")
+        eq(sent.args[1], "/body/DocFragment[3]/body/div/p[7]", "landing: in the engine's own writing, never the #id form")
+        eq(sent.args[2], sent.args[1], "landing: the same place gets the mark beside its line")
+        sent = nil
+        eq(QA.landOnAnchor(q, "#an-anchor-the-engine-does-not-find", 42), true, "landing: an anchor the engine cannot name")
+        eq(sent.handler == "onGotoPage" and sent.args[1] == 42, true, "landing: then the page is the landing, as before")
+        sent = nil
+        q.ui.document.getNormalizedXPointer = function() error("no such call") end
+        QA.landOnAnchor(q, "#the-anchor", 42)
+        eq(sent.handler == "onGotoPage" and sent.args[1] == 42, true, "landing: an engine that fails there does not stop the jump")
+        sent = nil
+        eq(QA.landOnAnchor(q, "#the-anchor", nil), false, "landing: no page, no jump")
+        eq(sent, nil, "landing: and nothing is sent")
+    end
     conv = "start"
     bkq:_gotoAyahInBook(2, 255)
     eq(resolved, "2:255", "bookless-jump: start-convention resolves A")

@@ -2143,24 +2143,24 @@ end
 -- resolution mirrors Browser:gotoAyah (start-vs-end convention).
 function Quran:_gotoAyahInBook(surah, hafs_ayah)
     local actions = self:_actionsModule()
-    if not (actions and actions.resolveAnchorPage) then return end
+    if not (actions and actions.resolveAnchorRef and actions.landOnAnchor) then return end
     local book_a = (hafs_ayah and hafs_ayah > 1)
         and (self._hafsToWarshStart
             and self:_hafsToWarshStart(surah, hafs_ayah)
             or self:_hafsToWarsh(surah, hafs_ayah))
         or hafs_ayah or 1
-    local page
+    local ref, page
     if book_a and book_a > 1 then
         local conv = actions.anchorConvention
             and actions.anchorConvention(self) or "end"
-        page = actions.resolveAnchorPage(self, surah,
+        ref, page = actions.resolveAnchorRef(self, surah,
             conv == "start" and book_a or (book_a - 1))
     else
-        page = actions.resolveAnchorPage(self, surah, nil)
+        ref, page = actions.resolveAnchorRef(self, surah, nil)
     end
     if not page then return end
-    local Event = require("ui/event")
-    self.ui:handleEvent(Event:new("GotoPage", page))
+    -- the landing, with the mark beside its line
+    actions.landOnAnchor(self, ref, page)
 end
 
 --- Register status bar content after document is ready.

@@ -369,6 +369,36 @@ function M.resolveAnchorRef(quran, surah, ayah)
     return nil
 end
 
+--- Land the open book on a resolved anchor, with KOReader's own mark
+-- beside the line it sits on: the mark a followed link gets (the juz
+-- page, the contents list), in the margin for a second. The maintainer,
+-- 2026-12-02: "dot next to landing, like we have for links from juz page
+-- etc. The indicator that shows the line to look at."
+-- ref, page: what resolveAnchorRef gave. The anchor is handed to the
+-- reader as the engine itself writes a place, never in the "#id" form:
+-- the reader keeps the place it was sent to as its position. Where the
+-- engine cannot name the place, the page alone is the landing, as it was
+-- before. A reader who switched KOReader's mark off (its setting
+-- followed_link_marker) gets none here either.
+-- Returns true when the reader was sent somewhere.
+function M.landOnAnchor(quran, ref, page)
+    local ui = quran and quran.ui
+    if not (ui and ui.handleEvent and page) then return false end
+    local Event = require("ui/event")
+    local doc = ui.document
+    local xp
+    if ref and doc and doc.getNormalizedXPointer then
+        local ok, got = pcall(doc.getNormalizedXPointer, doc, ref)
+        if ok and type(got) == "string" and got ~= "" then xp = got end
+    end
+    if xp then
+        ui:handleEvent(Event:new("GotoXPointer", xp, xp))
+    else
+        ui:handleEvent(Event:new("GotoPage", page))
+    end
+    return true
+end
+
 --- Which convention this book's ayah anchors follow (static probe, no
 -- jumping; cached per book on the plugin instance):
 --   "start" — the id sits on the ayah's own opening block (ayah-by-ayah

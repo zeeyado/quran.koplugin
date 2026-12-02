@@ -29,7 +29,7 @@ Path resolution (all auto-detected, override via env):
 | `QURAN_EBOOK_DIR` | `../quran-ebook` | `data/*.sqlite` + `output/` build artifacts for the real-db round trips (skip when absent) |
 | `KOREADER_DIR` | `/Applications/KOReader.app/Contents/koreader` | sqlite binding + CREngine for the real-document tests (skip when absent) |
 
-Full run on the reference setup: 3147 checks (2026-12-02). Stock-luajit
+Full run on the reference setup: 3166 checks (2026-12-02). Stock-luajit
 run without KOReader/data: about 2600 checks + skips, still authoritative
 for everything that ran.
 

@@ -1111,7 +1111,9 @@ end
 -- Manifest/catalog fetch — session cache + a DISK cache for the books
 -- catalog, so My books shows full titles every session with NO re-fetch.
 -- (The dicts/data manifest stays session-only: its versions drive the
--- install/update state, which must not go stale.) Refresh clears both.
+-- install/update state, which must not go stale.) Nothing a reader can tap
+-- throws the kept list away: "Refresh catalogs" asks for new lists and
+-- keeps the ones in hand until they are here.
 --
 -- A reader never has to refresh by hand (the maintainer, 2026-12-01: "i
 -- had to refresh catalogs first ... why doesnt it check directly?"):
@@ -1122,7 +1124,10 @@ end
 --     when the device is connected already (never a Wi-Fi question for
 --     it), and a failure of that asking is silent: the list in hand is
 --     shown, and the next try waits LIST_RETRY seconds;
---   * My books never asks the network by itself (cachedCatalog).
+--   * My books is a list of what is on the device: with a book list in
+--     hand, however old, it asks nothing. Only a device that never
+--     fetched the list fetches it there by itself, once, when it is
+--     connected already (showMyBooks); else a row offers the fetch.
 -- ---------------------------------------------------------------------
 
 local LIST_FRESH = 3600
@@ -1182,6 +1187,9 @@ function M.writeAssetCache(cache_key, data, at)
     store:flush()
 end
 
+-- The kept lists are deleted from disk. No row of the Library does this
+-- (until 2026-12-02 "Refresh catalogs" did, and My books then showed file
+-- names until the reader fetched the list again, also after a restart).
 function M.clearAssetCache()
     local ok, store = pcall(assetCacheStore)
     if not ok or not store then return end
@@ -1213,7 +1221,9 @@ function M.cachedCatalog()
     return M._catalog
 end
 
-local function ensureFetched(cache_key, url, label, cb, force)
+-- quiet: nobody asked for this fetch (a screen does it by itself): a
+-- failure is not said, and cb gets what is in hand (nil: nothing).
+local function ensureFetched(cache_key, url, label, cb, force, quiet)
     -- only the books catalog persists to disk (see the section note)
     if cache_key == "_catalog" then M.cachedCatalog() end
     local have = M[cache_key]
@@ -1232,7 +1242,7 @@ local function ensureFetched(cache_key, url, label, cb, force)
         end, true)
         if not data then
             -- nobody asked for this try: no note, the list in hand
-            if by_itself then return cb(have) end
+            if by_itself or quiet then return cb(have) end
             notifyFailure(err, _("Could not fetch the catalog:"))
             return
         end
@@ -1247,8 +1257,8 @@ local function ensureManifest(cb, force)
 end
 
 -- force=true bypasses both caches for a fresh check (the update checker).
-local function ensureCatalog(cb, force)
-    ensureFetched("_catalog", booksBase() .. "/catalog.json", _("Fetching book catalog…"), cb, force)
+local function ensureCatalog(cb, force, quiet)
+    ensureFetched("_catalog", booksBase() .. "/catalog.json", _("Fetching book catalog…"), cb, force, quiet)
 end
 
 -- ---------------------------------------------------------------------
@@ -2722,9 +2732,32 @@ function M.myBooksItems(browser)
     return items
 end
 
+--- Pure: does My books fetch the book list by itself before it opens?
+--- Only when there is no list at all (a device that never fetched one),
+--- the device is connected already, and the last such try is not a
+--- moment ago. With a list in hand, however old: never.
+function M.myBooksFetchesFirst(have_list, is_connected, tried_at, now)
+    if have_list or not is_connected then return false end
+    return M.mayRetryList(tried_at, now)
+end
+
 function M.showMyBooks(browser)
-    browser:navigateForward(_("My books"), M.myBooksItems(browser), nil,
-        { multiline = true, rebuild = function() return M.myBooksItems(browser) end })
+    local function show()
+        browser:navigateForward(_("My books"), M.myBooksItems(browser), nil,
+            { multiline = true, rebuild = function() return M.myBooksItems(browser) end })
+    end
+    -- The titles come from the book list (the maintainer, 2026-12-02: "I
+    -- don't understand why it cannot keep the titles properly?"). It is
+    -- kept on disk from the first fetch on, and a device that never
+    -- fetched it does so here, once, without a Wi-Fi question; when that
+    -- does not go through, the row "Fetch catalog for full titles" is
+    -- there, and the next own try waits LIST_RETRY seconds.
+    if M.myBooksFetchesFirst(M.cachedCatalog() ~= nil, connected(), M._catalog_tried) then
+        M._catalog_tried = os.time()
+        ensureCatalog(show, false, true)
+        return
+    end
+    show()
 end
 
 -- ---------------------------------------------------------------------
@@ -3108,6 +3141,29 @@ function M.checkForUpdates(browser)
     end)
 end
 
+--- "Refresh catalogs": both lists asked of the server now. A list in hand
+-- stays until its new one is here, so nothing is lost when the server
+-- does not answer, and My books keeps its titles. (Nobody needs this row
+-- for an update: every check asks the server, and a list a screen shows
+-- renews itself.)
+function M.refreshLists()
+    online(function()
+        local man, cat, err, cat_err
+        withInfo(_("Fetching the catalogs…"), function()
+            man, err = M.fetchJSON(dictsBase() .. "/dicts.json")
+            if man then cat, cat_err = M.fetchJSON(booksBase() .. "/catalog.json") end
+            return true
+        end, true)
+        if man then holdList("_manifest", man) end
+        if cat then holdList("_catalog", cat) end
+        if not man or not cat then
+            notifyFailure(err or cat_err, _("Could not fetch the catalog:"))
+            return
+        end
+        notify(_("Catalogs refreshed."))
+    end)
+end
+
 local function buildLibraryItems(browser)
     return {
         {
@@ -3159,11 +3215,7 @@ local function buildLibraryItems(browser)
         },
         {
             text = _("Refresh catalogs"),
-            callback = function()
-                M.forgetLists()
-                M.clearAssetCache()   -- drop the persisted books catalog too
-                notify(_("Catalogs cleared. They will be re-fetched on next use."))
-            end,
+            callback = function() M.refreshLists() end,
         },
         {
             text = _("Asset source"),
