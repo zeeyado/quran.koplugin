@@ -100,15 +100,29 @@ happens before the book is loaded, so the book is laid out once. The notes
 stay reachable through a note's mark and through their entry in the
 contents list. A switch the book already has saved (every book KOReader
 has opened has one) is never touched.
-Changing the switch in an OPEN book lays the whole book out again
-(measured: KOReader's rendering hash changes with it, as with a margin).
-So the check after loading never starts that for the notes alone: a book
-the plugin cannot recognise early keeps them as they are, unless the same
-check lays the book out anyway (an inherited font weight: the switch goes
-into the same batch, one layout; the style off: it is saved for the
-reopening, without KOReader's event). The Setup menu shows the open
-book's switch and changes it on a tap, with one layout. KOReader hides
-such a part only in page view with one page on the screen.
+In an OPEN book the plugin never sends KOReader's own event for the
+switch (ToggleHideNonlinear). That event starts a new layout of the book,
+and in KOReader's default mode of partial renderings it leaves KOReader's
+own page caches as they were. Measured in the real app (the stable release
+2026.07.1 and a newer build), both ways: the status bar keeps the old page
+count until the book is opened again, whichever way the switch went; a
+page turn at the end of the last surah follows at once when the switch
+went off, and still goes on into the notes when it went on. So the switch
+of an open book is changed in one
+way only: it is saved (in KOReader's page-turning module, which writes
+its value when the book closes, and in the book's settings) and the book
+is opened again; the opening reads the switch before it lays the book
+out, and everything agrees. The check after loading does that only where
+it opens the book again anyway (the style off); otherwise a book the
+plugin cannot recognise early keeps its notes as they are. The Setup row
+and "Set this book up again" do it on the reader's tap. KOReader hides
+such a part only in page view with one page on the screen. The Setup row
+therefore says what KOReader does at this moment (its page caches hide
+the part or they do not: what the status bar counts), not what the switch
+says: in scroll view the notes are inside the page count whatever the
+switch says, and after KOReader's own menu row was used in the open book
+the row still agrees with the status bar. A tap then saves the wanted
+state and opens the book again, after which everything agrees.
 
 The page numbers of the print (2026-12-02). Our books carry the pages of
 their printed mushaf; KOReader calls them "Stable page numbers" and has two
@@ -527,8 +541,7 @@ end
 --   "mark":   one of ours, first meeting, both switches on: remember it
 --   "weight": one of ours, first meeting, both switches on, but the book
 --             took an inherited font weight: set it to 0 (no reopening),
---             and the page turns too when they need it (and the notes: the
---             caller takes them into the weight's one layout)
+--             and the page turns too when they need it
 --   "turns":  the same, with only left-to-right page turns to set
 --   "fix":    one of ours, first meeting, style or fonts off: switch on
 --             and open the book again
@@ -536,7 +549,7 @@ end
 -- `weight` = inheritedWeight(...) for the open book (nil: nothing to do),
 -- `turns` = inheritedTurns(...) for it (nil: nothing to do). Notes inside
 -- the page count are no reason for a plan: taking them out of an open book
--- lays it out again, and the plugin starts no layout for them alone.
+-- means opening it again, and the plugin does not do that for them alone.
 local function readyPlan(flag, css, fonts, guard_on, ours, weight, turns)
     if type(flag) == "table" and flag.notice then return "notice" end
     if flag ~= nil or not ours then return "skip" end
@@ -1012,11 +1025,17 @@ end
 
 --- The open book's notes and KOReader's switch for them: nil when the
 --- book has no part outside its reading order (or that cannot be asked),
---- else { on = <the switch: the notes are outside the page count>, can =
---- <does the switch take effect now> }. KOReader keeps the switch in its
---- page-turning module (ReaderRolling) and hides such a part only in page
---- view with one page on the screen, and not while the reader's own hidden
---- parts of the book are in use (its menu row is greyed then).
+--- else { on = <the switch>, can = <does the switch take effect in this
+--- view>, hidden = <KOReader keeps the notes out of the page count at this
+--- moment> }. KOReader keeps the switch in its page-turning module
+--- (ReaderRolling) and hides such a part only in page view with one page
+--- on the screen, and not while the reader's own hidden parts of the book
+--- are in use (its menu row is greyed then). What it does at this moment
+--- is in the document's page caches (CreDocument:hasHiddenFlows), built at
+--- an opening and at a change of view: the status bar and the page turns
+--- follow those, so `hidden` is what the reader sees. It differs from the
+--- switch in a view where the switch takes no effect, and after KOReader's
+--- own event for the switch in an open book (see the head of this file).
 local function notesNow(ui)
     local doc, rolling = ui and ui.document, ui and ui.rolling
     if not (type(doc) == "table" and type(rolling) == "table"
@@ -1029,7 +1048,14 @@ local function notesNow(ui)
         return ui.view.view_mode == "page" and doc:getVisiblePageCount() == 1
             and not (ui.handmade and ui.handmade:isHandmadeHiddenFlowsEnabled())
     end)
-    return { on = rolling.hide_nonlinear_flows == true, can = ok_can and can == true }
+    local st = { on = rolling.hide_nonlinear_flows == true, can = ok_can and can == true }
+    -- a KOReader that cannot be asked: what the switch should give
+    st.hidden = st.on and st.can
+    if type(doc.hasHiddenFlows) == "function" then
+        local ok_hid, hid = pcall(doc.hasHiddenFlows, doc)
+        if ok_hid then st.hidden = (hid == true) end
+    end
+    return st
 end
 
 --- The notes the open book would keep inside its page count: true when
@@ -1051,44 +1077,14 @@ local function notesTold(ui)
     return st ~= nil and st.on and st.can
 end
 
---- Keep the open book's notes out of its page count (`out` true) or
---- inside it, through KOReader's own event (ReaderRolling:
---- onToggleHideNonlinear: it flips the switch and finds the reading
---- position again; the book's settings keep it at closing). KOReader lays
---- the book out again for it, once (inside a batch of setMargins: with the
---- batch). The event is only sent when the switch differs from what is
---- wanted.
---- @return true when the book has notes and the switch now is as wanted
-function M.setNotes(quran, out)
-    local ui = quran.ui
-    local st = notesNow(ui)
-    if st == nil then return false end
-    if st.on ~= (out == true) then
-        local Event = require("ui/event")
-        ui:handleEvent(Event:new("ToggleHideNonlinear"))
-    end
-    local now = notesNow(ui)
-    logger.info("quran.koplugin: setup: notes " .. (out and "outside" or "inside") .. " the page count",
-        ui.document.file)
-    return now ~= nil and now.on == (out == true)
-end
-
---- The notes out of the page count for a book that is about to be opened
---- again: into KOReader's page-turning module (it saves its own value when
---- the book is closed) and into the book's settings, WITHOUT KOReader's
---- event, which would lay the closing book out once more for nothing. The
---- reopening reads the switch before it lays the book out.
-local function notesInto(ui)
-    ui.rolling.hide_nonlinear_flows = true
-    ui.doc_settings:saveSetting(NOTES_KEY, true)
-end
-
 --- Open the book again, so that KOReader builds its pages afresh from its
---- settings (the cache built before is dropped). One automatic reopen per
+--- settings (the cache built before is dropped, unless `keep_cache`: a
+--- change that leaves the book's parsed text as it is, such as the notes'
+--- switch, needs no fresh parse). One automatic reopen per
 --- book and session (`automatic`); the reader's own tap always reopens.
 --- @return "reopening" or "saved" (no reopen: the settings take effect at
 --- the next opening)
-local function reopenBook(ui, doc, automatic)
+local function reopenBook(ui, doc, automatic, keep_cache)
     local reopened = reopenedBooks()
     if type(ui.reloadDocument) ~= "function" or (automatic and reopened[doc.file]) then
         return "saved"
@@ -1096,17 +1092,58 @@ local function reopenBook(ui, doc, automatic)
     reopened[doc.file] = true
     -- The page tree in memory (and its cache file) was built with the
     -- style off: drop the cache so the reopen parses the book afresh.
-    pcall(function()
-        if doc.hasCacheFile and doc:hasCacheFile() and doc.invalidateCacheFile then
-            doc:invalidateCacheFile()
-        end
-    end)
+    if not keep_cache then
+        pcall(function()
+            if doc.hasCacheFile and doc:hasCacheFile() and doc.invalidateCacheFile then
+                doc:invalidateCacheFile()
+            end
+        end)
+    end
     local UIManager = require("ui/uimanager")
     UIManager:nextTick(function()
         -- still the same open book? (the reader may have left meanwhile)
         if ui.document == doc then ui:reloadDocument() end
     end)
     return "reopening"
+end
+
+--- The notes' switch for a book that is about to be opened again (`out`
+--- true: outside the page count): into KOReader's page-turning module (it
+--- writes its own value into the book's settings when the book closes)
+--- and into the book's settings. The opening reads it before it lays the
+--- book out.
+local function notesInto(ui, out)
+    ui.rolling.hide_nonlinear_flows = (out == true)
+    ui.doc_settings:saveSetting(NOTES_KEY, out == true)
+end
+
+--- Keep the open book's notes out of its page count (`out` true) or
+--- inside it: the switch is saved and the book is opened again (the
+--- book's parsed text is kept; KOReader lays it out once at the opening).
+--- KOReader's own event for the switch is not used: see the head of this
+--- file.
+--- "So already" needs both the switch and what KOReader does at this
+--- moment: after KOReader's own event the two differ, and the opening
+--- brings them together.
+--- @return "reopening"; "saved" when the book cannot be opened again from
+--- here, or when the switch takes no effect in this view (the switch then
+--- holds from the next opening); "same" when it is so already; false when
+--- the book has no notes
+function M.setNotes(quran, out)
+    local ui = quran.ui
+    local st = notesNow(ui)
+    if st == nil then return false end
+    local want = (out == true)
+    if st.on == want and (st.hidden == want or not st.can) then return "same" end
+    notesInto(ui, want)
+    if not st.can then
+        logger.info("quran.koplugin: setup: notes " .. (want and "outside" or "inside")
+            .. " the page count, saved for the next opening", ui.document.file)
+        return "saved"
+    end
+    logger.info("quran.koplugin: setup: notes " .. (want and "outside" or "inside")
+        .. " the page count, reopening", ui.document.file)
+    return reopenBook(ui, ui.document, false, true)
 end
 
 -- The style and the fonts on, in the book's options and its settings
@@ -1142,8 +1179,8 @@ function M.switchOn(quran, automatic)
     -- the view keeps the switch and saves it when the book is closed for
     -- the reopen
     if turns ~= nil then M.setTurns(quran, true) end
-    -- the notes' switch is saved for the reopening, without its event
-    if notes then notesInto(ui) end
+    -- the notes' switch is saved for the reopening
+    if notes then notesInto(ui, true) end
     doc_settings:saveSetting(FLAG, { state = "fixed", notice = true, style = true, weight = weight,
         turns = (turns ~= nil) or nil, notes = notes })
     local res = reopenBook(ui, doc, automatic)
@@ -1213,8 +1250,7 @@ end
 --- Set the open book's font weight to 0, at once (KOReader's own event:
 --- it draws the pages anew, no reopening). Used by the check after
 --- loading (automatic = true: the book is marked, left-to-right page
---- turns are set right to left, notes inside the page count are taken out
---- of it in the weight's own layout, and the reader is told) and by the
+--- turns are set right to left too, and the reader is told) and by the
 --- Setup menu's row.
 --- @return true when it was set, false when there is no book
 function M.resetWeight(quran, automatic)
@@ -1223,26 +1259,22 @@ function M.resetWeight(quran, automatic)
     if not (doc and doc_settings and doc.configurable) then return false end
     local old = doc.configurable.font_base_weight
     local turns = automatic and openTurns(ui) or nil
-    local notes = automatic and openNotes(ui) or nil
-    local told = notes == true and (notesNow(ui) or {}).can == true
     doc_settings:saveSetting(WEIGHT_KEY, 0)
     if automatic then
-        doc_settings:saveSetting(FLAG, { state = "fixed", weight = old, turns = (turns ~= nil) or nil,
-            notes = notes })
+        doc_settings:saveSetting(FLAG, { state = "fixed", weight = old, turns = (turns ~= nil) or nil })
     end
     logger.info("quran.koplugin: style guard: font weight " .. weightText(old) .. " set to 0", doc.file)
     local UIManager = require("ui/uimanager")
     local function apply()
         -- still the same open book? (the reader may have left meanwhile)
         if ui.document ~= doc then return end
-        -- the notes with the weight, in one batch: one layout for both
-        M.setMargins(quran, nil, nil, 0, notes)
+        M.setMargins(quran, nil, nil, 0)
         if turns ~= nil then M.setTurns(quran, true) end
     end
     if automatic then
         -- after the book's own start-up has run to its end
         UIManager:nextTick(apply)
-        showNotice(false, old, nil, nil, turns ~= nil, told)
+        showNotice(false, old, nil, nil, turns ~= nil)
     else
         apply()
     end
@@ -1276,8 +1308,7 @@ function M.marginState(quran)
 end
 
 --- Set the open book's top margin (nil: keep it), side margins (nil: keep
---- them) and font weight (nil: keep it), and take its notes out of the
---- page count (`notes` true). KOReader lays the book out
+--- them) and font weight (nil: keep it). KOReader lays the book out
 --- again, once: with more than one, the events go in one batch, as
 --- KOReader's gesture dispatcher sends several settings (ReaderRolling
 --- then lays the book out once, when the batch is done). The margins go
@@ -1286,21 +1317,18 @@ end
 --- same for the weight); "Sync T/B Margins" is switched off by KOReader's
 --- own handler when the top and bottom margins differ.
 --- @return true when something was set, false when there was nothing
-function M.setMargins(quran, top, sides, weight, notes)
+function M.setMargins(quran, top, sides, weight)
     local ui = quran.ui
     local doc = ui and ui.document
     local c = doc and doc.configurable
-    if not c or (top == nil and sides == nil and weight == nil and not notes) then return false end
+    if not c or (top == nil and sides == nil and weight == nil) then return false end
     local Event = require("ui/event")
     -- a table of its own: the one the book has may be KOReader's table
     -- of defaults, which other books share
     if sides then c.h_page_margins = { sides[1], sides[2] } end
     if top then c.t_page_margin = top end
-    local batch = ((top and 1 or 0) + (sides and 1 or 0) + (weight and 1 or 0) + (notes and 1 or 0)) > 1
+    local batch = ((top and 1 or 0) + (sides and 1 or 0) + (weight and 1 or 0)) > 1
     if batch then ui:handleEvent(Event:new("BatchedUpdate")) end
-    -- (inside a batch KOReader's handler of this event lays nothing out
-    -- itself: ReaderRolling:onUpdatePos waits for the batch's end)
-    if notes then M.setNotes(quran, true) end
     if weight then ui:handleEvent(Event:new("SetFontBaseWeight", weight)) end
     if sides then ui:handleEvent(Event:new("SetPageHorizMargins", { sides[1], sides[2] })) end
     if top then ui:handleEvent(Event:new("SetPageTopAndBottomMargin", { top, c.b_page_margin })) end
@@ -1370,14 +1398,15 @@ end
 
 --- The open book's notes for the Setup menu: nil when no Quran book is
 --- open, "none" when the book has no part outside its reading order, else
---- "out" (outside the page count) or "in"; and as a second value whether
---- KOReader's switch takes effect now (page view, one page on the screen).
+--- "out" (KOReader keeps them out of the page count at this moment) or
+--- "in"; and as a second value whether KOReader's switch takes effect in
+--- this view (page view, one page on the screen).
 function M.notesState(quran)
     local ui = quran.ui
     if not (quran._is_quran_book and ui and ui.document) then return nil end
     local st = notesNow(ui)
     if st == nil then return "none" end
-    return st.on and "out" or "in", st.can
+    return st.hidden and "out" or "in", st.can
 end
 
 --- The open book's page numbers of the print for the Setup menu: nil when
@@ -1450,9 +1479,10 @@ function M.setupState(quran)
         fit_side = st.fit_side,
         mirrored = mirrored,
     })
-    -- the notes: only where the book has some and the switch takes effect
+    -- the notes: only where the book has some and the switch takes effect;
+    -- outside means by the switch and in what KOReader does at this moment
     local nn, notes = notesNow(ui), nil
-    if nn ~= nil and nn.can then notes = nn.on end
+    if nn ~= nil and nn.can then notes = nn.on and nn.hidden end
     return setupChanges({
         css = c.embedded_css, fonts = c.embedded_fonts, weight = c.font_base_weight,
         top = st.top, sides = st.sides,
@@ -1462,10 +1492,11 @@ function M.setupState(quran)
 end
 
 --- Set the open Quran book up as a new one would be (`ch` =
---- M.setupState). With the style and fonts on, the weight, the margins
---- and the notes go to KOReader in one batch (setMargins: one layout) and
---- the page turns through their own event. With the style and fonts
---- off, every value goes into the
+--- M.setupState). With the style and fonts on and nothing to do for the
+--- notes, the weight and the margins go to KOReader in one batch
+--- (setMargins: one layout) and the page turns through their own event.
+--- With the style and fonts off, or with the notes to take out of the page
+--- count, every value goes into the
 --- book's options and settings and the book is opened again once, as the
 --- style row does (switchOn). The book's mark is kept, as "fixed", with no
 --- notice owed: the reader asked for it.
@@ -1482,16 +1513,17 @@ function M.setUpAgain(quran, ch)
     if ch.weight ~= nil then doc_settings:saveSetting(WEIGHT_KEY, 0) end
     -- the view keeps the switch and saves it with the book
     if ch.turns ~= nil then M.setTurns(quran, true) end
-    if not ch.style then
-        M.setMargins(quran, ch.top_to, ch.sides_to, ch.weight ~= nil and 0 or nil, ch.notes)
+    if not ch.style and not ch.notes then
+        M.setMargins(quran, ch.top_to, ch.sides_to, ch.weight ~= nil and 0 or nil)
         return "set"
     end
-    -- the style is off: everything into the book's options and settings
-    -- (KOReader saves the options when the book is closed for the reopen),
-    -- then one reopen
-    styleInto(doc, doc_settings)
+    -- the style is off, or the notes go out of the page count: everything
+    -- into the book's options and settings (KOReader saves the options
+    -- when the book is closed for the reopen), then one reopen, which lays
+    -- the book out once with all of it
+    if ch.style then styleInto(doc, doc_settings) end
     if ch.weight ~= nil then c.font_base_weight = 0 end
-    if ch.notes then notesInto(ui) end
+    if ch.notes then notesInto(ui, true) end
     if ch.top_to ~= nil then
         c.t_page_margin = ch.top_to
         doc_settings:saveSetting(TOP_KEY, ch.top_to)
@@ -1508,7 +1540,8 @@ function M.setUpAgain(quran, ch)
         doc_settings:saveSetting(SIDES_KEY, { ch.sides_to[1], ch.sides_to[2] })
     end
     logger.info("quran.koplugin: setup: book set up again, reopening", doc.file)
-    return reopenBook(ui, doc, false) == "reopening" and "reopening" or "set"
+    -- with the style on the book's parsed text is as it was: keep the cache
+    return reopenBook(ui, doc, false, not ch.style) == "reopening" and "reopening" or "set"
 end
 
 -- ---------------------------------------------------------------------
@@ -1617,7 +1650,7 @@ function M.askSetUpAgain(quran, done, closing)
         ok_callback = function()
             -- still the same open book? (the reader may have left meanwhile)
             if not (quran.ui and quran.ui.document == doc) then return end
-            if ch.style and closing then closing() end
+            if (ch.style or ch.notes) and closing then closing() end
             local res = M.setUpAgain(quran, ch)
             if res ~= "reopening" and done then done() end
         end,
@@ -1759,7 +1792,7 @@ function M.menuItem(quran)
                     end
                     return _("This book's notes (open a Quran book)")
                 end,
-                help_text = _("A Quran book's notes stand in a part of their own at its end. With KOReader's switch \"Hide non-linear fragments\" on, that part is not counted among the book's pages and no page turn enters it: the book ends with its last surah. The notes still open from a note's mark and from their entry in the contents list. A tap here switches it for this book, and KOReader lays the book out again once. KOReader's own switch is in the first tab of its menu; it takes effect in page view with one page on the screen."),
+                help_text = _("A Quran book's notes stand in a part of their own at its end. With KOReader's switch \"Hide non-linear fragments\" on, that part is not counted among the book's pages and no page turn enters it: the book ends with its last surah. The notes still open from a note's mark and from their entry in the contents list. A tap here switches it for this book and opens the book again. KOReader's own switch is in the first tab of its menu; it takes effect in page view with one page on the screen."),
                 enabled_func = function()
                     local state = M.notesState(quran)
                     return state == "out" or state == "in"
@@ -1774,10 +1807,11 @@ function M.menuItem(quran)
                         })
                         return
                     end
-                    M.setNotes(quran, state ~= "out")
-                    if touchmenu_instance and touchmenu_instance.updateItems then
-                        touchmenu_instance:updateItems()
+                    -- the book is opened again: the menu goes first
+                    if touchmenu_instance and touchmenu_instance.closeMenu then
+                        touchmenu_instance:closeMenu()
                     end
+                    M.setNotes(quran, state ~= "out")
                 end,
             },
             {

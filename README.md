@@ -107,7 +107,10 @@ list.
   note's mark and from their entry in the contents list. A book that has
   its own setting keeps it. The Setup menu shows whether the open book's
   notes are outside or inside the page count and switches that on a tap;
-  KOReader lays the book out again for it.
+  the book is opened again for it, so that KOReader's page count and
+  page turns follow at once. KOReader keeps notes out of the page count
+  only in page view with one page on the screen: in scroll view the row
+  reads "inside", as KOReader's status bar counts, and a tap says why.
 - **The page numbers of the printed mushaf.** The Quran books carry the
   page numbers of their printed mushaf (KOReader calls them "stable page
   numbers"). Two rows of the Setup menu switch them for the open book:

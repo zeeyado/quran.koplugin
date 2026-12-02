@@ -10261,10 +10261,12 @@ do
     -- notes stand in a part outside its reading order; KOReader counts
     -- that part's pages unless its switch "Hide non-linear fragments" is
     -- on (off in a fresh KOReader). A new Quran book that would take the
-    -- switch off gets it on, before it is laid out; in an open book a
-    -- change of the switch lays the book out again, so after loading it
-    -- only goes along with a layout that happens anyway. The Setup menu
-    -- has a row for it and two rows for the page numbers of the print.
+    -- switch off gets it on, before it is laid out. In an OPEN book the
+    -- switch is changed by saving it and opening the book again, never by
+    -- KOReader's own event (which leaves KOReader's page caches stale in
+    -- its default mode of partial renderings); after loading that is done
+    -- only where the book is opened again anyway. The Setup menu has a
+    -- row for it and two rows for the page numbers of the print.
     -- One local table: the main chunk is near Lua's limit of locals.
     do
         local N = { bd = package.loaded["ui/bidi"], B = "\226\128\162 ",
@@ -10434,11 +10436,27 @@ do
         -- book's answer whether it has a part outside its reading order
         N.mk = function(css, fonts, flag, o)
             o = o or {}
-            local q, c = reader(css, fonts, flag, false)
+            local q, c = reader(css, fonts, flag, o.cache == true)
             q.ui.view = { inverse_reading_order = (o.inverse == nil) and true or o.inverse, view_mode = o.mode or "page" }
             q.ui.rolling = { hide_nonlinear_flows = o.on == true }
             q.ui.document.hasNonLinearFlows = function() return o.has ~= false end
             q.ui.document.getVisiblePageCount = function() return o.visible or 1 end
+            -- KOReader's page caches: they hide the notes or they do not,
+            -- as the last opening (or the last change of view) built them.
+            -- `o.hidden` and q.stale() give a state the switch does not
+            -- explain (what KOReader's own event leaves behind).
+            local cache = {}
+            q.caches = function()
+                cache.hidden = q.ui.rolling ~= nil and q.ui.rolling.hide_nonlinear_flows == true
+                    and q.ui.view.view_mode == "page" and q.ui.document.getVisiblePageCount() == 1
+                    and not o.handmade
+            end
+            q.stale = function(hidden) cache.hidden = hidden end
+            q.caches()
+            if o.hidden ~= nil then cache.hidden = o.hidden end
+            q.ui.document.hasHiddenFlows = function() return cache.hidden end
+            local reload = q.ui.reloadDocument
+            q.ui.reloadDocument = function(...) q.caches(); return reload(...) end
             if o.handmade then q.ui.handmade = { isHandmadeHiddenFlowsEnabled = function() return true end } end
             if o.saved ~= nil then q.ui.doc_settings._d.hide_nonlinear_flows = o.saved end
             local events = {}
@@ -10500,15 +10518,15 @@ do
             "notice: ten lines with all six things: the heading, six with a bullet, the hint, two closing ones")
         eq(N.over, 0, "notice: no line is longer than 41 letters with the notes' line")
         eq(shown[1].text:find("\226\128\148", 1, true), nil, "notice: no em dash")
-        -- a book the early look could not recognise. In an open book a
-        -- change of the switch lays the book out again, so the notes ALONE
+        -- a book the early look could not recognise. In an open book the
+        -- switch is changed by opening the book again, so the notes ALONE
         -- start nothing
         shown = {}
         newSession()
         N.q, N.c, N.ev = N.mk(1, 1, nil, { on = false })
         eq(QS.onReaderReady(N.q), nil, "guard-notes-late: the notes alone reopen nothing")
         runTicks()
-        eq(#N.ev + #shown, 0, "guard-notes-late: and start no layout: nothing is sent, nothing is said")
+        eq(#N.ev + #shown + N.c.reloaded, 0, "guard-notes-late: nothing is sent, nothing is said, nothing is opened again")
         eq(N.q.ui.rolling.hide_nonlinear_flows, false, "guard-notes-late: the notes stay as the book took them")
         N.flag = N.q.ui.doc_settings._d.quran_style_guard
         eq(N.flag.state == "ok" and N.flag.notes == nil, true, "guard-notes-late: the book is remembered as met")
@@ -10522,93 +10540,87 @@ do
         eq(N.flag.turns == true and N.flag.notes == nil, true, "guard-notes-late: the mark names the page turns alone")
         eq(shown[1] and shown[1].text, N.HEAD .. N.B .. "page turns: right to left" .. N.HINT .. N.END,
             "guard-notes-late: and so does the notice")
-        -- with an inherited weight: the book is laid out for the weight
-        -- anyway, and the notes go into the same batch
+        -- with an inherited weight: the weight alone (its own event lays
+        -- the book out; the notes would need the book opened again)
         shown = {}
         newSession()
         N.q, N.c, N.ev = N.mk(1, 1, nil, { on = false })
         N.q.ui.document.configurable.font_base_weight = -0.5
-        QS.onReaderReady(N.q)
-        eq(#N.ev, 0, "guard-notes-late: the events wait for the book's start-up to end")
-        runTicks()
-        eq(N.names(N.ev), "onBatchedUpdate,onToggleHideNonlinear,onSetFontBaseWeight,onBatchedUpdateDone",
-            "guard-notes-late: with a weight: the notes go into the weight's batch (ONE layout for both)")
-        eq(N.q.ui.rolling.hide_nonlinear_flows, true, "guard-notes-late: KOReader's module has the switch")
+        QS.onReaderReady(N.q); runTicks()
+        eq(N.names(N.ev), "onSetFontBaseWeight", "guard-notes-late: with a weight: the weight alone is set")
+        eq(N.q.ui.rolling.hide_nonlinear_flows == false and N.q.ui.doc_settings._d.hide_nonlinear_flows == nil, true,
+            "guard-notes-late: the notes stay as they are")
         N.flag = N.q.ui.doc_settings._d.quran_style_guard
-        eq(N.flag.weight == -0.5 and N.flag.notes == true and N.flag.turns == nil, true, "guard-notes-late: one mark names both")
-        eq(shown[1] and shown[1].text, N.HEAD .. N.B .. "font weight: 0 (your default: -0.5)\n"
-            .. N.B .. N.LINE .. N.END, "guard-notes-late: one notice names both")
-        QS.onReaderReady(N.q); runTicks()
-        eq(#N.ev == 4 and #shown == 1, true, "guard-notes-late: the next opening changes and says nothing")
-        -- the same in scroll view: set along, not claimed
+        eq(N.flag.weight == -0.5 and N.flag.notes == nil, true, "guard-notes-late: the mark names the weight alone")
+        eq(shown[1] and shown[1].text, N.HEAD .. N.B .. "font weight: 0 (your default: -0.5)" .. N.END,
+            "guard-notes-late: and so does the notice")
+        -- the style off: the book is opened again anyway, and the switch
+        -- is saved for that opening. KOReader's event is never sent
         shown = {}
         newSession()
-        N.q, N.c, N.ev = N.mk(1, 1, nil, { on = false, mode = "scroll" })
-        N.q.ui.document.configurable.font_base_weight = -0.5
-        QS.onReaderReady(N.q); runTicks()
-        eq(N.q.ui.rolling.hide_nonlinear_flows == true and shown[1] ~= nil
-            and shown[1].text == N.HEAD .. N.B .. "font weight: 0 (your default: -0.5)" .. N.END, true,
-            "guard-notes-late: in scroll view the switch goes along and the notice names the weight alone")
-        -- a weight, but the book has its own saved switch, or no notes
-        newSession()
-        N.q, N.c, N.ev = N.mk(1, 1, nil, { on = false, saved = false })
-        N.q.ui.document.configurable.font_base_weight = -0.5
-        QS.onReaderReady(N.q); runTicks()
-        eq(N.names(N.ev), "onSetFontBaseWeight", "guard-notes-late: a switch saved in the book is never changed, with a weight either")
-        newSession()
-        N.q, N.c, N.ev = N.mk(1, 1, nil, { on = false, has = false })
-        N.q.ui.document.configurable.font_base_weight = -0.5
-        QS.onReaderReady(N.q); runTicks()
-        eq(N.names(N.ev), "onSetFontBaseWeight", "guard-notes-late: a book without notes: the weight alone")
-        newSession()
-        N.q, N.c, N.ev = N.mk(1, 1, nil, { on = true })
-        N.q.ui.document.configurable.font_base_weight = -0.5
-        QS.onReaderReady(N.q); runTicks()
-        eq(N.names(N.ev), "onSetFontBaseWeight", "guard-notes-late: notes that are outside already: the weight alone")
-        -- the style off: the book is opened again anyway; the switch is
-        -- saved for that opening, WITHOUT KOReader's event (which would lay
-        -- the closing book out once more)
-        shown = {}
-        newSession()
-        N.q, N.c, N.ev = N.mk(0, 0, nil, { on = false })
+        N.q, N.c, N.ev = N.mk(0, 0, nil, { on = false, cache = true })
         eq(QS.onReaderReady(N.q), "reopening", "guard-notes-late: style off: the book is opened again")
-        eq(#N.ev, 0, "guard-notes-late: no event is sent for the notes before the reopen")
+        eq(#N.ev, 0, "guard-notes-late: no event is sent for the notes")
         eq(N.q.ui.rolling.hide_nonlinear_flows == true and N.q.ui.doc_settings._d.hide_nonlinear_flows == true, true,
-            "guard-notes-late: the switch is in KOReader's module (saved at closing) and in the book's settings")
+            "guard-notes-late: the switch is in KOReader's module (which writes it at closing) and in the book's settings")
         eq(N.q.ui.doc_settings._d.quran_style_guard.notes, true, "guard-notes-late: the mark names them for the notice after the reopen")
+        eq(N.c.invalidated, 1, "guard-notes-late: the cache built with the style off is dropped, as before")
         runTicks()
         eq(N.c.reloaded, 1, "guard-notes-late: one reopen")
-        -- nothing to ask, or the guard off
-        N.q, N.c, N.ev = N.mk(1, 1, nil, { on = false })
-        N.q.ui.rolling = nil
-        N.q.ui.document.configurable.font_base_weight = -0.5
+        -- the style off, but a switch saved in the book, or no notes
         newSession()
+        N.q, N.c, N.ev = N.mk(0, 0, nil, { on = false, saved = false })
         QS.onReaderReady(N.q); runTicks()
-        eq(N.names(N.ev), "onSetFontBaseWeight", "guard-notes-late: without KOReader's page-turning module the notes are left")
+        eq(N.q.ui.rolling.hide_nonlinear_flows == false and N.q.ui.doc_settings._d.quran_style_guard.notes == nil, true,
+            "guard-notes-late: a switch saved in the book is never changed, with the style's fix either")
+        newSession()
+        N.q, N.c, N.ev = N.mk(0, 0, nil, { on = false, has = false })
+        QS.onReaderReady(N.q); runTicks()
+        eq(N.q.ui.rolling.hide_nonlinear_flows == false and N.q.ui.doc_settings._d.hide_nonlinear_flows == nil, true,
+            "guard-notes-late: a book without notes gets no switch with the style's fix")
+        -- nothing to ask, or the guard off
+        newSession()
+        N.q, N.c, N.ev = N.mk(0, 0, nil, { on = false })
+        N.q.ui.rolling = nil
+        eq(QS.onReaderReady(N.q), "reopening", "guard-notes-late: without KOReader's page-turning module the style is still fixed")
+        eq(N.q.ui.doc_settings._d.hide_nonlinear_flows, nil, "guard-notes-late: and the notes are left")
+        runTicks()
         N.q, N.c, N.ev = N.mk(1, 1, nil, { on = false })
         N.q.ui.document.hasNonLinearFlows = function() error("boom") end
         eq(pcall(QS.onReaderReady, N.q), true, "guard-notes-late: a book that cannot be asked does not raise")
         runTicks()
         eq(#N.ev, 0, "guard-notes-late: and is left as it is")
         newSession()
-        N.q, N.c, N.ev = N.mk(1, 1, nil, { on = false })
+        N.q, N.c, N.ev = N.mk(0, 0, nil, { on = false })
         N.q.settings = fakeSettings({ style_guard = false })
-        N.q.ui.document.configurable.font_base_weight = -0.5
         QS.onReaderReady(N.q); runTicks()
-        eq(#N.ev, 0, "guard-notes-late: the guard's switch off leaves the weight and the notes")
+        eq(#N.ev + N.c.reloaded, 0, "guard-notes-late: the guard's switch off leaves the style and the notes")
 
         -- the switch itself, and what the Setup menu reads
         shown = {}
-        N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = false })
+        newSession()
+        N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = false, cache = true })
         N.st, N.can = QS.notesState(N.q)
         eq(N.st == "in" and N.can == true, true, "setup-notes: a book that counts its notes reads as inside")
-        eq(QS.setNotes(N.q, true), true, "setup-notes: taking them out succeeds")
-        eq(N.names(N.ev), "onToggleHideNonlinear", "setup-notes: through KOReader's own event")
-        eq(QS.notesState(N.q), "out", "setup-notes: then it reads as outside")
-        eq(QS.setNotes(N.q, true), true, "setup-notes: asked again for the same")
-        eq(#N.ev, 1, "setup-notes: no second event is sent (KOReader's event flips the switch)")
-        eq(QS.setNotes(N.q, false) and QS.notesState(N.q) == "in" and #N.ev == 2, true,
-            "setup-notes: and back inside, with one more event")
+        eq(QS.setNotes(N.q, true), "reopening", "setup-notes: taking them out opens the book again")
+        eq(#N.ev, 0, "setup-notes: KOReader's own event is not sent")
+        eq(N.q.ui.rolling.hide_nonlinear_flows == true and N.q.ui.doc_settings._d.hide_nonlinear_flows == true, true,
+            "setup-notes: the switch is in KOReader's module (which writes it at closing) and in the book's settings")
+        eq(N.c.invalidated, 0, "setup-notes: the book's parsed text is kept (no fresh parse for a switch)")
+        eq(N.c.reloaded, 0, "setup-notes: the reopen waits for the next tick")
+        runTicks()
+        eq(N.c.reloaded, 1, "setup-notes: then the book is opened again, once")
+        eq(QS.notesState(N.q), "out", "setup-notes: it reads as outside")
+        eq(QS.setNotes(N.q, true), "same", "setup-notes: asked again for the same: nothing is done")
+        runTicks()
+        eq(N.c.reloaded, 1, "setup-notes: and nothing is opened again")
+        eq(QS.setNotes(N.q, false), "reopening", "setup-notes: and back inside, the same way")
+        runTicks()
+        eq(N.q.ui.rolling.hide_nonlinear_flows == false and N.q.ui.doc_settings._d.hide_nonlinear_flows == false
+            and N.c.reloaded == 2 and #N.ev == 0, true, "setup-notes: saved as off, one more reopen, no event")
+        N.q.ui.reloadDocument = nil
+        eq(QS.setNotes(N.q, true), "saved", "setup-notes: where the book cannot be opened again the switch is saved for the next opening")
+        eq(N.q.ui.doc_settings._d.hide_nonlinear_flows, true, "setup-notes: in the book's settings")
         N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = false, has = false })
         eq(QS.notesState(N.q), "none", "setup-notes: a book without a part outside its reading order has none")
         eq(QS.setNotes(N.q, true) == false and #N.ev == 0, true, "setup-notes: and nothing is sent for it")
@@ -10621,6 +10633,53 @@ do
         N.q = N.mk(1, 1, { state = "ok" }, { on = false })
         N.q._is_quran_book = false
         eq(QS.notesState(N.q), nil, "setup-notes: no state without a Quran book")
+        -- what KOReader does at this moment decides, not the switch
+        N.q = N.mk(1, 1, { state = "ok" }, { on = true, mode = "scroll" })
+        N.st, N.can = QS.notesState(N.q)
+        eq(N.st == "in" and N.can == false, true,
+            "setup-notes: in scroll view the notes are inside the page count, whatever the switch says")
+        eq(QS.setNotes(N.q, true), "same", "setup-notes: there the switch alone counts: on already, nothing to do")
+        newSession()
+        N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = false, mode = "scroll" })
+        eq(QS.setNotes(N.q, true), "saved", "setup-notes: asked in scroll view, the switch is saved for the next opening")
+        runTicks()
+        eq(N.c.reloaded == 0 and N.q.ui.doc_settings._d.hide_nonlinear_flows == true and #N.ev == 0, true,
+            "setup-notes: and the book is not opened again for a switch that takes no effect there")
+        N.q = N.mk(1, 1, { state = "ok" }, { on = true, visible = 2 })
+        N.st, N.can = QS.notesState(N.q)
+        eq(N.st == "in" and N.can == false, true, "setup-notes: the same with two pages on the screen")
+        -- KOReader's own event leaves its page caches as they were: the
+        -- switch says one thing, the status bar another
+        newSession()
+        N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = false, hidden = true })
+        N.st, N.can = QS.notesState(N.q)
+        eq(N.st == "out" and N.can == true, true,
+            "setup-notes: switched off by KOReader's own row, the notes are still outside: the state follows the status bar")
+        eq(QS.setNotes(N.q, true), "reopening",
+            "setup-notes: asked for outside there, the book is opened again (the switch is off)")
+        runTicks()
+        eq(N.c.reloaded == 1 and QS.notesState(N.q) == "out" and N.q.ui.rolling.hide_nonlinear_flows == true, true,
+            "setup-notes: after which the switch and KOReader agree: outside")
+        newSession()
+        N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = false, hidden = true })
+        eq(QS.setNotes(N.q, false), "reopening",
+            "setup-notes: asked for inside there, the book is opened again, though the switch is off already")
+        runTicks()
+        eq(N.c.reloaded == 1 and QS.notesState(N.q) == "in" and N.q.ui.doc_settings._d.hide_nonlinear_flows == false
+            and #N.ev == 0, true, "setup-notes: after which the switch and KOReader agree: inside")
+        newSession()
+        N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = true, hidden = false })
+        eq(QS.notesState(N.q), "in", "setup-notes: switched on by KOReader's own row, the notes are still inside")
+        eq(QS.setNotes(N.q, true), "reopening", "setup-notes: asked for outside there, the book is opened again")
+        runTicks()
+        eq(N.c.reloaded == 1 and QS.notesState(N.q) == "out", true, "setup-notes: and then they are outside")
+        -- a KOReader whose document cannot say what it hides: the switch
+        -- and the view decide
+        N.q = N.mk(1, 1, { state = "ok" }, { on = true })
+        N.q.ui.document.hasHiddenFlows = nil
+        eq(QS.notesState(N.q), "out", "setup-notes: without that answer the switch in page view reads as outside")
+        N.q.ui.document.hasHiddenFlows = function() error("boom") end
+        eq(QS.notesState(N.q), "out", "setup-notes: and an answer that raises is read the same way")
 
         -- the Setup menu's three rows, with stand-ins for KOReader's screen,
         -- font faces and text widths (a Clara: the label's space 7, digit 15)
@@ -10649,20 +10708,30 @@ do
         eq(N.item.sub_item_table[4].text_func():find("page turns", 1, true) ~= nil
             and N.item.sub_item_table[8].text_func() == "Set this book up again", true,
             "setup-menu: the three new rows stand between the page turns and \"Set this book up again\"")
-        -- the notes' row
+        -- the notes' row: a tap closes the menu and opens the book again
+        newSession()
+        N.closed = 0
+        N.um.closeMenu = function() N.closed = N.closed + 1 end
         eq(N.notes.text_func(), "This book's notes: inside the page count", "setup-notes: a book that counts its notes says so")
         eq(N.notes.enabled_func(), true, "setup-notes: live in a Quran book with notes")
         N.notes.callback(N.um)
-        eq(N.names(N.ev) == "onToggleHideNonlinear" and N.notes.text_func() == "This book's notes: outside the page count",
-            true, "setup-notes: a tap takes them out, through KOReader's own event")
-        eq(N.upd, 1, "setup-notes: the row is drawn anew")
+        eq(#N.ev == 0 and N.q.ui.rolling.hide_nonlinear_flows == true
+            and N.q.ui.doc_settings._d.hide_nonlinear_flows == true, true,
+            "setup-notes: a tap saves the switch (no event of KOReader's)")
+        eq(N.closed, 1, "setup-notes: the menu is closed before the book is opened again")
+        runTicks()
+        eq(N.c.reloaded, 1, "setup-notes: and the book is opened again, once")
+        eq(N.notes.text_func(), "This book's notes: outside the page count", "setup-notes: the row then reads outside")
         N.notes.callback(N.um)
-        eq(#N.ev == 2 and N.notes.text_func() == "This book's notes: inside the page count", true,
-            "setup-notes: and a second tap brings them back")
+        runTicks()
+        eq(N.q.ui.rolling.hide_nonlinear_flows == false and N.c.reloaded == 2 and N.closed == 2
+            and N.notes.text_func() == "This book's notes: inside the page count", true,
+            "setup-notes: and a second tap brings them back, the same way")
         eq(#shown, 0, "setup-notes: the plugin adds no message")
         N.q.ui.view.view_mode = "scroll"
         N.notes.callback(N.um)
-        eq(#N.ev == 2 and #shown == 1
+        runTicks()
+        eq(N.c.reloaded == 2 and N.closed == 2 and #shown == 1
             and shown[1].text == "KOReader keeps notes out of the page count only in page view, with one page on the screen.",
             true, "setup-notes: in scroll view a tap changes nothing and says why")
         N.q.ui.view.view_mode = "page"
@@ -10672,57 +10741,87 @@ do
         N.q.ui.document.hasNonLinearFlows = function() return true end
         eq(N.notes.help_text:find("Hide non-linear fragments", 1, true) ~= nil, true,
             "setup-notes: the help names KOReader's own switch")
-        eq(N.notes.help_text:find("lays the book out again", 1, true) ~= nil, true,
-            "setup-notes: and says that a tap lays the book out again")
-        -- "Set this book up again" lists the notes, with the layout
+        eq(N.notes.help_text:find("opens the book again", 1, true) ~= nil, true,
+            "setup-notes: and says that a tap opens the book again")
+        -- "Set this book up again" lists the notes, with the layout; the
+        -- way is the reopening, with everything else in the same opening
         shown = {}
-        N.ev2 = #N.ev
         N.item.sub_item_table[8].callback(N.um)
         eq(shown[1] and shown[1].text, "Set up as a new Quran book:\n\n" .. N.B .. N.LINE
             .. "\n\nKOReader lays the book out again.",
             "again: notes inside the page count are listed, and the layout is named")
         shown[1].ok_callback()
-        eq(#N.ev == N.ev2 + 1 and N.ev[#N.ev].handler == "onToggleHideNonlinear"
-            and N.q.ui.rolling.hide_nonlinear_flows == true, true,
-            "again: Set up takes them out, through KOReader's own event (alone: nothing to batch)")
+        eq(#N.ev == 0 and N.q.ui.rolling.hide_nonlinear_flows == true and N.closed == 3, true,
+            "again: Set up saves the switch and closes the menu (no event)")
+        runTicks()
+        eq(N.c.reloaded, 3, "again: and the book is opened again once")
         eq(QS.setupState(N.q), false, "again: then nothing is left to do")
-        -- with a weight set by hand: ONE batch, so one layout for both
+        -- with a weight set by hand: one opening for both
         N.q.ui.rolling.hide_nonlinear_flows = false
         N.cfg.font_base_weight = 1
         shown = {}
-        N.ev2 = #N.ev
         N.item.sub_item_table[8].callback(N.um)
         eq(shown[1] and shown[1].text, "Set up as a new Quran book:\n\n"
             .. N.B .. "font weight: +1 \226\134\146 0\n" .. N.B .. N.LINE .. "\n\nKOReader lays the book out again.",
             "again: a weight and the notes: listed in the notice's order")
         shown[1].ok_callback()
-        N.batch = {}
-        for i = N.ev2 + 1, #N.ev do N.batch[#N.batch + 1] = N.ev[i].handler end
-        eq(table.concat(N.batch, ","), "onBatchedUpdate,onToggleHideNonlinear,onSetFontBaseWeight,onBatchedUpdateDone",
-            "again: the weight and the notes go in ONE batch (one layout)")
-        eq(N.q.ui.rolling.hide_nonlinear_flows == true and N.cfg.font_base_weight == 0, true, "again: the book now has both")
-        -- the style off: the notes are saved for the reopening, no event
+        eq(#N.ev, 0, "again: no event at all: the weight goes into the book's options, the notes into KOReader's module")
+        eq(N.cfg.font_base_weight == 0 and N.q.ui.doc_settings._d.copt_font_base_weight == 0
+            and N.q.ui.rolling.hide_nonlinear_flows == true and N.q.ui.doc_settings._d.hide_nonlinear_flows == true, true,
+            "again: both are in place for the opening")
+        eq(N.cfg.embedded_css, 1, "again: the style, which was on, is not written anew")
+        runTicks()
+        eq(N.c.reloaded, 4, "again: ONE reopen for both (one layout)")
+        -- the style off: as before, with the notes saved for the reopening
         N.q.ui.rolling.hide_nonlinear_flows = false
         N.cfg.embedded_css = 0
         shown = {}
-        N.ev2 = #N.ev
-        N.um.closeMenu = function() end
         N.item.sub_item_table[8].callback(N.um)
         eq(shown[1] and shown[1].text, "Set up as a new Quran book:\n\n"
             .. N.B .. "style and fonts: on\n" .. N.B .. N.LINE .. "\n\nKOReader lays the book out again.",
             "again: style off and the notes: both listed")
         shown[1].ok_callback()
-        eq(#N.ev, N.ev2, "again: with the style off no event is sent for the notes (the book is opened again)")
-        eq(N.q.ui.rolling.hide_nonlinear_flows == true and N.q.ui.doc_settings._d.hide_nonlinear_flows == true
-            and N.cfg.embedded_css == 1, true,
-            "again: the switch is in KOReader's module and in the book's settings, for the reopening")
+        eq(#N.ev == 0 and N.q.ui.rolling.hide_nonlinear_flows == true
+            and N.q.ui.doc_settings._d.hide_nonlinear_flows == true and N.cfg.embedded_css == 1, true,
+            "again: the style and the switch are in place for the reopening, with no event")
         runTicks()
-        eq(N.c.reloaded, 1, "again: the book is opened again once")
+        eq(N.c.reloaded, 5, "again: the book is opened again once")
         N.q.ui.rolling.hide_nonlinear_flows = false
         N.q.ui.view.view_mode = "scroll"
         eq(QS.setupState(N.q), false, "again: in scroll view the notes are not offered (the switch hides nothing there)")
         N.q.ui.view.view_mode = "page"
         N.q.ui.rolling.hide_nonlinear_flows = true
+        -- KOReader's own row used in the open book: the switch says one
+        -- thing, KOReader's page caches (and so its status bar) another
+        N.r0, N.cl0 = N.c.reloaded, N.closed
+        N.q.stale(false)      -- the switch on, the notes still counted
+        eq(N.notes.text_func(), "This book's notes: inside the page count",
+            "setup-notes: the row says what the status bar says, not what the switch says")
+        N.ch = QS.setupState(N.q)
+        eq(type(N.ch) == "table" and N.ch.notes == true, true, "again: and setting the book up again offers the notes")
+        N.notes.callback(N.um)
+        runTicks()
+        eq(N.c.reloaded == N.r0 + 1 and N.closed == N.cl0 + 1 and #N.ev == 0
+            and N.notes.text_func() == "This book's notes: outside the page count" and QS.setupState(N.q) == false, true,
+            "setup-notes: a tap opens the book again, and then the switch, KOReader and the row agree")
+        N.q.ui.rolling.hide_nonlinear_flows = false   -- KOReader's own row again: off, the notes still out
+        eq(N.notes.text_func(), "This book's notes: outside the page count", "setup-notes: the other way round the row follows the status bar too")
+        N.ch = QS.setupState(N.q)
+        eq(type(N.ch) == "table" and N.ch.notes == true, true, "again: there the notes are offered as well (the switch is off)")
+        N.notes.callback(N.um)
+        runTicks()
+        eq(N.c.reloaded == N.r0 + 2 and N.q.ui.doc_settings._d.hide_nonlinear_flows == false
+            and N.notes.text_func() == "This book's notes: inside the page count", true,
+            "setup-notes: and a tap puts them inside for real")
+        -- in scroll view KOReader counts every page, whatever the switch says
+        N.q.ui.rolling.hide_nonlinear_flows = true
+        N.q.ui.view.view_mode = "scroll"
+        N.q.caches()          -- KOReader builds them anew at a change of view
+        eq(N.notes.text_func(), "This book's notes: inside the page count",
+            "setup-notes: in scroll view the row reads inside, with the switch on")
+        N.q.ui.view.view_mode = "page"
+        N.q.caches()
+        eq(N.notes.text_func(), "This book's notes: outside the page count", "setup-notes: and outside again in page view")
         -- the page numbers of the print
         shown = {}
         N.upd = 0
