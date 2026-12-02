@@ -67,7 +67,7 @@ address for KOReader's OPDS catalog, on the
 One KOReader setting the plugin needs for footer juz' display:
 Status bar → Status bar items → check **External content**.
 
-**Setup** (Top Menu → Tool icon → Quran → Setup) looks after seven things.
+**Setup** (Top Menu → Tool icon → Quran → Setup) looks after nine things.
 When the plugin sets up a new Quran book it tells you once, in a short
 list.
 
@@ -97,6 +97,25 @@ list.
   gets right-to-left page turns (the next page is a tap on the left
   side). A book that has its own setting keeps it. The Setup menu shows
   the open book's page turns and switches them on a tap.
+- **The notes.** A book's notes stand in a part of their own at its end.
+  KOReader counts that part's pages among the book's pages and turns
+  into it after the last surah, unless its switch "Hide non-linear
+  fragments" is on; in a fresh KOReader it is off. A new Quran book that
+  has notes gets the switch on, before it is laid out, and the plugin
+  tells you: the page count is then the count of the Quran's own pages,
+  and the book ends with its last surah. The notes still open from a
+  note's mark and from their entry in the contents list. A book that has
+  its own setting keeps it. The Setup menu shows whether the open book's
+  notes are outside or inside the page count and switches that on a tap;
+  KOReader lays the book out again for it.
+- **The page numbers of the printed mushaf.** The Quran books carry the
+  page numbers of their printed mushaf (KOReader calls them "stable page
+  numbers"). Two rows of the Setup menu switch them for the open book:
+  one lets KOReader use them wherever it shows a page number (its status
+  bar, Go to, bookmarks), the other shows them in the margin where each
+  printed page starts. When the side margins are too small for the
+  numbers, the plugin asks whether to raise them. The plugin switches
+  neither by itself.
 - **The fonts of popups.** KOReader draws a note popup, and a dictionary
   entry shown as HTML, with fonts of its own, whatever the book says:
   Arabic, Urdu, Persian, Bengali and Hindi letters come from a fallback
@@ -119,7 +138,7 @@ list.
 - **Gestures.** Give the quick panel, go to ayah, the Explorer and the
   other actions a gesture, or remove one, without leaving the plugin.
 
-**Set this book up again**, a row in the Setup menu, does the first four
+**Set this book up again**, a row in the Setup menu, does the first five
 anew for the open book, as for a new one. It also lowers a margin that is
 larger than a new book would get, for instance after you made the top bar
 smaller or switched KOReader's page numbers off. It lists what it would

@@ -8493,7 +8493,8 @@ do
         .. " pair = marginPair, raised = raisedSides, same = sameSides, inheritedSides = inheritedSides,"
         .. " labelsOn = labelsOn, plan = marginPlan, TURNS = TURNS_KEY, rtl = rtlTurns,"
         .. " turnsValue = turnsValue, inheritedTurns = inheritedTurns, newBook = newBookSetup,"
-        .. " changes = setupChanges, syncAfter = syncAfter }\n"))()
+        .. " changes = setupChanges, syncAfter = syncAfter, NOTES = NOTES_KEY, PAGES = PAGES_KEY,"
+        .. " inheritedNotes = inheritedNotes, nonLinear = spineHasNonLinear }\n"))()
     eq(SG.STYLE, "copt_embedded_css", "guard: KOReader's per-book key for Embedded Style")
     eq(SG.FONTS, "copt_embedded_fonts", "guard: KOReader's per-book key for Embedded Fonts")
     eq(SG.FLAG, "quran_style_guard", "guard: the plugin's own mark in the book's settings")
@@ -8623,6 +8624,9 @@ do
         -- 2026-11-21: the cases before the page turns were guarded read
         -- as a reader whose page turns are right to left already
         if o.default_turns == nil then o.default_turns = true end
+        -- 2026-12-02: and the cases before the notes were guarded as a
+        -- reader whose notes are outside the page count already
+        if o.default_notes == nil then o.default_notes = true end
         return SG.early(o)
     end
     eq(early({}), "skip", "guard-early: stock KOReader (page turns right to left) needs nothing")
@@ -9054,8 +9058,11 @@ do
     local saved_grs = G_reader_settings
     -- `turns`: the reader's default page turns ("Invert page turn taps
     -- and swipes"); nil reads as on (right to left already), so that the
-    -- cases from before the page turns were guarded keep their meaning
-    local function defaults(css, fonts, weight, turns)
+    -- cases from before the page turns were guarded keep their meaning.
+    -- `notes`: the reader's default for "Hide non-linear fragments"; nil
+    -- reads as on (the notes outside the page count already), for the
+    -- same reason (2026-12-02).
+    local function defaults(css, fonts, weight, turns, notes)
         G_reader_settings = { readSetting = function(_, k)
             if k == "copt_embedded_css" then return css end
             if k == "copt_embedded_fonts" then return fonts end
@@ -9063,6 +9070,10 @@ do
             if k == "inverse_reading_order" then
                 if turns == nil then return true end
                 return turns
+            end
+            if k == "hide_nonlinear_flows" then
+                if notes == nil then return true end
+                return notes
             end
         end }
     end
@@ -9119,9 +9130,11 @@ do
             { name = "t_page_margin", default_value = 15 },
             { name = "sync_t_b_page_margins", default_value = 0 } } } }
         local function reader(t)
-            -- page turns right to left already, unless a case says otherwise
+            -- page turns right to left already and the notes outside the
+            -- page count already, unless a case says otherwise
             G_reader_settings = { readSetting = function(_, k)
                 if k == "inverse_reading_order" and t[k] == nil then return true end
+                if k == "hide_nonlinear_flows" and t[k] == nil then return true end
                 return t[k]
             end }
         end
@@ -9751,9 +9764,9 @@ do
                                        flush = function() end } }
         local item = QS.menuItem(q)
         eq(item.text, "Setup", "setup-menu: the row is called Setup")
-        eq(#item.sub_item_table, 9, "setup-menu: nine rows")
+        eq(#item.sub_item_table, 12, "setup-menu: twelve rows")
         local style, weight, auto, ges = item.sub_item_table[1], item.sub_item_table[2],
-            item.sub_item_table[6], item.sub_item_table[9]
+            item.sub_item_table[9], item.sub_item_table[12]
         do
             -- 2026-11-20: the margins row, with stand-ins for KOReader's
             -- screen, font faces and text widths (a Clara, Noto Sans, the
@@ -9913,7 +9926,7 @@ do
         end
         do
             -- the switch of the note popup's fonts
-            local pf = item.sub_item_table[7]
+            local pf = item.sub_item_table[10]
             eq(pf.checked_func(), true, "setup-menu: the popup fonts are on by default")
             pf.callback()
             eq(q.settings._d.popup_script_fonts, false, "setup-menu: unticking saves the popup fonts off")
@@ -9927,7 +9940,7 @@ do
             -- what KOReader's link function is told. A tap or a swipe on a
             -- link hands it false or true (KOReader's reader-wide switch),
             -- every other jump nil.
-            local np = item.sub_item_table[8]
+            local np = item.sub_item_table[11]
             eq(np.text, "Notes in a popup in Quran books", "note-popup: its row in the Setup menu")
             eq(np.checked_func(), true, "note-popup: on by default")
             eq(QS.notePopup(q, false), true, "note-popup: a tap with KOReader's switch off may open the popup")
@@ -9946,7 +9959,7 @@ do
                 true, "note-popup: no em dash in the row or its help")
             eq(#np.text <= 53, true, "note-popup: the row's text keeps its line")
             eq(np.separator, true, "note-popup: the line under the popup rows stands under this one")
-            eq(item.sub_item_table[7].separator, nil, "note-popup: and no longer under the fonts row")
+            eq(item.sub_item_table[10].separator, nil, "note-popup: and no longer under the fonts row")
         end
         -- the weight row
         eq(weight.text_func(), "This book's font weight: 0", "setup-menu: a book at 0 says so")
@@ -10244,6 +10257,578 @@ do
         R.mirrored = false
         package.loaded["ui/bidi"] = R.keep_bd
     end
+    -- 2026-12-02: the notes and the page numbers of the print. A book's
+    -- notes stand in a part outside its reading order; KOReader counts
+    -- that part's pages unless its switch "Hide non-linear fragments" is
+    -- on (off in a fresh KOReader). A new Quran book that would take the
+    -- switch off gets it on, before it is laid out; in an open book a
+    -- change of the switch lays the book out again, so after loading it
+    -- only goes along with a layout that happens anyway. The Setup menu
+    -- has a row for it and two rows for the page numbers of the print.
+    -- One local table: the main chunk is near Lua's limit of locals.
+    do
+        local N = { bd = package.loaded["ui/bidi"], B = "\226\128\162 ",
+            HEAD = "The Quran plugin set this book up:\n\n",
+            END = "\n\nThe plugin does this once per book.\nChange anything in Quran menu > Setup.",
+            HINT = "\n   (next page: tap the left side)", LINE = "notes: outside the page count",
+            bc = UIMg.broadcastEvent, casts = {} }
+        package.loaded["ui/bidi"] = { mirroredUILayout = function() return false end }
+        UIMg.broadcastEvent = function(_, ev) N.casts[#N.casts + 1] = ev end
+        eq(SG.NOTES, "hide_nonlinear_flows", "guard-notes: KOReader's per-book key (the reader's default has the same name)")
+        eq(SG.PAGES, "pagemap_use_page_labels", "setup-pages: KOReader's per-book key for the print's page numbers")
+        eq(SG.inheritedNotes(nil, false), true, "guard-notes: a new book under stock KOReader gets the switch on")
+        eq(SG.inheritedNotes(nil, nil), true, "guard-notes: no default is the stock off")
+        eq(SG.inheritedNotes(nil, "yes"), true, "guard-notes: a default that is not true counts as off")
+        eq(SG.inheritedNotes(nil, true), nil, "guard-notes: a default that keeps the notes out needs nothing")
+        eq(SG.inheritedNotes(false, false), nil, "guard-notes: a switch saved in the book is the book's own")
+        eq(SG.inheritedNotes(true, false), nil, "guard-notes: an on saved in the book too")
+        -- does a book have notes? Its package file says so
+        eq(SG.nonLinear('<spine><itemref idref="c1"/><itemref idref="endnotes" linear="no"/></spine>'), true,
+            "guard-notes: a part of the reading order marked linear=\"no\" is a book's notes")
+        eq(SG.nonLinear("<spine><itemref linear = 'no' idref='n'/></spine>"), true,
+            "guard-notes: single quotes and spaces around the equals sign")
+        eq(SG.nonLinear('<spine><itemref idref="c1"/><itemref idref="c2" linear="yes"/></spine>'), false,
+            "guard-notes: a reading order with every part inside it has none")
+        eq(SG.nonLinear('<manifest><item id="x" linear="no"/></manifest><spine><itemref idref="x"/></spine>'), false,
+            "guard-notes: only an entry of the reading order counts")
+        eq(SG.nonLinear("<package/>"), false, "guard-notes: no reading order, no notes")
+        eq(SG.nonLinear(nil), false, "guard-notes: no package text, no notes")
+        -- before loading
+        N.early = function(o)
+            o.guard_on = (o.guard_on == nil) and true or o.guard_on
+            o.default_turns = true
+            return SG.early(o)
+        end
+        eq(N.early({ default_notes = false }), "peek", "guard-notes-early: a book never opened: look inside the file")
+        eq(N.early({}), "peek", "guard-notes-early: no default at all is the stock off")
+        eq(N.early({ default_notes = false, props = { keywords = "Quran" } }), "fix",
+            "guard-notes-early: a Quran book that would count its notes is fixed")
+        eq(N.early({ default_notes = false, props = { keywords = "Fiction" } }), "skip",
+            "guard-notes-early: another book keeps the reader's switch")
+        eq(N.early({ default_notes = false, saved_notes = false, props = { keywords = "Quran" } }), "skip",
+            "guard-notes-early: a switch saved in the book is left alone")
+        eq(N.early({ default_notes = true, props = { keywords = "Quran" } }), "skip",
+            "guard-notes-early: a default that keeps the notes out needs nothing")
+        eq(N.early({ default_notes = false, flag = { state = "ok" }, props = { keywords = "Quran" } }), "skip",
+            "guard-notes-early: a book seen before is the reader's")
+        eq(N.early({ guard_on = false, default_notes = false, props = { keywords = "Quran" } }), "skip",
+            "guard-notes-early: the guard's switch off covers the notes")
+        eq(N.early({ default_notes = false, paged = true, props = { keywords = "Quran" } }), "skip",
+            "guard-notes-early: a paged document is left alone")
+        -- once the book is ready
+        eq(SG.ready({ state = "fixed", notice = true, notes = true }, 1, 1, true, true), "notice",
+            "guard-notes-ready: notes set before loading are told")
+        -- the notice's parts
+        N.p = { SG.noticeParts({ state = "fixed", notes = true }, true, true, true, true, true, true) }
+        eq(N.p[1] == false and N.p[2] == nil and N.p[3] == nil and N.p[4] == nil and N.p[5] == false and N.p[6] == true,
+            true, "guard-notes-notice: a notes-only fix names only the notes")
+        N.p = { SG.noticeParts({ state = "fixed", notes = true }, true, true, true, true, true, false) }
+        eq(N.p[6], false, "guard-notes-notice: a book without notes, or notes counted again, is not claimed")
+        N.p = { SG.noticeParts({ state = "fixed", notice = true }, true, true, true, true, true, true) }
+        eq(N.p[1] == true and N.p[6] == false, true, "guard-notes-notice: an old mark still means the style, and no notes")
+        N.p = { SG.noticeParts({ state = "fixed", turns = true, notes = true }, true, true, true, true, true, true) }
+        eq(N.p[1] == false and N.p[5] == true and N.p[6] == true, true, "guard-notes-notice: page turns and notes together")
+        -- what a new book gets, and what setting a book up again changes
+        N.stock = SG.newBook({ stock_top = 15, stock_sides = { 10, 10 } })
+        eq(N.stock.notes, true, "again-new: the notes outside the page count")
+        N.now = function(notes)
+            return { css = 1, fonts = 1, weight = 0, top = 15, sides = { 10, 10 }, inverse = true, notes = notes }
+        end
+        N.ch = SG.changes(N.now(false), N.stock)
+        eq(N.ch and N.ch.notes == true and N.ch.layout == true and N.ch.turns == nil, true,
+            "again-changes: notes inside the page count: taken out, with a layout")
+        eq(SG.changes(N.now(true), N.stock), nil, "again-changes: notes outside already: nothing")
+        eq(SG.changes(N.now(nil), N.stock), nil, "again-changes: a book without notes: nothing")
+
+        -- before loading, with the book's settings. A book with notes: its
+        -- package file lists a part outside its reading order
+        N.OPF_NOTES = QURAN_OPF .. '<spine><itemref idref="c1"/><itemref idref="endnotes" linear="no"/></spine>'
+        N.with_notes = function()
+            package.loaded["ffi/archiver"] = fakeArchiver({
+                { "META-INF/container.xml", CONTAINER }, { "OEBPS/package.opf", N.OPF_NOTES } })
+        end
+        N.without_notes = function()
+            package.loaded["ffi/archiver"] = fakeArchiver({
+                { "META-INF/container.xml", CONTAINER }, { "OEBPS/package.opf", QURAN_OPF } })
+        end
+        N.with_notes()
+        defaults(nil, nil, nil, nil, false)   -- page turns fine already; notes: KOReader's stock off
+        opens = 0
+        N.d = load(fakeSettings())
+        eq(opens, 1, "guard-notes-load: a new book is looked into once")
+        eq(N.d.hide_nonlinear_flows, true, "guard-notes-load: a new Quran book with notes gets the switch on before loading")
+        eq(type(N.d.quran_style_guard) == "table" and N.d.quran_style_guard.notes, true,
+            "guard-notes-load: the mark names the notes")
+        eq(N.d.quran_style_guard.notice, true, "guard-notes-load: a notice is owed")
+        eq(N.d.quran_style_guard.style == nil and N.d.quran_style_guard.weight == nil
+            and N.d.quran_style_guard.turns == nil and N.d.quran_style_guard.top == nil, true,
+            "guard-notes-load: and claims nothing else")
+        eq(N.d.inverse_reading_order == nil and N.d.copt_font_base_weight == nil, true,
+            "guard-notes-load: no page turns and no weight is written for it")
+        -- a book WITHOUT notes is not touched and not marked
+        N.without_notes()
+        opens = 0
+        N.d = load(fakeSettings())
+        eq(opens, 1, "guard-notes-load: a new book without notes is looked into once")
+        eq(N.d.hide_nonlinear_flows, nil, "guard-notes-load: and gets no switch")
+        eq(N.d.quran_style_guard, nil, "guard-notes-load: and no mark: nothing was done to it")
+        eq(N.d.copt_embedded_css, nil, "guard-notes-load: nothing at all is written into its settings")
+        -- a book known by its saved metadata (no look inside so far): its
+        -- file is looked into for the notes
+        N.with_notes()
+        opens = 0
+        N.d = load(fakeSettings({ doc_props = { keywords = "Quran" } }))
+        eq(opens == 1 and N.d.hide_nonlinear_flows == true and N.d.quran_style_guard.notes == true, true,
+            "guard-notes-load: a book known by its metadata is looked into once for its notes, and set")
+        N.without_notes()
+        opens = 0
+        N.d = load(fakeSettings({ doc_props = { keywords = "Quran" } }))
+        eq(opens == 1 and N.d.hide_nonlinear_flows == nil and N.d.quran_style_guard == nil, true,
+            "guard-notes-load: the same without notes: looked into, left alone, not marked")
+        package.loaded["ffi/archiver"] = fakeArchiver({}, "open")
+        N.d = load(fakeSettings({ doc_props = { keywords = "Quran" } }))
+        eq(N.d.hide_nonlinear_flows == nil and N.d.quran_style_guard == nil, true,
+            "guard-notes-load: a file that cannot be read counts as a book without notes")
+        N.with_notes()
+        opens = 0
+        N.d = load(fakeSettings({ hide_nonlinear_flows = false, doc_props = { keywords = "Quran" } }))
+        eq(N.d.hide_nonlinear_flows, false, "guard-notes-load: a switch saved in the book is never touched")
+        eq(N.d.quran_style_guard == nil and opens == 0, true, "guard-notes-load: no mark, no look inside")
+        defaults(nil, nil, nil, nil, true)
+        opens = 0
+        N.d = load(fakeSettings())
+        eq(N.d.hide_nonlinear_flows == nil and N.d.quran_style_guard == nil and opens == 0, true,
+            "guard-notes-load: a default that keeps the notes out is inherited as it is, with no look inside")
+        defaults(nil, nil, nil, nil, "yes")
+        eq(load(fakeSettings()).hide_nonlinear_flows, true, "guard-notes-load: a default that is not true counts as off")
+        defaults(nil, nil, nil, nil, false)
+        package.loaded["ffi/archiver"] = fakeArchiver({
+            { "META-INF/container.xml", CONTAINER },
+            { "OEBPS/package.opf", NOVEL_OPF .. '<spine><itemref idref="n" linear="no"/></spine>' } })
+        N.d = load(fakeSettings())
+        eq(N.d.hide_nonlinear_flows == nil and N.d.quran_style_guard == nil, true,
+            "guard-notes-load: another new book keeps the reader's switch, notes or not")
+        N.with_notes()
+        N.d = load(fakeSettings(), nil, { settings = fakeSettings({ style_guard = false }) })
+        eq(N.d.hide_nonlinear_flows, nil, "guard-notes-load: the guard's switch off leaves it")
+        N.d = load(fakeSettings(), { file = "/books/q.epub", info = { has_pages = true } })
+        eq(N.d.hide_nonlinear_flows, nil, "guard-notes-load: a paged document is left alone")
+        N.d = load(fakeSettings({ quran_style_guard = { state = "ok" } }))
+        eq(N.d.hide_nonlinear_flows, nil, "guard-notes-load: a book with the guard's mark is left alone")
+        defaults(nil, nil, nil, false, false)   -- stock KOReader: left to right, notes counted
+        N.d = load(fakeSettings())
+        eq(N.d.inverse_reading_order == true and N.d.hide_nonlinear_flows == true
+            and N.d.quran_style_guard.turns == true and N.d.quran_style_guard.notes == true, true,
+            "guard-notes-load: under stock KOReader page turns and notes go in one step, one mark")
+        N.without_notes()
+        N.d = load(fakeSettings())
+        eq(N.d.inverse_reading_order == true and N.d.hide_nonlinear_flows == nil
+            and N.d.quran_style_guard.turns == true and N.d.quran_style_guard.notes == nil, true,
+            "guard-notes-load: a book without notes under stock KOReader: the page turns alone, as before")
+        defaults(nil, nil)
+        package.loaded["ffi/archiver"] = saved_arch
+        G_reader_settings = saved_grs
+
+        -- once the book is ready: a stand-in for KOReader's page-turning
+        -- module (it keeps the switch; its own event flips it) and for the
+        -- book's answer whether it has a part outside its reading order
+        N.mk = function(css, fonts, flag, o)
+            o = o or {}
+            local q, c = reader(css, fonts, flag, false)
+            q.ui.view = { inverse_reading_order = (o.inverse == nil) and true or o.inverse, view_mode = o.mode or "page" }
+            q.ui.rolling = { hide_nonlinear_flows = o.on == true }
+            q.ui.document.hasNonLinearFlows = function() return o.has ~= false end
+            q.ui.document.getVisiblePageCount = function() return o.visible or 1 end
+            if o.handmade then q.ui.handmade = { isHandmadeHiddenFlowsEnabled = function() return true end } end
+            if o.saved ~= nil then q.ui.doc_settings._d.hide_nonlinear_flows = o.saved end
+            local events = {}
+            q.ui.handleEvent = function(_, ev)
+                events[#events + 1] = ev
+                if ev.handler == "onToggleHideNonlinear" then
+                    q.ui.rolling.hide_nonlinear_flows = not q.ui.rolling.hide_nonlinear_flows
+                end
+                if ev.handler == "onToggleReadingOrder" then q.ui.view.inverse_reading_order = ev.args[1] end
+                if ev.handler == "onSetFontBaseWeight" then q.ui.document.configurable.font_base_weight = ev.args[1] end
+            end
+            return q, c, events
+        end
+        N.names = function(ev)
+            local h = {}
+            for _i, e in ipairs(ev) do h[#h + 1] = e.handler end
+            return table.concat(h, ",")
+        end
+        -- the notice owed from before loading
+        shown = {}
+        N.q, N.c, N.ev = N.mk(1, 1, { state = "fixed", notice = true, notes = true }, { on = true })
+        QS.onReaderReady(N.q); runTicks()
+        eq(#shown == 1 and shown[1].text, N.HEAD .. N.B .. N.LINE .. N.END,
+            "guard-notes-ready: notes kept out before loading are told, in the list form")
+        eq(#N.ev, 0, "guard-notes-ready: and nothing is sent")
+        eq(N.q.ui.doc_settings._d.quran_style_guard.notice, nil, "guard-notes-ready: the notice is owed no more")
+        shown = {}
+        N.q = N.mk(1, 1, { state = "fixed", notice = true, notes = true }, { on = true, has = false })
+        QS.onReaderReady(N.q); runTicks()
+        eq(#shown, 0, "guard-notes-ready: a book without notes is told nothing about them")
+        N.q = N.mk(1, 1, { state = "fixed", notice = true, notes = true }, { on = false })
+        QS.onReaderReady(N.q); runTicks()
+        eq(#shown, 0, "guard-notes-ready: no notice when the notes are counted after all")
+        N.q = N.mk(1, 1, { state = "fixed", notice = true, notes = true }, { on = true, mode = "scroll" })
+        QS.onReaderReady(N.q); runTicks()
+        eq(#shown, 0, "guard-notes-ready: nor in scroll view, where KOReader hides no part")
+        N.q = N.mk(1, 1, { state = "fixed", notice = true, notes = true }, { on = true, visible = 2 })
+        QS.onReaderReady(N.q); runTicks()
+        eq(#shown, 0, "guard-notes-ready: nor with two pages on the screen")
+        shown = {}
+        N.q = N.mk(1, 1, { state = "fixed", notice = true, turns = true, notes = true }, { on = true })
+        QS.onReaderReady(N.q); runTicks()
+        eq(shown[1] and shown[1].text, N.HEAD .. N.B .. "page turns: right to left" .. N.HINT .. "\n"
+            .. N.B .. N.LINE .. N.END, "notice: the notes' line comes last, after the page turns and their hint")
+        -- all six lines: nothing longer than the longest line there was
+        shown = {}
+        N.q = N.mk(1, 1, { state = "fixed", notice = true, style = true, weight = -0.5, top = 15, top_to = 28,
+            sides = { 10, 10 }, sides_to = { 16, 16 }, turns = true, notes = true }, { on = true })
+        N.cf = N.q.ui.document.configurable
+        N.cf.font_base_weight, N.cf.t_page_margin, N.cf.h_page_margins = 0, 28, { 16, 16 }
+        QS.onReaderReady(N.q); runTicks()
+        N.lines, N.bullets, N.over = 0, 0, 0
+        for line in shown[1].text:gmatch("[^\n]+") do
+            N.lines = N.lines + 1
+            if line:sub(1, 4) == N.B then N.bullets = N.bullets + 1 end
+            if select(2, line:gsub("[^\128-\191]", "")) > 41 then N.over = N.over + 1 end
+        end
+        eq(N.lines == 10 and N.bullets == 6, true,
+            "notice: ten lines with all six things: the heading, six with a bullet, the hint, two closing ones")
+        eq(N.over, 0, "notice: no line is longer than 41 letters with the notes' line")
+        eq(shown[1].text:find("\226\128\148", 1, true), nil, "notice: no em dash")
+        -- a book the early look could not recognise. In an open book a
+        -- change of the switch lays the book out again, so the notes ALONE
+        -- start nothing
+        shown = {}
+        newSession()
+        N.q, N.c, N.ev = N.mk(1, 1, nil, { on = false })
+        eq(QS.onReaderReady(N.q), nil, "guard-notes-late: the notes alone reopen nothing")
+        runTicks()
+        eq(#N.ev + #shown, 0, "guard-notes-late: and start no layout: nothing is sent, nothing is said")
+        eq(N.q.ui.rolling.hide_nonlinear_flows, false, "guard-notes-late: the notes stay as the book took them")
+        N.flag = N.q.ui.doc_settings._d.quran_style_guard
+        eq(N.flag.state == "ok" and N.flag.notes == nil, true, "guard-notes-late: the book is remembered as met")
+        -- with the page turns (which lay nothing out): only the page turns
+        shown = {}
+        newSession()
+        N.q, N.c, N.ev = N.mk(1, 1, nil, { on = false, inverse = false })
+        QS.onReaderReady(N.q); runTicks()
+        eq(N.names(N.ev), "onToggleReadingOrder", "guard-notes-late: with the page turns: only the page turns are set")
+        N.flag = N.q.ui.doc_settings._d.quran_style_guard
+        eq(N.flag.turns == true and N.flag.notes == nil, true, "guard-notes-late: the mark names the page turns alone")
+        eq(shown[1] and shown[1].text, N.HEAD .. N.B .. "page turns: right to left" .. N.HINT .. N.END,
+            "guard-notes-late: and so does the notice")
+        -- with an inherited weight: the book is laid out for the weight
+        -- anyway, and the notes go into the same batch
+        shown = {}
+        newSession()
+        N.q, N.c, N.ev = N.mk(1, 1, nil, { on = false })
+        N.q.ui.document.configurable.font_base_weight = -0.5
+        QS.onReaderReady(N.q)
+        eq(#N.ev, 0, "guard-notes-late: the events wait for the book's start-up to end")
+        runTicks()
+        eq(N.names(N.ev), "onBatchedUpdate,onToggleHideNonlinear,onSetFontBaseWeight,onBatchedUpdateDone",
+            "guard-notes-late: with a weight: the notes go into the weight's batch (ONE layout for both)")
+        eq(N.q.ui.rolling.hide_nonlinear_flows, true, "guard-notes-late: KOReader's module has the switch")
+        N.flag = N.q.ui.doc_settings._d.quran_style_guard
+        eq(N.flag.weight == -0.5 and N.flag.notes == true and N.flag.turns == nil, true, "guard-notes-late: one mark names both")
+        eq(shown[1] and shown[1].text, N.HEAD .. N.B .. "font weight: 0 (your default: -0.5)\n"
+            .. N.B .. N.LINE .. N.END, "guard-notes-late: one notice names both")
+        QS.onReaderReady(N.q); runTicks()
+        eq(#N.ev == 4 and #shown == 1, true, "guard-notes-late: the next opening changes and says nothing")
+        -- the same in scroll view: set along, not claimed
+        shown = {}
+        newSession()
+        N.q, N.c, N.ev = N.mk(1, 1, nil, { on = false, mode = "scroll" })
+        N.q.ui.document.configurable.font_base_weight = -0.5
+        QS.onReaderReady(N.q); runTicks()
+        eq(N.q.ui.rolling.hide_nonlinear_flows == true and shown[1] ~= nil
+            and shown[1].text == N.HEAD .. N.B .. "font weight: 0 (your default: -0.5)" .. N.END, true,
+            "guard-notes-late: in scroll view the switch goes along and the notice names the weight alone")
+        -- a weight, but the book has its own saved switch, or no notes
+        newSession()
+        N.q, N.c, N.ev = N.mk(1, 1, nil, { on = false, saved = false })
+        N.q.ui.document.configurable.font_base_weight = -0.5
+        QS.onReaderReady(N.q); runTicks()
+        eq(N.names(N.ev), "onSetFontBaseWeight", "guard-notes-late: a switch saved in the book is never changed, with a weight either")
+        newSession()
+        N.q, N.c, N.ev = N.mk(1, 1, nil, { on = false, has = false })
+        N.q.ui.document.configurable.font_base_weight = -0.5
+        QS.onReaderReady(N.q); runTicks()
+        eq(N.names(N.ev), "onSetFontBaseWeight", "guard-notes-late: a book without notes: the weight alone")
+        newSession()
+        N.q, N.c, N.ev = N.mk(1, 1, nil, { on = true })
+        N.q.ui.document.configurable.font_base_weight = -0.5
+        QS.onReaderReady(N.q); runTicks()
+        eq(N.names(N.ev), "onSetFontBaseWeight", "guard-notes-late: notes that are outside already: the weight alone")
+        -- the style off: the book is opened again anyway; the switch is
+        -- saved for that opening, WITHOUT KOReader's event (which would lay
+        -- the closing book out once more)
+        shown = {}
+        newSession()
+        N.q, N.c, N.ev = N.mk(0, 0, nil, { on = false })
+        eq(QS.onReaderReady(N.q), "reopening", "guard-notes-late: style off: the book is opened again")
+        eq(#N.ev, 0, "guard-notes-late: no event is sent for the notes before the reopen")
+        eq(N.q.ui.rolling.hide_nonlinear_flows == true and N.q.ui.doc_settings._d.hide_nonlinear_flows == true, true,
+            "guard-notes-late: the switch is in KOReader's module (saved at closing) and in the book's settings")
+        eq(N.q.ui.doc_settings._d.quran_style_guard.notes, true, "guard-notes-late: the mark names them for the notice after the reopen")
+        runTicks()
+        eq(N.c.reloaded, 1, "guard-notes-late: one reopen")
+        -- nothing to ask, or the guard off
+        N.q, N.c, N.ev = N.mk(1, 1, nil, { on = false })
+        N.q.ui.rolling = nil
+        N.q.ui.document.configurable.font_base_weight = -0.5
+        newSession()
+        QS.onReaderReady(N.q); runTicks()
+        eq(N.names(N.ev), "onSetFontBaseWeight", "guard-notes-late: without KOReader's page-turning module the notes are left")
+        N.q, N.c, N.ev = N.mk(1, 1, nil, { on = false })
+        N.q.ui.document.hasNonLinearFlows = function() error("boom") end
+        eq(pcall(QS.onReaderReady, N.q), true, "guard-notes-late: a book that cannot be asked does not raise")
+        runTicks()
+        eq(#N.ev, 0, "guard-notes-late: and is left as it is")
+        newSession()
+        N.q, N.c, N.ev = N.mk(1, 1, nil, { on = false })
+        N.q.settings = fakeSettings({ style_guard = false })
+        N.q.ui.document.configurable.font_base_weight = -0.5
+        QS.onReaderReady(N.q); runTicks()
+        eq(#N.ev, 0, "guard-notes-late: the guard's switch off leaves the weight and the notes")
+
+        -- the switch itself, and what the Setup menu reads
+        shown = {}
+        N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = false })
+        N.st, N.can = QS.notesState(N.q)
+        eq(N.st == "in" and N.can == true, true, "setup-notes: a book that counts its notes reads as inside")
+        eq(QS.setNotes(N.q, true), true, "setup-notes: taking them out succeeds")
+        eq(N.names(N.ev), "onToggleHideNonlinear", "setup-notes: through KOReader's own event")
+        eq(QS.notesState(N.q), "out", "setup-notes: then it reads as outside")
+        eq(QS.setNotes(N.q, true), true, "setup-notes: asked again for the same")
+        eq(#N.ev, 1, "setup-notes: no second event is sent (KOReader's event flips the switch)")
+        eq(QS.setNotes(N.q, false) and QS.notesState(N.q) == "in" and #N.ev == 2, true,
+            "setup-notes: and back inside, with one more event")
+        N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = false, has = false })
+        eq(QS.notesState(N.q), "none", "setup-notes: a book without a part outside its reading order has none")
+        eq(QS.setNotes(N.q, true) == false and #N.ev == 0, true, "setup-notes: and nothing is sent for it")
+        N.q = N.mk(1, 1, { state = "ok" }, { on = false, mode = "scroll" })
+        N.st, N.can = QS.notesState(N.q)
+        eq(N.st == "in" and N.can == false, true, "setup-notes: in scroll view the switch takes no effect")
+        N.q = N.mk(1, 1, { state = "ok" }, { on = false, handmade = true })
+        N.st, N.can = QS.notesState(N.q)
+        eq(N.can, false, "setup-notes: nor while the reader's own hidden parts are in use")
+        N.q = N.mk(1, 1, { state = "ok" }, { on = false })
+        N.q._is_quran_book = false
+        eq(QS.notesState(N.q), nil, "setup-notes: no state without a Quran book")
+
+        -- the Setup menu's three rows, with stand-ins for KOReader's screen,
+        -- font faces and text widths (a Clara: the label's space 7, digit 15)
+        N.dev, N.font, N.tw = package.loaded["device"], package.loaded["ui/font"], package.loaded["ui/widget/textwidget"]
+        N.scale = function(m) return math.ceil(m * 1072 / 600) end
+        package.loaded["device"] = { screen = { scaleBySize = function(_, m) return N.scale(m) end } }
+        package.loaded["ui/font"] = { getFace = function(_, _name, size)
+            return { size = size, ftsize = { getHeightAndAscender = function() return N.scale(size) * 1.362, N.scale(size) end } }
+        end }
+        package.loaded["ui/widget/textwidget"] = { new = function(_, o)
+            return { getWidth = function() return o.text == " " and 7 or 15 end, free = function() end }
+        end }
+        shown = {}
+        N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = false })
+        N.cfg = N.q.ui.document.configurable
+        N.cfg.t_page_margin, N.cfg.b_page_margin, N.cfg.h_page_margins, N.cfg.font_base_weight = 15, 15, { 10, 10 }, 0
+        N.calls = { reset = 0, labels = 0 }
+        N.q.ui.pagemap = { has_pagemap = true, use_page_labels = false, show_page_labels = false,
+            label_font_size = 14, page_labels_cache = { 1 },
+            resetLayout = function() N.calls.reset = N.calls.reset + 1 end,
+            updateVisibleLabels = function() N.calls.labels = N.calls.labels + 1 end }
+        N.upd = 0
+        N.um = { updateItems = function() N.upd = N.upd + 1 end }
+        N.item = QS.menuItem(N.q)
+        N.notes, N.pages, N.margin = N.item.sub_item_table[5], N.item.sub_item_table[6], N.item.sub_item_table[7]
+        eq(N.item.sub_item_table[4].text_func():find("page turns", 1, true) ~= nil
+            and N.item.sub_item_table[8].text_func() == "Set this book up again", true,
+            "setup-menu: the three new rows stand between the page turns and \"Set this book up again\"")
+        -- the notes' row
+        eq(N.notes.text_func(), "This book's notes: inside the page count", "setup-notes: a book that counts its notes says so")
+        eq(N.notes.enabled_func(), true, "setup-notes: live in a Quran book with notes")
+        N.notes.callback(N.um)
+        eq(N.names(N.ev) == "onToggleHideNonlinear" and N.notes.text_func() == "This book's notes: outside the page count",
+            true, "setup-notes: a tap takes them out, through KOReader's own event")
+        eq(N.upd, 1, "setup-notes: the row is drawn anew")
+        N.notes.callback(N.um)
+        eq(#N.ev == 2 and N.notes.text_func() == "This book's notes: inside the page count", true,
+            "setup-notes: and a second tap brings them back")
+        eq(#shown, 0, "setup-notes: the plugin adds no message")
+        N.q.ui.view.view_mode = "scroll"
+        N.notes.callback(N.um)
+        eq(#N.ev == 2 and #shown == 1
+            and shown[1].text == "KOReader keeps notes out of the page count only in page view, with one page on the screen.",
+            true, "setup-notes: in scroll view a tap changes nothing and says why")
+        N.q.ui.view.view_mode = "page"
+        N.q.ui.document.hasNonLinearFlows = function() return false end
+        eq(N.notes.text_func() == "This book's notes: it has none" and N.notes.enabled_func() == false, true,
+            "setup-notes: a book without notes says so and is greyed out")
+        N.q.ui.document.hasNonLinearFlows = function() return true end
+        eq(N.notes.help_text:find("Hide non-linear fragments", 1, true) ~= nil, true,
+            "setup-notes: the help names KOReader's own switch")
+        eq(N.notes.help_text:find("lays the book out again", 1, true) ~= nil, true,
+            "setup-notes: and says that a tap lays the book out again")
+        -- "Set this book up again" lists the notes, with the layout
+        shown = {}
+        N.ev2 = #N.ev
+        N.item.sub_item_table[8].callback(N.um)
+        eq(shown[1] and shown[1].text, "Set up as a new Quran book:\n\n" .. N.B .. N.LINE
+            .. "\n\nKOReader lays the book out again.",
+            "again: notes inside the page count are listed, and the layout is named")
+        shown[1].ok_callback()
+        eq(#N.ev == N.ev2 + 1 and N.ev[#N.ev].handler == "onToggleHideNonlinear"
+            and N.q.ui.rolling.hide_nonlinear_flows == true, true,
+            "again: Set up takes them out, through KOReader's own event (alone: nothing to batch)")
+        eq(QS.setupState(N.q), false, "again: then nothing is left to do")
+        -- with a weight set by hand: ONE batch, so one layout for both
+        N.q.ui.rolling.hide_nonlinear_flows = false
+        N.cfg.font_base_weight = 1
+        shown = {}
+        N.ev2 = #N.ev
+        N.item.sub_item_table[8].callback(N.um)
+        eq(shown[1] and shown[1].text, "Set up as a new Quran book:\n\n"
+            .. N.B .. "font weight: +1 \226\134\146 0\n" .. N.B .. N.LINE .. "\n\nKOReader lays the book out again.",
+            "again: a weight and the notes: listed in the notice's order")
+        shown[1].ok_callback()
+        N.batch = {}
+        for i = N.ev2 + 1, #N.ev do N.batch[#N.batch + 1] = N.ev[i].handler end
+        eq(table.concat(N.batch, ","), "onBatchedUpdate,onToggleHideNonlinear,onSetFontBaseWeight,onBatchedUpdateDone",
+            "again: the weight and the notes go in ONE batch (one layout)")
+        eq(N.q.ui.rolling.hide_nonlinear_flows == true and N.cfg.font_base_weight == 0, true, "again: the book now has both")
+        -- the style off: the notes are saved for the reopening, no event
+        N.q.ui.rolling.hide_nonlinear_flows = false
+        N.cfg.embedded_css = 0
+        shown = {}
+        N.ev2 = #N.ev
+        N.um.closeMenu = function() end
+        N.item.sub_item_table[8].callback(N.um)
+        eq(shown[1] and shown[1].text, "Set up as a new Quran book:\n\n"
+            .. N.B .. "style and fonts: on\n" .. N.B .. N.LINE .. "\n\nKOReader lays the book out again.",
+            "again: style off and the notes: both listed")
+        shown[1].ok_callback()
+        eq(#N.ev, N.ev2, "again: with the style off no event is sent for the notes (the book is opened again)")
+        eq(N.q.ui.rolling.hide_nonlinear_flows == true and N.q.ui.doc_settings._d.hide_nonlinear_flows == true
+            and N.cfg.embedded_css == 1, true,
+            "again: the switch is in KOReader's module and in the book's settings, for the reopening")
+        runTicks()
+        eq(N.c.reloaded, 1, "again: the book is opened again once")
+        N.q.ui.rolling.hide_nonlinear_flows = false
+        N.q.ui.view.view_mode = "scroll"
+        eq(QS.setupState(N.q), false, "again: in scroll view the notes are not offered (the switch hides nothing there)")
+        N.q.ui.view.view_mode = "page"
+        N.q.ui.rolling.hide_nonlinear_flows = true
+        -- the page numbers of the print
+        shown = {}
+        N.upd = 0
+        eq(N.pages.text_func(), "Page numbers: the screen's", "setup-pages: a book that counts the screen's pages says so")
+        eq(N.pages.enabled_func(), true, "setup-pages: live in a Quran book that carries the print's pages")
+        N.pages.callback(N.um)
+        N.pm, N.ds = N.q.ui.pagemap, N.q.ui.doc_settings._d
+        eq(N.pm.use_page_labels == true and N.ds.pagemap_use_page_labels == true, true,
+            "setup-pages: a tap switches to the print's pages, in KOReader's module and in the book's settings")
+        eq(N.pm.page_labels_cache, nil, "setup-pages: KOReader's kept labels are dropped, as its own row does")
+        eq(#N.casts == 1 and N.casts[1].handler == "onUsePageLabelsUpdated", true,
+            "setup-pages: and KOReader's own event tells the rest of the reader")
+        eq(N.pages.text_func(), "Page numbers: the printed mushaf's", "setup-pages: then it reads the printed mushaf's")
+        eq(N.upd, 1, "setup-pages: the row is drawn anew")
+        eq(N.calls.reset + N.calls.labels, 0, "setup-pages: the margin's numbers are not touched by it")
+        N.pages.callback(N.um)
+        eq(N.pm.use_page_labels == false and N.ds.pagemap_use_page_labels == false and #N.casts == 2, true,
+            "setup-pages: a second tap switches back")
+        eq(QS.setPages(N.q, false, nil) == true and #N.casts == 2, true, "setup-pages: asked for what it has, nothing is sent")
+        -- the page numbers in the margin, and the question about the sides
+        eq(N.margin.text_func(), "Page numbers in the margin: off", "setup-pages: the margin's row reads off")
+        N.margin.callback(N.um)
+        eq(N.pm.show_page_labels == true and N.ds.pagemap_show_page_labels == true, true,
+            "setup-pages: a tap shows them, in KOReader's module and in the book's settings")
+        eq(N.calls.reset == 1 and N.calls.labels == 1, true, "setup-pages: the labels are laid out anew, as KOReader's own row does")
+        eq(N.margin.text_func(), "Page numbers in the margin: on", "setup-pages: then it reads on")
+        N.box = shown[1]
+        eq(N.box and N.box.text,
+            "KOReader's page numbers need side margins of 16. This book has 10. Set 16? KOReader lays the book out again.",
+            "setup-pages: side margins too small for the numbers: the plugin asks")
+        eq(N.box.ok_text .. "|" .. N.box.cancel_text, "Set 16|Leave them", "setup-pages: the two buttons")
+        N.evn, N.upd = #N.ev, 0
+        N.box.ok_callback()
+        eq(#N.ev == N.evn + 1 and N.ev[#N.ev].handler == "onSetPageHorizMargins" and N.ev[#N.ev].args[1][1] == 16
+            and N.ev[#N.ev].args[1][2] == 16, true, "setup-pages: Set raises both sides to 16, one event")
+        eq(SG.same(N.cfg.h_page_margins, { 16, 16 }) and N.upd == 1, true,
+            "setup-pages: into the book's options, and the menu's rows are drawn anew")
+        shown = {}
+        N.margin.callback(N.um)
+        eq(N.pm.show_page_labels == false and N.ds.pagemap_show_page_labels == false and #shown == 0, true,
+            "setup-pages: switching them off asks nothing")
+        N.margin.callback(N.um)
+        eq(N.pm.show_page_labels == true and #shown == 0, true, "setup-pages: sides that hold the numbers: no question")
+        N.margin.callback(N.um)
+        N.cfg.h_page_margins = { 10, 20 }
+        N.margin.callback(N.um)
+        eq(shown[1] and shown[1].text,
+            "KOReader's page numbers need side margins of 16. This book has 10 and 20. Set 16 and 20? KOReader lays the book out again.",
+            "setup-pages: unequal sides are named both, a larger side is kept")
+        N.doc = N.q.ui.document
+        N.q.ui.document = { file = "/books/other.epub", configurable = {} }
+        N.evn = #N.ev
+        shown[1].ok_callback()
+        eq(#N.ev, N.evn, "setup-pages: an answer after the reader left that book sets nothing")
+        N.q.ui.document = N.doc
+        N.margin.callback(N.um)
+        N.q.settings._d.style_guard = false
+        shown = {}
+        N.margin.callback(N.um)
+        eq(N.pm.show_page_labels == true and #shown == 0, true, "setup-pages: with the guard's switch off nothing is asked")
+        N.q.settings._d.style_guard = nil
+        -- a book without the print's pages; no Quran book
+        N.q.ui.pagemap.has_pagemap = false
+        eq(N.pages.text_func() == "Page numbers: this book has none of a print" and N.pages.enabled_func() == false, true,
+            "setup-pages: a book without them says so and is greyed out")
+        eq(N.margin.text_func() == "Page numbers in the margin: this book has none" and N.margin.enabled_func() == false,
+            true, "setup-pages: and so does the margin's row")
+        eq(QS.setPages(N.q, true, true), false, "setup-pages: and nothing can be switched")
+        N.q.ui.pagemap.has_pagemap = true
+        N.q._is_quran_book = false
+        eq(N.notes.text_func(), "This book's notes (open a Quran book)", "setup-notes: outside a Quran book it says why")
+        eq(N.pages.text_func(), "Page numbers (open a Quran book)", "setup-pages: outside a Quran book it says why")
+        eq(N.margin.text_func(), "Page numbers in the margin (open a Quran book)", "setup-pages: and so does the margin's row")
+        eq(N.notes.enabled_func() or N.pages.enabled_func() or N.margin.enabled_func(), false,
+            "setup-menu: the three rows are greyed out there")
+        eq(QS.pagesState(N.q), nil, "setup-pages: no state without a Quran book")
+        N.q._is_quran_book = true
+        -- the rows are one menu line each; no em dash anywhere
+        N.dash, N.long = false, 0
+        for _i, t in ipairs({ "This book's notes: outside the page count", "This book's notes: inside the page count",
+                "This book's notes: it has none", "This book's notes (open a Quran book)",
+                "Page numbers: the printed mushaf's", "Page numbers: the screen's",
+                "Page numbers: this book has none of a print", "Page numbers (open a Quran book)",
+                "Page numbers in the margin: on", "Page numbers in the margin: off",
+                "Page numbers in the margin: this book has none", "Page numbers in the margin (open a Quran book)" }) do
+            local n = select(2, t:gsub("[^\128-\191]", ""))
+            if n > N.long then N.long = n end
+        end
+        for _i, t in ipairs({ N.notes.help_text, N.pages.help_text, N.margin.help_text,
+                N.item.sub_item_table[9].help_text, N.item.help_text }) do
+            if t:find("\226\128\148", 1, true) then N.dash = true end
+        end
+        eq(N.dash, false, "setup-menu: no em dash in the new rows' help")
+        eq(N.long <= 48, true, "setup-menu: the longest new row is short enough for one menu line (" .. N.long .. ")")
+        eq(N.item.sub_item_table[9].help_text:find("keeps them out of the page count", 1, true) ~= nil, true,
+            "setup-menu: the guard's help names the notes")
+        eq(N.item.help_text:find("its notes and its page numbers", 1, true) ~= nil, true,
+            "setup-menu: the Setup row's help names the notes and the page numbers")
+        eq(N.pages.help_text:find("Stable page numbers", 1, true) ~= nil
+            and N.margin.help_text:find("Show stable page numbers in margin", 1, true) ~= nil, true,
+            "setup-pages: the help names KOReader's own switches")
+        package.loaded["device"], package.loaded["ui/font"] = N.dev, N.font
+        package.loaded["ui/widget/textwidget"], package.loaded["ui/bidi"] = N.tw, N.bd
+        UIMg.broadcastEvent = N.bc
+        shown = {}
+    end
     -- 2026-11-21: the Setup menu's page turns row and "Set this book up
     -- again", with stand-ins for KOReader's screen, font faces and text
     -- widths (a Clara, as for the margins row), its reader view and the
@@ -10283,9 +10868,9 @@ do
         end
         T.um = { updateItems = function() T.upd = T.upd + 1 end, closeMenu = function() T.closed = T.closed + 1 end }
         T.item = QS.menuItem(q)
-        T.turns, T.again = T.item.sub_item_table[4], T.item.sub_item_table[5]
+        T.turns, T.again = T.item.sub_item_table[4], T.item.sub_item_table[8]
         eq(T.item.sub_item_table[3].text_func():find("^Margins") ~= nil
-            and T.item.sub_item_table[6].text == "Set them right automatically", true,
+            and T.item.sub_item_table[9].text == "Set them right automatically", true,
             "setup-menu: the page turns row and the new row stand between the margins and the guard's switch")
         -- the page turns row
         eq(T.turns.text_func(), "This book's page turns: right to left", "setup-turns: a book that turns right to left says so")
@@ -10472,7 +11057,7 @@ do
         T.dash, T.long = false, 0
         for _i, t in ipairs({ "This book's page turns: right to left", "This book's page turns: left to right",
                 "This book's page turns (open a Quran book)", "Set this book up again (open a Quran book)",
-                T.turns.help_text, T.again.help_text, T.item.sub_item_table[6].help_text, T.item.help_text }) do
+                T.turns.help_text, T.again.help_text, T.item.sub_item_table[9].help_text, T.item.help_text }) do
             if t:find("\226\128\148", 1, true) then T.dash = true end
         end
         for _i, t in ipairs({ "This book's page turns (open a Quran book)", "Set this book up again (open a Quran book)" }) do
@@ -10481,7 +11066,7 @@ do
         end
         eq(T.dash, false, "setup-turns: no em dash in the rows or their help")
         eq(T.long <= 48, true, "setup-turns: the longest new row is short enough for one menu line (" .. T.long .. ")")
-        eq(T.item.sub_item_table[6].help_text:find("turns them right to left", 1, true) ~= nil, true,
+        eq(T.item.sub_item_table[9].help_text:find("turns them right to left", 1, true) ~= nil, true,
             "setup-menu: the guard's help names the page turns")
         package.loaded["device"], package.loaded["ui/font"] = T.dev, T.font
         package.loaded["ui/widget/textwidget"], package.loaded["ui/bidi"] = T.tw, T.bd
