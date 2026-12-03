@@ -8494,7 +8494,8 @@ do
         .. " labelsOn = labelsOn, plan = marginPlan, TURNS = TURNS_KEY, rtl = rtlTurns,"
         .. " turnsValue = turnsValue, inheritedTurns = inheritedTurns, newBook = newBookSetup,"
         .. " changes = setupChanges, syncAfter = syncAfter, NOTES = NOTES_KEY, PAGES = PAGES_KEY,"
-        .. " inheritedNotes = inheritedNotes, nonLinear = spineHasNonLinear }\n"))()
+        .. " inheritedNotes = inheritedNotes, nonLinear = spineHasNonLinear,"
+        .. " inheritedLabels = inheritedLabels, navPath = opfNavPath, pageList = navHasPageList }\n"))()
     eq(SG.STYLE, "copt_embedded_css", "guard: KOReader's per-book key for Embedded Style")
     eq(SG.FONTS, "copt_embedded_fonts", "guard: KOReader's per-book key for Embedded Fonts")
     eq(SG.FLAG, "quran_style_guard", "guard: the plugin's own mark in the book's settings")
@@ -8627,6 +8628,9 @@ do
         -- 2026-12-02: and the cases before the notes were guarded as a
         -- reader whose notes are outside the page count already
         if o.default_notes == nil then o.default_notes = true end
+        -- 2026-12-03: and the cases before the page numbers in the margin
+        -- were guarded as a reader whose default shows them already
+        if o.default_labels == nil then o.default_labels = true end
         return SG.early(o)
     end
     eq(early({}), "skip", "guard-early: stock KOReader (page turns right to left) needs nothing")
@@ -9062,7 +9066,11 @@ do
     -- `notes`: the reader's default for "Hide non-linear fragments"; nil
     -- reads as on (the notes outside the page count already), for the
     -- same reason (2026-12-02).
-    local function defaults(css, fonts, weight, turns, notes)
+    -- `labels`: the reader's default for "Show stable page numbers in
+    -- margin"; nil reads as on (the page numbers in the margin already),
+    -- for the same reason (2026-12-03). These cases have no stand-in for
+    -- KOReader's fonts, so no side margin is worked out for the numbers.
+    local function defaults(css, fonts, weight, turns, notes, labels)
         G_reader_settings = { readSetting = function(_, k)
             if k == "copt_embedded_css" then return css end
             if k == "copt_embedded_fonts" then return fonts end
@@ -9074,6 +9082,10 @@ do
             if k == "hide_nonlinear_flows" then
                 if notes == nil then return true end
                 return notes
+            end
+            if k == "pagemap_show_page_labels" then
+                if labels == nil then return true end
+                return labels
             end
         end }
     end
@@ -9110,6 +9122,13 @@ do
             tw = package.loaded["ui/widget/textwidget"], pm = package.loaded["apps/reader/modules/readerpagemap"] }
         local function kscale(m) return math.ceil(m * 1072 / 600) end
         package.loaded["device"] = { screen = { scaleBySize = function(_, m) return kscale(m) end } }
+        -- 2026-12-03: a new Quran book is looked into for the page numbers
+        -- of a print. The books of these cases carry none (the cases with
+        -- such numbers have their own block further down), so the cases
+        -- keep their meaning.
+        keep.arch = package.loaded["ffi/archiver"]
+        package.loaded["ffi/archiver"] = fakeArchiver({
+            { "META-INF/container.xml", CONTAINER }, { "OEBPS/package.opf", QURAN_OPF } })
         -- Noto Sans: a line is about 1.362 times the size in dots
         local faces = {}
         package.loaded["ui/font"] = { getFace = function(_, name, size)
@@ -9180,6 +9199,7 @@ do
         -- the side margins for KOReader's page numbers in the margin
         reader({})
         faces = {}
+        freed = 0   -- the cases before this one measured too (2026-12-03)
         eq(QS.fittingSide(plugin({})), 16, "guard-side-load: the fitting side margin at KOReader's label size 14")
         eq(faces[1], "ffont", "guard-side-load: measured in KOReader's label font")
         eq(freed, 2, "guard-side-load: the two measuring widgets are freed")
@@ -9238,6 +9258,7 @@ do
         package.loaded["ui/data/creoptions"], G_reader_settings = keep.opts, keep.grs
         package.loaded["ui/widget/textwidget"] = keep.tw
         package.loaded["apps/reader/modules/readerpagemap"] = keep.pm
+        package.loaded["ffi/archiver"] = keep.arch
     end
     -- a book never opened, defaults off: the file itself is asked
     defaults(0, 0)
@@ -10272,7 +10293,7 @@ do
         local N = { bd = package.loaded["ui/bidi"], B = "\226\128\162 ",
             HEAD = "The Quran plugin set this book up:\n\n",
             END = "\n\nThe plugin does this once per book.\nChange anything in Quran menu > Setup.",
-            HINT = "\n   (next page: tap the left side)", LINE = "notes: outside the page count",
+            HINT = "\n   (next page: tap the left side)", LINE = "Hide non-linear fragments (notes): on",
             bc = UIMg.broadcastEvent, casts = {} }
         package.loaded["ui/bidi"] = { mirroredUILayout = function() return false end }
         UIMg.broadcastEvent = function(_, ev) N.casts[#N.casts + 1] = ev end
@@ -10299,6 +10320,10 @@ do
         N.early = function(o)
             o.guard_on = (o.guard_on == nil) and true or o.guard_on
             o.default_turns = true
+            -- 2026-12-03: a reader whose default shows the page numbers
+            -- in the margin already, so that these cases are about the
+            -- notes alone
+            o.default_labels = true
             return SG.early(o)
         end
         eq(N.early({ default_notes = false }), "peek", "guard-notes-early: a book never opened: look inside the file")
@@ -10928,6 +10953,411 @@ do
         package.loaded["device"], package.loaded["ui/font"] = N.dev, N.font
         package.loaded["ui/widget/textwidget"], package.loaded["ui/bidi"] = N.tw, N.bd
         UIMg.broadcastEvent = N.bc
+        shown = {}
+    end
+    -- 2026-12-03: the page numbers of the print in the margin (KOReader's
+    -- "Show stable page numbers in margin") are switched on for a NEW
+    -- Quran book that carries such numbers, before it is loaded, together
+    -- with the side margins they need; the notice and "Set this book up
+    -- again" name them with KOReader's own words. One local table: the
+    -- main chunk is near Lua's limit of locals.
+    do
+        local P = { B = "\226\128\162 ", A = " \226\134\146 ",
+            HEAD = "The Quran plugin set this book up:\n\n",
+            END = "\n\nThe plugin does this once per book.\nChange anything in Quran menu > Setup.",
+            LINE = "Show stable page numbers in margin: on",
+            NOTES = "Hide non-linear fragments (notes): on",
+            SIDES = "side margins: 16, for the page numbers",
+            dev = package.loaded["device"], font = package.loaded["ui/font"],
+            tw = package.loaded["ui/widget/textwidget"], opts = package.loaded["ui/data/creoptions"],
+            pm = package.loaded["apps/reader/modules/readerpagemap"], bd = package.loaded["ui/bidi"],
+            grs = G_reader_settings, arch = package.loaded["ffi/archiver"] }
+        eq(SG.LABELS, "pagemap_show_page_labels", "guard-labels: KOReader's per-book key (the reader's default has the same name)")
+        -- would a book inherit "off"?
+        eq(SG.inheritedLabels(nil, nil), true, "guard-labels: a new book under stock KOReader gets the numbers in the margin")
+        eq(SG.inheritedLabels(nil, false), true, "guard-labels: a default switched off again counts as off")
+        eq(SG.inheritedLabels(nil, true), nil, "guard-labels: a default that shows them needs nothing")
+        eq(SG.inheritedLabels(false, nil), nil, "guard-labels: a switch saved in the book is the book's own")
+        eq(SG.inheritedLabels(true, false), nil, "guard-labels: an on saved in the book too")
+        -- where a book's contents file is, and whether it lists a print's pages
+        P.OPF = QURAN_OPF .. '<manifest><item id="c1" href="chapter-1.xhtml" media-type="application/xhtml+xml"/>'
+            .. '<item id="toc" href="toc.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest>'
+            .. '<spine><itemref idref="c1"/></spine>'
+        eq(SG.navPath(P.OPF, "OEBPS/package.opf"), "OEBPS/toc.xhtml", "guard-labels: the contents file stands beside the package file")
+        eq(SG.navPath(P.OPF, "package.opf"), "toc.xhtml", "guard-labels: a package file at the top of the book")
+        eq(SG.navPath("<manifest><item properties='scripted nav' href='n/nav.xhtml' id='n'/></manifest>", "a/b/c.opf"),
+            "a/b/n/nav.xhtml", "guard-labels: single quotes, and the mark among other marks")
+        eq(SG.navPath('<manifest><item id="x" href="x.xhtml" properties="navigation"/></manifest>', "p.opf"), nil,
+            "guard-labels: another mark that only starts the same way is not the contents file")
+        eq(SG.navPath('<spine><itemref idref="toc" properties="nav"/></spine>', "p.opf"), nil,
+            "guard-labels: an entry of the reading order is no file of the book")
+        eq(SG.navPath(QURAN_OPF, "OEBPS/package.opf"), nil, "guard-labels: a package file without a contents file")
+        eq(SG.navPath(nil, "OEBPS/package.opf"), nil, "guard-labels: no package text, no contents file")
+        P.TOC = '<nav epub:type="toc"><ol><li><a href="chapter-1.xhtml">1</a></li></ol></nav>'
+        P.NAV = P.TOC .. '<nav epub:type="page-list" hidden="hidden"><ol><li><a href="chapter-1.xhtml#page1">1</a></li></ol></nav>'
+        eq(SG.pageList(P.NAV), true, "guard-labels: a contents file with a page list: the book carries a print's page numbers")
+        eq(SG.pageList("<nav epub:type = 'page-list'><ol/></nav>"), true, "guard-labels: single quotes and spaces around the equals sign")
+        eq(SG.pageList(P.TOC), false, "guard-labels: a contents list alone is no page list")
+        eq(SG.pageList('<p>the page-list of this book</p>'), false, "guard-labels: the words in running text do not count")
+        eq(SG.pageList(nil), false, "guard-labels: no contents file, no page numbers")
+        -- before loading: the plan
+        P.early = function(o)
+            o.guard_on = (o.guard_on == nil) and true or o.guard_on
+            o.default_turns, o.default_notes = true, true
+            return SG.early(o)
+        end
+        eq(P.early({}), "peek", "guard-labels-early: a book never opened, stock KOReader: look inside the file")
+        eq(P.early({ default_labels = false }), "peek", "guard-labels-early: the same with the default switched off again")
+        eq(P.early({ props = { keywords = "Quran" } }), "fix", "guard-labels-early: a Quran book that would show no page numbers is fixed")
+        eq(P.early({ props = { keywords = "Fiction" } }), "skip", "guard-labels-early: another book keeps the reader's switch")
+        eq(P.early({ default_labels = true }), "skip", "guard-labels-early: a default that shows them needs nothing")
+        eq(P.early({ saved_labels = false, props = { keywords = "Quran" } }), "skip",
+            "guard-labels-early: a switch saved in the book is left alone")
+        eq(P.early({ flag = { state = "ok" }, props = { keywords = "Quran" } }), "skip", "guard-labels-early: a book seen before is the reader's")
+        eq(P.early({ guard_on = false, props = { keywords = "Quran" } }), "skip", "guard-labels-early: the guard's switch off covers the page numbers")
+        eq(P.early({ paged = true, props = { keywords = "Quran" } }), "skip", "guard-labels-early: a paged document is left alone")
+        -- the notice's parts
+        P.p = { SG.noticeParts({ state = "fixed", labels = true }, true, true, true, true, true, true, true) }
+        eq(P.p[1] == false and P.p[2] == nil and P.p[3] == nil and P.p[4] == nil and P.p[5] == false
+            and P.p[6] == false and P.p[7] == true, true, "guard-labels-notice: a fix of the page numbers alone names only them")
+        P.p = { SG.noticeParts({ state = "fixed", labels = true }, true, true, true, true, true, true, false) }
+        eq(P.p[7], false, "guard-labels-notice: page numbers that are not shown after all are not claimed")
+        P.p = { SG.noticeParts({ state = "fixed", notice = true }, true, true, true, true, true, true, true) }
+        eq(P.p[1] == true and P.p[7] == false, true, "guard-labels-notice: an old mark still means the style, and no page numbers")
+        -- what a new book gets, and what setting a book up again changes
+        P.stock = SG.newBook({ stock_top = 15, stock_sides = { 10, 10 }, fit_side = 16 })
+        eq(P.stock.labels == true and SG.same(P.stock.sides, { 16, 16 }), true,
+            "again-new: the page numbers in the margin, and side margins that hold them")
+        P.now = function(labels, sides)
+            return { css = 1, fonts = 1, weight = 0, top = 15, sides = sides or { 16, 16 }, inverse = true, labels = labels }
+        end
+        P.ch = SG.changes(P.now(false), P.stock)
+        eq(P.ch and P.ch.labels == true and P.ch.layout == nil and P.ch.turns == nil and P.ch.sides == nil, true,
+            "again-changes: page numbers off, margins wide enough: switched on, nothing laid out")
+        P.ch = SG.changes(P.now(false, { 10, 10 }), P.stock)
+        eq(P.ch and P.ch.labels == true and P.ch.layout == true and SG.same(P.ch.sides_to, { 16, 16 }), true,
+            "again-changes: page numbers off and margins too small: both, with a layout")
+        eq(SG.changes(P.now(true), P.stock), nil, "again-changes: page numbers in the margin already: nothing")
+        eq(SG.changes(P.now(nil), P.stock), nil, "again-changes: a book without page numbers of a print: nothing")
+
+        -- before loading, with the book's settings, and stand-ins for
+        -- KOReader's screen, its label font and its table of options (a
+        -- Clara: the numbers need side margins of 16)
+        P.kscale = function(m) return math.ceil(m * 1072 / 600) end
+        package.loaded["device"] = { screen = { scaleBySize = function(_, m) return P.kscale(m) end,
+            getWidth = function() return 1072 end } }
+        package.loaded["ui/font"] = { getFace = function(_, name, size)
+            return { size = size, ftsize = { getHeightAndAscender = function() return P.kscale(size) * 1.362, P.kscale(size) end } }
+        end }
+        package.loaded["ui/widget/textwidget"] = { new = function(_, o)
+            return { getWidth = function() return o.text == " " and 7 or 15 end, free = function() end }
+        end }
+        package.loaded["apps/reader/modules/readerpagemap"] = nil
+        package.loaded["ui/data/creoptions"] = { { options = {
+            { name = "h_page_margins", default_value = { 10, 10 } },
+            { name = "t_page_margin", default_value = 15 },
+            { name = "sync_t_b_page_margins", default_value = 0 } } } }
+        package.loaded["ui/bidi"] = { mirroredUILayout = function() return false end }
+        -- page turns right to left already and the notes outside the page
+        -- count already: these cases are about the page numbers alone
+        P.rd = function(t)
+            G_reader_settings = { readSetting = function(_, k)
+                if k == "inverse_reading_order" and t[k] == nil then return true end
+                if k == "hide_nonlinear_flows" and t[k] == nil then return true end
+                return t[k]
+            end }
+        end
+        -- a book: its contents file before the package file (as our
+        -- builder writes it) or after it
+        P.book = function(opf, nav, after)
+            local files = { { "mimetype", "application/epub+zip" }, { "META-INF/container.xml", CONTAINER } }
+            if after then
+                files[#files + 1] = { "OEBPS/package.opf", opf }
+                if nav then files[#files + 1] = { "OEBPS/toc.xhtml", nav } end
+            else
+                if nav then files[#files + 1] = { "OEBPS/toc.xhtml", nav } end
+                files[#files + 1] = { "OEBPS/package.opf", opf }
+            end
+            package.loaded["ffi/archiver"] = fakeArchiver(files)
+        end
+        P.q = function(t) return { settings = fakeSettings(t) } end
+        P.rd({})
+        P.book(P.OPF, P.NAV)
+        opens = 0
+        P.d = load(fakeSettings(), nil, P.q())
+        eq(opens, 1, "guard-labels-load: a new book is looked into once")
+        eq(P.d.pagemap_show_page_labels, true, "guard-labels-load: a new Quran book with a page list gets the numbers in the margin")
+        eq(SG.same(P.d.copt_h_page_margins, { 16, 16 }), true, "guard-labels-load: and side margins that hold them, in the same step")
+        eq(type(P.d.quran_style_guard) == "table" and P.d.quran_style_guard.labels, true, "guard-labels-load: the mark names the page numbers")
+        eq(SG.same(P.d.quran_style_guard.sides, { 10, 10 }) and SG.same(P.d.quran_style_guard.sides_to, { 16, 16 }), true,
+            "guard-labels-load: and the margins, old and new")
+        eq(P.d.quran_style_guard.notice, true, "guard-labels-load: a notice is owed")
+        eq(P.d.quran_style_guard.style == nil and P.d.quran_style_guard.weight == nil and P.d.quran_style_guard.turns == nil
+            and P.d.quran_style_guard.notes == nil and P.d.quran_style_guard.top == nil, true,
+            "guard-labels-load: and claims nothing else")
+        eq(P.d.pagemap_use_page_labels, nil, "guard-labels-load: the other switch (use them everywhere) is not written")
+        P.book(P.OPF, P.NAV, true)
+        P.d = load(fakeSettings(), nil, P.q())
+        eq(P.d.pagemap_show_page_labels == true and SG.same(P.d.copt_h_page_margins, { 16, 16 }), true,
+            "guard-labels-load: a contents file listed after the package file is found too")
+        -- a book that carries no page numbers of a print is not touched
+        P.book(P.OPF, P.TOC)
+        opens = 0
+        P.d = load(fakeSettings(), nil, P.q())
+        eq(opens, 1, "guard-labels-load: a new book without a page list is looked into once")
+        eq(P.d.pagemap_show_page_labels == nil and P.d.copt_h_page_margins == nil, true,
+            "guard-labels-load: and gets no switch and no margins")
+        eq(P.d.quran_style_guard == nil and P.d.copt_embedded_css == nil, true,
+            "guard-labels-load: and no mark: nothing at all is written into its settings")
+        P.book(QURAN_OPF, nil)
+        P.d = load(fakeSettings(), nil, P.q())
+        eq(P.d.pagemap_show_page_labels == nil and P.d.quran_style_guard == nil, true,
+            "guard-labels-load: a book without a contents file: the same")
+        P.book(P.OPF, nil)
+        P.d = load(fakeSettings(), nil, P.q())
+        eq(P.d.pagemap_show_page_labels == nil and P.d.quran_style_guard == nil, true,
+            "guard-labels-load: a contents file that is named and missing: the same")
+        -- a book known by its saved metadata is looked into for it
+        P.book(P.OPF, P.NAV)
+        opens = 0
+        P.d = load(fakeSettings({ doc_props = { keywords = "Quran" } }), nil, P.q())
+        eq(opens == 1 and P.d.pagemap_show_page_labels == true and P.d.quran_style_guard.labels == true, true,
+            "guard-labels-load: a book known by its metadata is looked into once for its page list, and set")
+        -- the reader's own choices
+        opens = 0
+        P.d = load(fakeSettings({ pagemap_show_page_labels = false, doc_props = { keywords = "Quran" } }), nil, P.q())
+        eq(P.d.pagemap_show_page_labels == false and P.d.copt_h_page_margins == nil and P.d.quran_style_guard == nil
+            and opens == 0, true, "guard-labels-load: a switch saved in the book is never touched: no mark, no look inside")
+        P.rd({ pagemap_show_page_labels = true })
+        P.d = load(fakeSettings(), nil, P.q())
+        eq(P.d.pagemap_show_page_labels, nil, "guard-labels-load: a default that shows them is inherited as it is")
+        eq(SG.same(P.d.copt_h_page_margins, { 16, 16 }) and P.d.quran_style_guard.labels == nil, true,
+            "guard-labels-load: the margins are raised for them as before, and the mark claims no switch")
+        P.rd({ copt_h_page_margins = { 20, 24 } })
+        P.d = load(fakeSettings(), nil, P.q())
+        eq(P.d.pagemap_show_page_labels == true and P.d.copt_h_page_margins == nil
+            and P.d.quran_style_guard.labels == true and P.d.quran_style_guard.sides == nil, true,
+            "guard-labels-load: default margins that hold the numbers are inherited as they are")
+        P.rd({ copt_h_page_margins = { 20, 12 } })
+        P.d = load(fakeSettings(), nil, P.q())
+        eq(SG.same(P.d.copt_h_page_margins, { 20, 16 }), true, "guard-labels-load: only the side that is too small is raised")
+        -- never into margins that cannot hold them. A book with side
+        -- margins of its own and no switch: one opened before KOReader
+        -- began to save the switch with every book (November 2025)
+        P.rd({})
+        P.d = load(fakeSettings({ copt_h_page_margins = { 10, 10 }, doc_props = { keywords = "Quran" } }), nil, P.q())
+        eq(P.d.pagemap_show_page_labels == nil and SG.same(P.d.copt_h_page_margins, { 10, 10 }), true,
+            "guard-labels-load: side margins saved in the book that are too small: neither they nor the numbers are touched")
+        eq(P.d.quran_style_guard, nil, "guard-labels-load: and the book is not marked")
+        P.d = load(fakeSettings({ copt_h_page_margins = { 16, 10 }, doc_props = { keywords = "Quran" } }), nil, P.q())
+        eq(P.d.pagemap_show_page_labels, nil, "guard-labels-load: one saved side too small is enough to leave the numbers off")
+        P.d = load(fakeSettings({ copt_h_page_margins = { 16, 20 }, doc_props = { keywords = "Quran" } }), nil, P.q())
+        eq(P.d.pagemap_show_page_labels == true and SG.same(P.d.copt_h_page_margins, { 16, 20 })
+            and P.d.quran_style_guard.labels == true and P.d.quran_style_guard.sides == nil, true,
+            "guard-labels-load: saved side margins that hold the numbers: the numbers are switched on, the margins kept")
+        -- what the numbers need cannot be worked out (no font to measure
+        -- with): nothing is switched on, at the stock margins they would
+        -- cover line ends
+        P.keep_font = package.loaded["ui/font"]
+        package.loaded["ui/font"] = { getFace = function() error("no font") end }
+        P.d = load(fakeSettings(), nil, P.q())
+        eq(P.d.pagemap_show_page_labels == nil and P.d.copt_h_page_margins == nil and P.d.quran_style_guard == nil, true,
+            "guard-labels-load: where the margin the numbers need cannot be worked out, nothing is switched on")
+        package.loaded["ui/font"] = P.keep_font
+        -- a reader who has KOReader count every new book's pages out by a
+        -- number of characters, in place of the book's own page numbers:
+        -- the numbers in the margin would not be the mushaf's
+        P.rd({ pagemap_chars_per_synthetic_page = 1500, pagemap_synthetic_overrides = true })
+        P.d = load(fakeSettings(), nil, P.q())
+        eq(P.d.pagemap_show_page_labels == nil and P.d.copt_h_page_margins == nil and P.d.quran_style_guard == nil, true,
+            "guard-labels-load: pages counted out by characters for every book: that reader's choice is left as it is")
+        P.rd({ pagemap_chars_per_synthetic_page = 1500 })
+        P.d = load(fakeSettings(), nil, P.q())
+        eq(P.d.pagemap_show_page_labels == true and SG.same(P.d.copt_h_page_margins, { 16, 16 }), true,
+            "guard-labels-load: counted-out pages only for books without their own: a Quran book keeps its print's numbers, and shows them")
+        P.rd({ pagemap_synthetic_overrides = true })
+        P.d = load(fakeSettings(), nil, P.q())
+        eq(P.d.pagemap_show_page_labels, true, "guard-labels-load: the override switch alone, with no number of characters, changes nothing")
+        P.rd({})
+        -- a book KOReader knows takes its count from its OWN settings: a
+        -- book with such a count saved (and wide margins of its own, no
+        -- switch: one opened under a KOReader of autumn 2025) is counted
+        -- out whatever the reader's defaults say
+        P.d = load(fakeSettings({ pagemap_chars_per_synthetic_page = 1500, copt_h_page_margins = { 20, 20 },
+            doc_props = { keywords = "Quran" } }), nil, P.q())
+        eq(P.d.pagemap_show_page_labels == nil and P.d.quran_style_guard == nil, true,
+            "guard-labels-load: a book with a count by characters of its own saved gets no numbers in its margin")
+        -- a reader who has KOReader ask about a new book's page numbers
+        -- ("Prompt when publisher page numbers available"): its question
+        -- is left to be asked
+        P.rd({ pagemap_notify_document_provided = true })
+        P.d = load(fakeSettings(), nil, P.q())
+        eq(P.d.pagemap_show_page_labels == nil and P.d.copt_h_page_margins == nil and P.d.quran_style_guard == nil, true,
+            "guard-labels-load: where KOReader asks about a new book's page numbers itself, the plugin sets nothing")
+        P.rd({ pagemap_notify_document_provided = false })
+        P.d = load(fakeSettings(), nil, P.q())
+        eq(P.d.pagemap_show_page_labels, true, "guard-labels-load: that prompt switched off again: as for any reader")
+        P.rd({})
+        -- not ours, guard off, paged, marked, unreadable
+        package.loaded["ffi/archiver"] = fakeArchiver({ { "META-INF/container.xml", CONTAINER },
+            { "OEBPS/toc.xhtml", P.NAV }, { "OEBPS/package.opf", NOVEL_OPF .. P.OPF:gsub("<dc:subject>Quran</dc:subject>", "") } })
+        P.d = load(fakeSettings(), nil, P.q())
+        eq(P.d.pagemap_show_page_labels == nil and P.d.quran_style_guard == nil, true,
+            "guard-labels-load: another new book keeps the reader's switch, page list or not")
+        P.book(P.OPF, P.NAV)
+        P.d = load(fakeSettings(), nil, P.q({ style_guard = false }))
+        eq(P.d.pagemap_show_page_labels, nil, "guard-labels-load: the guard's switch off leaves it")
+        P.d = load(fakeSettings(), { file = "/books/q.epub", info = { has_pages = true } }, P.q())
+        eq(P.d.pagemap_show_page_labels, nil, "guard-labels-load: a paged document is left alone")
+        P.d = load(fakeSettings({ quran_style_guard = { state = "ok" } }), nil, P.q())
+        eq(P.d.pagemap_show_page_labels, nil, "guard-labels-load: a book with the guard's mark is left alone")
+        package.loaded["ffi/archiver"] = fakeArchiver({}, "open")
+        P.d = load(fakeSettings({ doc_props = { keywords = "Quran" } }), nil, P.q())
+        eq(P.d.pagemap_show_page_labels == nil and P.d.quran_style_guard == nil, true,
+            "guard-labels-load: a file that cannot be read counts as a book without page numbers")
+        -- with the top bar on and stock KOReader in everything: one step, one mark
+        P.rd({ inverse_reading_order = false, hide_nonlinear_flows = false })
+        P.book(P.OPF:gsub("</spine>", '<itemref idref="endnotes" linear="no"/></spine>'), P.NAV)
+        P.d = load(fakeSettings(), nil, P.q({ show_header_overlay = true }))
+        eq(P.d.pagemap_show_page_labels == true and P.d.hide_nonlinear_flows == true and P.d.inverse_reading_order == true
+            and P.d.copt_t_page_margin == 28 and SG.same(P.d.copt_h_page_margins, { 16, 16 }), true,
+            "guard-labels-load: under stock KOReader the page numbers go with the margins, the page turns and the notes")
+        P.f = P.d.quran_style_guard
+        eq(P.f.labels == true and P.f.notes == true and P.f.turns == true and P.f.top == 15 and P.f.top_to == 28, true,
+            "guard-labels-load: in one mark")
+
+        -- once the book is ready: the notice
+        P.mk = function(flag, o)
+            o = o or {}
+            local q = reader(1, 1, flag)
+            q.ui.document.configurable.font_base_weight = 0
+            q.ui.document.configurable.t_page_margin = o.top or 15
+            q.ui.document.configurable.h_page_margins = o.sides or { 16, 16 }
+            q.ui.view = { inverse_reading_order = true, view_mode = "page" }
+            q.ui.pagemap = { has_pagemap = o.has ~= false, has_pagemap_document_provided = o.print ~= false,
+                show_page_labels = o.shown ~= false, use_page_labels = false,
+                chars_per_synthetic_page = o.synthetic,
+                resetLayout = function(self) self.resets = (self.resets or 0) + 1 end,
+                updateVisibleLabels = function(self) self.updates = (self.updates or 0) + 1 end }
+            if o.notes then
+                q.ui.rolling = { hide_nonlinear_flows = true }
+                q.ui.document.hasNonLinearFlows = function() return true end
+                q.ui.document.getVisiblePageCount = function() return 1 end
+                q.ui.document.hasHiddenFlows = function() return true end
+            end
+            return q
+        end
+        P.rd({})
+        shown = {}
+        P.x = P.mk({ state = "fixed", notice = true, labels = true, sides = { 10, 10 }, sides_to = { 16, 16 } })
+        QS.onReaderReady(P.x); runTicks()
+        eq(#shown == 1 and shown[1].text, P.HEAD .. P.B .. P.LINE .. "\n" .. P.B .. P.SIDES .. P.END,
+            "guard-labels-ready: the page numbers are told with KOReader's own name, before the margins they need")
+        eq(shown[1].show_icon == false and shown[1].width == math.floor(1072 * 0.85), true,
+            "guard-labels-ready: in the notice's wide box")
+        shown = {}
+        P.x = P.mk({ state = "fixed", notice = true, labels = true }, { shown = false })
+        QS.onReaderReady(P.x); runTicks()
+        eq(#shown, 0, "guard-labels-ready: numbers switched off again meanwhile are not claimed, and nothing else was done")
+        shown = {}
+        P.x = P.mk({ state = "fixed", notice = true, labels = true }, { has = false })
+        QS.onReaderReady(P.x); runTicks()
+        eq(#shown, 0, "guard-labels-ready: a book that turns out to carry no page numbers: nothing is said")
+        -- every line there can be: none is longer than the longest so far
+        shown = {}
+        P.x = P.mk({ state = "fixed", notice = true, style = true, weight = -0.5, top = 15, top_to = 28,
+            sides = { 10, 10 }, sides_to = { 16, 16 }, turns = true, notes = true, labels = true },
+            { top = 28, notes = true })
+        QS.onReaderReady(P.x); runTicks()
+        eq(#shown == 1 and shown[1].text, P.HEAD
+            .. P.B .. "style and fonts: on (your default: off)\n"
+            .. P.B .. "font weight: 0 (your default: -0.5)\n"
+            .. P.B .. "top margin: 28, for the top bar\n"
+            .. P.B .. P.LINE .. "\n"
+            .. P.B .. P.SIDES .. "\n"
+            .. P.B .. "page turns: right to left\n"
+            .. "   (next page: tap the left side)\n"
+            .. P.B .. P.NOTES .. P.END,
+            "notice: all seven things, each on its own line, the page numbers before their margins, the notes last")
+        P.over, P.count = 0, 0
+        for line in (shown[1] and shown[1].text or ""):gmatch("[^\n]+") do
+            P.count = P.count + 1
+            -- letters, not bytes: a bullet is one letter
+            local n = select(2, line:gsub("[^\128-\191]", ""))
+            if n > 41 then P.over = P.over + 1 end
+        end
+        eq(P.count, 11, "notice: eleven lines at most (a head, seven bullets, the hint, two closing sentences)")
+        eq(P.over, 0, "notice: no line is longer than 41 letters with the page numbers' line")
+
+        -- "Set this book up again" offers the page numbers
+        P.events = {}
+        P.open = function(o)
+            local q = P.mk(nil, o)
+            q.ui.document.configurable.b_page_margin = 15
+            q.ui.handleEvent = function(_, ev) P.events[#P.events + 1] = ev.handler end
+            return q
+        end
+        P.x = P.open({ shown = false, sides = { 10, 10 } })
+        P.ch = QS.setupState(P.x)
+        eq(type(P.ch) == "table" and P.ch.labels == true and SG.same(P.ch.sides_to, { 16, 16 }) and P.ch.layout == true
+            and P.ch.notes == nil and P.ch.turns == nil and P.ch.weight == nil and P.ch.style == nil, true,
+            "again-labels: a book without the numbers in its margin: they are offered, with the side margins they need")
+        shown = {}
+        eq(QS.askSetUpAgain(P.x), "asked", "again-labels: the row asks")
+        eq(shown[1] and shown[1].text, "Set up as a new Quran book:\n\n" .. P.B .. P.LINE .. "\n"
+            .. P.B .. "side margins: 10" .. P.A .. "16\n\nKOReader lays the book out again.",
+            "again-labels: its question names the page numbers with KOReader's own name, then the margins")
+        P.events = {}
+        eq(QS.setUpAgain(P.x, P.ch), "set", "again-labels: set without opening the book again")
+        eq(P.x.ui.pagemap.show_page_labels == true and P.x.ui.doc_settings._d.pagemap_show_page_labels == true, true,
+            "again-labels: the numbers are switched on and saved with the book")
+        eq(P.x.ui.pagemap.resets == 1 and P.x.ui.pagemap.updates == 1, true, "again-labels: KOReader's margin layer is built anew, as its own row does")
+        eq(table.concat(P.events, ","), "onSetPageHorizMargins", "again-labels: and the side margins go to KOReader in one step")
+        eq(QS.setupState(P.x), false, "again-labels: then nothing is left to do")
+        P.x = P.open({ shown = false, sides = { 16, 16 } })
+        P.ch = QS.setupState(P.x)
+        eq(type(P.ch) == "table" and P.ch.labels == true and P.ch.layout == nil and P.ch.sides_to == nil, true,
+            "again-labels: margins that hold them already: the numbers alone, nothing is laid out")
+        shown = {}
+        QS.askSetUpAgain(P.x)
+        eq(shown[1] and shown[1].text, "Set up as a new Quran book:\n\n" .. P.B .. P.LINE,
+            "again-labels: and the question does not speak of a layout")
+        P.events = {}
+        eq(QS.setUpAgain(P.x, P.ch) == "set" and P.x.ui.pagemap.show_page_labels == true and #P.events == 0, true,
+            "again-labels: switched on, with no event that lays the book out")
+        eq(QS.setupState(P.open({ shown = true })), false, "again-labels: a book that shows them, with margins that hold them: nothing")
+        eq(QS.setupState(P.open({ has = false, sides = { 10, 10 } })), false,
+            "again-labels: a book without page numbers: nothing, and no wider margins")
+        eq(QS.setupState(P.open({ print = false, shown = false, sides = { 10, 10 } })), false,
+            "again-labels: pages KOReader counts out itself are not a print's: not offered")
+        eq(QS.setupState(P.open({ synthetic = 1500, shown = false, sides = { 10, 10 } })), false,
+            "again-labels: nor where the reader chose such pages over the book's own")
+        -- what the numbers need cannot be worked out: they are not
+        -- offered, and no margin is changed on their account
+        P.keep_font2 = package.loaded["ui/font"]
+        package.loaded["ui/font"] = { getFace = function() error("no font") end }
+        eq(QS.setupState(P.open({ shown = false, sides = { 10, 10 } })), false,
+            "again-labels: where the margin the numbers need cannot be worked out, they are not offered")
+        P.ch = QS.setupState(P.open({ shown = false, sides = { 16, 16 } }))
+        eq(type(P.ch) == "table" and P.ch.labels == nil, true,
+            "again-labels: nor beside another change (here the margins a book without numbers would get)")
+        package.loaded["ui/font"] = P.keep_font2
+        P.st = QS.pagesState(P.open({}))
+        eq(type(P.st) == "table" and P.st.print == true and P.st.margin == true and P.st.use == false, true,
+            "setup-pages: the state says whether the numbers are a print's")
+
+        -- the guard's help names it
+        P.item = QS.menuItem(P.open({}))
+        P.help = ""
+        for _i, row in ipairs(P.item.sub_item_table) do
+            if row.text == "Set them right automatically" then P.help = row.help_text end
+        end
+        eq(P.help:find("shows them in the margin", 1, true) ~= nil, true, "setup-menu: the guard's help names the page numbers")
+
+        package.loaded["device"], package.loaded["ui/font"] = P.dev, P.font
+        package.loaded["ui/widget/textwidget"], package.loaded["ui/data/creoptions"] = P.tw, P.opts
+        package.loaded["apps/reader/modules/readerpagemap"], package.loaded["ui/bidi"] = P.pm, P.bd
+        package.loaded["ffi/archiver"], G_reader_settings = P.arch, P.grs
         shown = {}
     end
     -- 2026-11-21: the Setup menu's page turns row and "Set this book up

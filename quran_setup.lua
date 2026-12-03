@@ -139,14 +139,37 @@ everything agrees.
 The page numbers of the print (2026-12-02). Our books carry the pages of
 their printed mushaf; KOReader calls them "Stable page numbers" and has two
 switches per book: use them wherever a page number is shown, and show them
-in the margin. The guard sets neither; two rows of the Setup menu switch
-them for the open book, the way KOReader's own menu rows do. After the
-margin's row is switched on, the plugin asks once when the side margins
-are too small for the numbers.
+in the margin. Two rows of the Setup menu switch them for the open book,
+the way KOReader's own menu rows do. After the margin's row is switched
+on, the plugin asks once when the side margins are too small for the
+numbers.
+Since 2026-12-03 the guard switches the second one on for a NEW Quran book
+of ours ("Show stable page numbers in margin"): the number of the mushaf's
+page stands in the margin where that page starts. Only for a book whose
+file carries such a page list (its contents file says so), with no switch
+of its own, and while the reader's default is not on already. It is set
+before the book is loaded, together with the side margins the numbers
+need, so the book is laid out once. Never into margins that cannot hold
+the numbers: not where the book has side margins of its own that are too
+small (they are the reader's), and not where what the numbers need cannot
+be worked out. And not for a reader who has KOReader count the pages of
+every new book out by a number of characters in place of the book's own
+page numbers (or for a book that has such a count saved): the numbers in
+the margin would not be the mushaf's. And not for a reader who has
+KOReader ask about a new book's page numbers itself: its question is left
+to be asked. KOReader itself writes the reader's
+default into a book's settings when it first reads them, so after loading
+a new book cannot be told from one whose reader chose: the check after
+loading leaves the numbers alone, and "Set this book up again" offers them
+on the reader's tap. The other switch ("Use stable page numbers") is never
+set by the guard.
 
 The notice (2026-11-21) is a short list: one line for each thing that was
 done (under the page turns' line, where the next page is), and two closing
-sentences, each on a line of its own.
+sentences, each on a line of its own. A line that is one of KOReader's own
+switches carries KOReader's name for it, as its menu writes it ("Hide
+non-linear fragments", "Show stable page numbers in margin"; 2026-12-03),
+so that a reader finds the same words in KOReader's menu.
 
 "One of ours" is narrower than the plugin's book detection: a subject
 that is exactly "Quran" (the line our builder writes), or a book the
@@ -155,16 +178,17 @@ Quran in its subject or description is left to its reader.
 
 The guard only ever switches the style and the fonts ON, sets an
 inherited weight to 0, raises inherited margins that are too small, sets
-inherited left-to-right page turns to right to left and keeps inherited
-notes out of the page count, only in the book's own settings, and never
-changes the reader's defaults. The guard never lowers a margin.
+inherited left-to-right page turns to right to left, keeps inherited
+notes out of the page count and shows the mushaf's page numbers in the
+margin, only in the book's own settings, and never changes the reader's
+defaults. The guard never lowers a margin.
 
 "Set this book up again" (Setup menu, 2026-11-21) does for the open Quran
 book what the guard does for a new one, as things are now: style and
 fonts on, font weight 0, the margins a new book would get now (the
 reader's default margins, raised for the top bar and for KOReader's page
-numbers where they are shown), page turns right to left, the notes
-outside the page count. It also lowers a
+numbers), page turns right to left, the notes outside the page count, the
+mushaf's page numbers in the margin. It also lowers a
 margin that is larger than that, because the reader asked for it. It
 lists what it would change and asks first; everything is applied with one
 layout (or one reopening, when the style was off). The bottom margin is
@@ -368,6 +392,18 @@ local function labelsOn(saved, default)
     return default == true
 end
 
+-- The page numbers in the margin a book would INHERIT as off: true (the
+-- value to save). nil when there is nothing to do: the book has a switch
+-- of its own saved (KOReader writes one into every book it opens), or the
+-- reader's default (`default`, true: on) shows them already. Whether the
+-- book CARRIES page numbers of a print is in its file, which the caller
+-- reads.
+local function inheritedLabels(saved, default)
+    if saved ~= nil then return nil end
+    if default == true then return nil end
+    return true
+end
+
 -- What the Setup row would set for an open book: the top margin (nil:
 -- keep it) and the side margins (nil: keep them). `fit_top` is nil when
 -- the bar is off, `fit_side` when no page numbers are shown. Only ever
@@ -425,12 +461,13 @@ end
 -- KOReader's stock one) raised to what the top bar needs while it is on
 -- (`fit_top`), the reader's default side margins (else the stock pair)
 -- raised where KOReader's page numbers in the margin are shown and need
--- more (`fit_side`), page turns right to left, and the notes outside the
--- page count.
+-- more (`fit_side`: what they need, nil for a book that shows none and
+-- would get none), page turns right to left, the notes outside the page
+-- count, and the page numbers of the print in the margin.
 -- o = { default_top, stock_top, fit_top, default_sides, stock_sides,
 --       fit_side, mirrored }
 -- Returns { css, fonts, weight, top, sides = { left, right }, inverse,
--- notes } (top or sides nil when they cannot be known).
+-- notes, labels } (top or sides nil when they cannot be known).
 local function newBookSetup(o)
     local top = (type(o.default_top) == "number") and o.default_top or o.stock_top
     if type(top) ~= "number" then top = nil end
@@ -438,19 +475,21 @@ local function newBookSetup(o)
     local sides = marginPair(o.default_sides) or marginPair(o.stock_sides)
     if sides and o.fit_side ~= nil then sides = raisedSides(sides, o.fit_side) end
     return { css = 1, fonts = 1, weight = 0, top = top, sides = sides,
-             inverse = turnsValue(true, o.mirrored), notes = true }
+             inverse = turnsValue(true, o.mirrored), notes = true, labels = true }
 end
 
 -- What setting the open book up again would change: `now` = { css,
--- fonts, weight, top, sides = { left, right }, inverse, mirrored, notes }
--- (the open book; `inverse` nil when unknown; `notes` its notes switch,
--- nil when the book has no notes or the switch cannot take effect now),
--- `want` = newBookSetup(...).
+-- fonts, weight, top, sides = { left, right }, inverse, mirrored, notes,
+-- labels } (the open book; `inverse` nil when unknown; `notes` its notes
+-- switch, nil when the book has no notes or the switch cannot take effect
+-- now; `labels` its page numbers in the margin, nil when the book carries
+-- no page numbers of a print), `want` = newBookSetup(...).
 -- Returns nil when nothing would change, else { style = true (style or
 -- fonts off), weight = <the book's weight>, top = <now>, top_to = <new>,
 -- sides = <now pair>, sides_to = <new pair>, turns = <the switch's new
--- value>, notes = true (the notes go out of the page count), layout = true
--- when KOReader lays the book out again (everything but the page turns
+-- value>, notes = true (the notes go out of the page count), labels = true
+-- (the page numbers go into the margin), layout = true when KOReader lays
+-- the book out again (everything but the page turns and the page numbers
 -- does) }. A margin larger than a new book would get is lowered (the
 -- reader asked for it).
 local function setupChanges(now, want)
@@ -469,8 +508,9 @@ local function setupChanges(now, want)
         ch.turns = want.inverse == true
     end
     if now.notes == false and want.notes == true then ch.notes = true end
+    if now.labels == false and want.labels == true then ch.labels = true end
     ch.layout = (ch.style or ch.weight ~= nil or ch.top ~= nil or ch.sides ~= nil or ch.notes) and true or nil
-    if ch.layout == nil and ch.turns == nil then return nil end
+    if ch.layout == nil and ch.turns == nil and not ch.labels then return nil end
     return ch
 end
 
@@ -511,6 +551,31 @@ local function spineHasNonLinear(opf)
     return false
 end
 
+-- The path of a book's contents file (the manifest's entry marked as the
+-- navigation document), from its package file's text and that file's own
+-- path inside the book. nil when there is none.
+local function opfNavPath(opf, opf_path)
+    if type(opf) ~= "string" then return nil end
+    for item in opf:gmatch("<item%s[^>]*>") do
+        local props = item:match('properties%s*=%s*"([^"]*)"') or item:match("properties%s*=%s*'([^']*)'")
+        if props and (" " .. props .. " "):find(" nav ", 1, true) then
+            local href = item:match('href%s*=%s*"([^"]+)"') or item:match("href%s*=%s*'([^']+)'")
+            if not href then return nil end
+            local dir = (type(opf_path) == "string") and opf_path:match("^(.*/)") or ""
+            return dir .. href
+        end
+    end
+    return nil
+end
+
+-- Does a contents file list the pages of a print (an EPUB page list)?
+-- KOReader then has "Stable page numbers" of the publisher for the book.
+local function navHasPageList(nav)
+    if type(nav) ~= "string" then return false end
+    return nav:find('epub:type%s*=%s*"page%-list"') ~= nil
+        or nav:find("epub:type%s*=%s*'page%-list'") ~= nil
+end
+
 -- What to do before a book is loaded.
 --   "skip": nothing (guard off, a paged document, a book seen before, or
 --           a book that will open with both switches on, with no
@@ -519,9 +584,11 @@ end
 --   "fix":  one of ours and it would open with the style or fonts off,
 --           with an inherited font weight, with inherited margins too
 --           small for the top bar or for the page numbers in the margin,
---           with inherited left-to-right page turns, or with its notes
---           counted among its pages by inheritance (whether the book HAS
---           notes is in its file, which the caller reads: with none, and
+--           with inherited left-to-right page turns, with its notes
+--           counted among its pages by inheritance, or with the page
+--           numbers of its print not in the margin by inheritance (whether
+--           the book HAS notes, and whether it CARRIES such page numbers,
+--           is in its file, which the caller reads: with neither, and
 --           nothing else to fix, the caller leaves the book alone)
 --   "peek": it would open that way and KOReader holds no metadata
 --           for it yet: look inside the file to see whether it is ours
@@ -529,7 +596,9 @@ end
 --       default_fonts, saved_weight, default_weight, saved_top,
 --       default_top, stock_top, fit_top, saved_sides, default_sides,
 --       stock_sides, fit_side, saved_turns, default_turns, mirrored,
---       saved_notes, default_notes, props }
+--       saved_notes, default_notes, saved_labels, default_labels, props }
+-- (`fit_side`: what the page numbers need where the book would show them
+-- by its own switch or by the reader's default; nil otherwise.)
 local function earlyPlan(o)
     if not o.guard_on or o.paged or o.flag ~= nil then return "skip" end
     if styleOn(effective(o.saved_css, o.default_css),
@@ -538,7 +607,8 @@ local function earlyPlan(o)
         and inheritedTop(o.saved_top, o.default_top, o.stock_top, o.fit_top) == nil
         and inheritedSides(o.saved_sides, o.default_sides, o.stock_sides, o.fit_side) == nil
         and inheritedTurns(o.saved_turns, o.default_turns, o.mirrored) == nil
-        and inheritedNotes(o.saved_notes, o.default_notes) == nil then
+        and inheritedNotes(o.saved_notes, o.default_notes) == nil
+        and inheritedLabels(o.saved_labels, o.default_labels) == nil then
         return "skip"
     end
     if type(o.props) == "table" then
@@ -574,23 +644,26 @@ local function readyPlan(flag, css, fonts, guard_on, ours, weight, turns)
 end
 
 -- What the notice says: the style line, the weight line, the margin
--- lines, the page turns line, the notes line, or several. `flag` is the
--- mark of a fixed book ({ style = true, weight = <old>, top = <old>,
--- top_to = <new>, sides = <old pair>, sides_to = <new pair>, turns = true,
--- notes = true }); a mark from before the weight was guarded names none of
--- them and means the style. `style_ok`, `weight_ok`, `top_ok`, `sides_ok`,
--- `turns_ok`, `notes_ok`: is it still true now? (For the notes: does the
--- book have notes at all, and are they outside its page count now.)
-local function noticeParts(flag, style_ok, weight_ok, top_ok, sides_ok, turns_ok, notes_ok)
+-- lines, the page turns line, the notes line, the page numbers line, or
+-- several. `flag` is the mark of a fixed book ({ style = true, weight =
+-- <old>, top = <old>, top_to = <new>, sides = <old pair>, sides_to = <new
+-- pair>, turns = true, notes = true, labels = true }); a mark from before
+-- the weight was guarded names none of them and means the style.
+-- `style_ok`, `weight_ok`, `top_ok`, `sides_ok`, `turns_ok`, `notes_ok`,
+-- `labels_ok`: is it still true now? (For the notes: does the book have
+-- notes at all, and are they outside its page count now. For the page
+-- numbers: does the book show them in its margin now.)
+local function noticeParts(flag, style_ok, weight_ok, top_ok, sides_ok, turns_ok, notes_ok, labels_ok)
     local style = flag.style
         or (flag.weight == nil and flag.top == nil and flag.sides == nil and not flag.turns
-            and not flag.notes)
+            and not flag.notes and not flag.labels)
     return (style and style_ok) and true or false,
         (flag.weight ~= nil and weight_ok) and flag.weight or nil,
         (flag.top ~= nil and flag.top_to ~= nil and top_ok) and flag.top or nil,
         (flag.sides ~= nil and flag.sides_to ~= nil and sides_ok) and flag.sides or nil,
         (flag.turns and turns_ok) and true or false,
-        (flag.notes and notes_ok) and true or false
+        (flag.notes and notes_ok) and true or false,
+        (flag.labels and labels_ok) and true or false
 end
 -- [/style-guard]
 
@@ -744,15 +817,17 @@ local function labelsShown(quran)
 end
 
 -- Subject and description of a book KOReader has never opened, read from
--- the EPUB file itself, and whether its reading order holds a part outside
--- it (its notes). Only called for a book that may need something set; any
--- failure just means "not recognised" (and "no notes"), and the check
+-- the EPUB file itself, whether its reading order holds a part outside
+-- it (its notes), and, when the caller asks (`want_pages`) and the book is
+-- one of ours, whether its contents file lists the pages of a print. Only
+-- called for a book that may need something set; any failure just means
+-- "not recognised" (and "no notes", "no page numbers"), and the check
 -- after loading takes over.
-local function peekEpub(path)
+local function peekEpub(path, want_pages)
     if type(path) ~= "string" or not path:lower():find("%.epub$") then return nil end
     local ok, Archiver = pcall(require, "ffi/archiver")
     if not ok or type(Archiver) ~= "table" or not Archiver.Reader then return nil end
-    local keywords, description, nonlinear, arc
+    local keywords, description, nonlinear, pages, arc
     local done, err = pcall(function()
         arc = Archiver.Reader:new()
         if not arc:open(path) then
@@ -773,13 +848,29 @@ local function peekEpub(path)
         if opf_path and not opf then opf = arc:extractToMemory(opf_path) end
         keywords, description = opfMeta(opf)
         nonlinear = spineHasNonLinear(opf)
+        if want_pages and isOurSubject(keywords) then
+            local nav_path = opfNavPath(opf, opf_path)
+            local nav = nav_path and arc:extractToMemory(nav_path) or nil
+            if nav_path and nav == nil then
+                -- KOReader's archive reader knows an entry only once it
+                -- has walked to it: a contents file listed after the
+                -- package file is walked to now
+                for entry in arc:iterate() do
+                    if entry.path == nav_path then
+                        nav = arc:extractToMemory(entry.path)
+                        break
+                    end
+                end
+            end
+            pages = navHasPageList(nav)
+        end
     end)
     -- the file is released on every path, a failed read included
     if arc then pcall(function() arc:close() end) end
     if not done then
         logger.info("quran.koplugin: style guard: could not look inside", path, tostring(err))
     end
-    return keywords, description, nonlinear == true
+    return keywords, description, nonlinear == true, pages == true
 end
 
 --- Before the book is loaded: fix the book's own settings so its first
@@ -796,14 +887,22 @@ function M.beforeLoad(quran, doc_settings, document)
     local G = rawget(_G, "G_reader_settings")   -- KOReader's global
     local paged = (document.info and document.info.has_pages) and true or false
     local flag = doc_settings:readSetting(FLAG)
+    -- The page numbers in the margin: `labels_now`, the book would show
+    -- them by its own switch or by the reader's default; `labels_new`, it
+    -- would not, and the guard switches them on when the book carries page
+    -- numbers of a print (known once its file was looked into).
+    local saved_labels = doc_settings:readSetting(LABELS_KEY)
+    local default_labels = G and G:readSetting(LABELS_KEY)
+    local labels_now = labelsOn(saved_labels, default_labels)
+    local labels_new = inheritedLabels(saved_labels, default_labels)
     -- the margins the top bar and the page numbers need (nil: nothing to
     -- do, they are off), worked out only for a book the guard may change
-    local fit_top, fit_side
+    local fit_top, fit_label
     if guardOn(quran) and not paged and flag == nil then
         fit_top = barOn(quran) and M.fittingTop(quran) or nil
-        fit_side = labelsOn(doc_settings:readSetting(LABELS_KEY), G and G:readSetting(LABELS_KEY))
-            and M.fittingSide(quran) or nil
+        fit_label = (labels_now or labels_new) and M.fittingSide(quran) or nil
     end
+    local fit_side = labels_now and fit_label or nil
     local stock_top = stockOption("t_page_margin", 15)
     local stock_sides = stockOption("h_page_margins", { 10, 10 })
     local mirrored = mirroredUI()
@@ -830,14 +929,17 @@ function M.beforeLoad(quran, doc_settings, document)
         mirrored = mirrored,
         saved_notes = doc_settings:readSetting(NOTES_KEY),
         default_notes = defaultNotes(),
+        saved_labels = saved_labels,
+        default_labels = default_labels,
         props = doc_settings:readSetting("doc_props"),
     })
-    -- does the book have notes (a part outside its reading order)? Known
-    -- once its file was looked into
-    local peeked, nonlinear = false, false
+    -- does the book have notes (a part outside its reading order), and
+    -- does it carry the page numbers of a print? Known once its file was
+    -- looked into
+    local peeked, nonlinear, pages = false, false, false
     if plan == "peek" then
         local keywords, _description
-        keywords, _description, nonlinear = peekEpub(document.file)
+        keywords, _description, nonlinear, pages = peekEpub(document.file, labels_new)
         peeked = true
         plan = isOurSubject(keywords) and "fix" or "skip"
     end
@@ -849,20 +951,56 @@ function M.beforeLoad(quran, doc_settings, document)
         G and G:readSetting(WEIGHT_KEY))
     local top = inheritedTop(doc_settings:readSetting(TOP_KEY),
         G and G:readSetting(TOP_KEY), stock_top, fit_top)
+    local turns = inheritedTurns(doc_settings:readSetting(TURNS_KEY), defaultTurns(), mirrored)
+    local notes = inheritedNotes(doc_settings:readSetting(NOTES_KEY), defaultNotes())
+    -- the notes only for a book that has some, the page numbers only for
+    -- a book that carries them; a book known by its saved metadata is
+    -- looked into for that now
+    if (notes or labels_new) and not peeked then
+        local _keywords, _description
+        _keywords, _description, nonlinear, pages = peekEpub(document.file, labels_new)
+    end
+    notes = (notes and nonlinear == true) or nil
+    -- The page numbers go into the margin only where the margin will hold
+    -- them: the plugin can work out what they need, and the book either
+    -- takes the reader's default side margins (raised below where they are
+    -- too small) or has side margins of its own that are wide enough.
+    -- Margins a book has saved are the reader's and are never changed, and
+    -- at KOReader's stock 10 a number's box covers line ends. (A book that
+    -- was opened before KOReader began to save this switch with every
+    -- book, in November 2025, has margins of its own and no switch.)
+    -- And only where the numbers will be the print's: a reader can have
+    -- KOReader count every book's pages out by a number of characters
+    -- instead ("Characters per page" with "Override publisher page
+    -- numbers", both among its defaults for new books); the numbers in the
+    -- margin would then be those, not the mushaf's, and that reader's
+    -- choice is left as it is.
+    -- KOReader takes that choice from its defaults for a book it has no
+    -- metadata of, and from the book's own settings for a book it knows:
+    -- a book that has such a number saved is counted out too.
+    -- And not where the reader has KOReader ask about a new book's page
+    -- numbers itself ("Prompt when publisher page numbers available"):
+    -- KOReader's question, whose "yes" switches both of its switches,
+    -- would not be asked for a book that already has one of them on.
+    local labels = nil
+    local counted_out = doc_settings:readSetting("pagemap_chars_per_synthetic_page") ~= nil
+        or (G ~= nil and G:readSetting("pagemap_chars_per_synthetic_page") ~= nil
+            and G:readSetting("pagemap_synthetic_overrides") == true)
+    local asked_by_koreader = G ~= nil and G:readSetting("pagemap_notify_document_provided") == true
+    if labels_new and pages == true and fit_label ~= nil and not counted_out and not asked_by_koreader then
+        local own = marginPair(doc_settings:readSetting(SIDES_KEY))
+        if own == nil or (own[1] >= fit_label and own[2] >= fit_label) then labels = true end
+    end
+    -- the side margins hold the page numbers where the book shows them
+    -- already, and where it will now
+    if labels then fit_side = fit_label end
     local sides = inheritedSides(doc_settings:readSetting(SIDES_KEY),
         G and G:readSetting(SIDES_KEY), stock_sides, fit_side)
     local sides_to = sides and raisedSides(sides, fit_side) or nil
-    local turns = inheritedTurns(doc_settings:readSetting(TURNS_KEY), defaultTurns(), mirrored)
-    local notes = inheritedNotes(doc_settings:readSetting(NOTES_KEY), defaultNotes())
-    -- only for a book that has notes; a book known by its saved metadata
-    -- is looked into for that now
-    if notes and not peeked then
-        local _keywords, _description
-        _keywords, _description, nonlinear = peekEpub(document.file)
-    end
-    notes = (notes and nonlinear == true) or nil
-    -- the notes were the only reason and this book has none: nothing to do
-    if not style_off and weight == nil and top == nil and sides == nil and turns == nil and notes == nil then
+    -- the notes or the page numbers were the only reason and this book has
+    -- neither: nothing to do
+    if not style_off and weight == nil and top == nil and sides == nil and turns == nil and notes == nil
+        and labels == nil then
         return
     end
     doc_settings:saveSetting(STYLE_KEY, 1)
@@ -874,6 +1012,10 @@ function M.beforeLoad(quran, doc_settings, document)
     -- The same for the notes (ReaderRolling:onReadSettings, before the book
     -- is laid out)
     if notes then doc_settings:saveSetting(NOTES_KEY, true) end
+    -- And for the page numbers in the margin (ReaderPageMap:onReadSettings
+    -- takes the book's own value where there is one); they are painted
+    -- over the margin, nothing is laid out for them
+    if labels then doc_settings:saveSetting(LABELS_KEY, true) end
     if top ~= nil then
         doc_settings:saveSetting(TOP_KEY, fit_top)
         -- With "Sync T/B Margins" on, the next change of either margin
@@ -894,6 +1036,7 @@ function M.beforeLoad(quran, doc_settings, document)
         sides = sides, sides_to = sides_to,
         turns = (turns ~= nil) or nil,
         notes = notes,
+        labels = labels,
     })
     if style_off then
         -- A page cache built while the style was off would bring the old
@@ -921,6 +1064,9 @@ function M.beforeLoad(quran, doc_settings, document)
     if notes then
         logger.info("quran.koplugin: style guard: notes kept out of the page count before loading", document.file)
     end
+    if labels then
+        logger.info("quran.koplugin: style guard: page numbers of the print shown in the margin before loading", document.file)
+    end
 end
 
 -- A pair of side margins in a sentence: "10", or "10 and 20"
@@ -934,15 +1080,29 @@ local function bullet(text)
     return "\226\128\162 " .. text
 end
 
+-- Two lines of a notice or a question that are switches of KOReader's own:
+-- each carries KOReader's name for the switch, as its menu writes it (and
+-- as KOReader translates it), so that a reader finds the same words there.
+-- The notes: "Hide non-linear fragments" (first tab of KOReader's menu).
+local function notesLine()
+    return string.format(_("%s (notes): on"), _("Hide non-linear fragments"))
+end
+-- The page numbers of the print in the margin: "Show stable page numbers
+-- in margin" (first tab of KOReader's menu > Settings > Stable page numbers)
+local function labelsLine()
+    return string.format(_("%s: on"), _("Show stable page numbers in margin"))
+end
+
 -- What the plugin did to a new book, as a short list: one line for each
 -- thing done (the weight with the default the book would have taken, the
--- margins with what they are now). Where the next page is stands right
--- under the page turns' line, as a line of its own, while the reader's
--- page-turn taps are left and right (`side_taps`). The notes' line comes
--- last (`notes`). Then two closing lines, each a whole sentence on a line
--- of its own: a sentence set beside another one was read as belonging to
--- it. nil when there is nothing to say.
-local function noticeText(style, weight, top_to, sides_to, turns, side_taps, notes)
+-- margins with what they are now). The page numbers' line (`labels`)
+-- stands before the side margins they need. Where the next page is stands
+-- right under the page turns' line, as a line of its own, while the
+-- reader's page-turn taps are left and right (`side_taps`). The notes'
+-- line comes last (`notes`). Then two closing lines, each a whole sentence
+-- on a line of its own: a sentence set beside another one was read as
+-- belonging to it. nil when there is nothing to say.
+local function noticeText(style, weight, top_to, sides_to, turns, side_taps, notes, labels)
     local lines = {}
     if style then
         lines[#lines + 1] = bullet(_("style and fonts: on (your default: off)"))
@@ -952,6 +1112,9 @@ local function noticeText(style, weight, top_to, sides_to, turns, side_taps, not
     end
     if top_to ~= nil then
         lines[#lines + 1] = bullet(string.format(_("top margin: %d, for the top bar"), top_to))
+    end
+    if labels then
+        lines[#lines + 1] = bullet(labelsLine())
     end
     if sides_to ~= nil then
         lines[#lines + 1] = bullet(string.format(_("side margins: %s, for the page numbers"), pairWords(sides_to)))
@@ -963,7 +1126,7 @@ local function noticeText(style, weight, top_to, sides_to, turns, side_taps, not
         end
     end
     if notes then
-        lines[#lines + 1] = bullet(_("notes: outside the page count"))
+        lines[#lines + 1] = bullet(notesLine())
     end
     if #lines == 0 then return nil end
     return _("The Quran plugin set this book up:") .. "\n\n" .. table.concat(lines, "\n") .. "\n\n"
@@ -987,8 +1150,8 @@ end
 
 -- Tell the reader what was done, once the book's start-up has run to its
 -- end (noticeText says what)
-local function showNotice(style, weight, top_to, sides_to, turns, notes)
-    local text = noticeText(style, weight, top_to, sides_to, turns, sideTaps(), notes)
+local function showNotice(style, weight, top_to, sides_to, turns, notes, labels)
+    local text = noticeText(style, weight, top_to, sides_to, turns, sideTaps(), notes, labels)
     if text == nil then return end
     local UIManager = require("ui/uimanager")
     UIManager:nextTick(function()
@@ -1224,15 +1387,17 @@ function M.onReaderReady(quran)
         doc_settings:saveSetting(FLAG, flag)
         -- say it only if it is true (something else may have undone it)
         local c = doc.configurable
-        local style, weight, top, sides, turns, notes = noticeParts(flag,
+        local style, weight, top, sides, turns, notes, labels = noticeParts(flag,
             styleOn(c.embedded_css, c.embedded_fonts),
             c.font_base_weight == 0,
             c.t_page_margin == flag.top_to,
             sameSides(c.h_page_margins, flag.sides_to),
             ui.view ~= nil and rtlTurns(ui.view.inverse_reading_order, mirroredUI()),
-            notesTold(ui))
+            notesTold(ui),
+            labelsShown(quran))
         -- (the old margins stand for "still true"; the text names the new ones)
-        showNotice(style, weight, top and flag.top_to or nil, sides and flag.sides_to or nil, turns, notes)
+        showNotice(style, weight, top and flag.top_to or nil, sides and flag.sides_to or nil, turns, notes,
+            labels)
     elseif plan == "mark" then
         doc_settings:saveSetting(FLAG, { state = "ok" })
     elseif plan == "weight" then
@@ -1431,7 +1596,10 @@ function M.pagesState(quran)
     if not (quran._is_quran_book and ui and ui.document) then return nil end
     local pm = ui.pagemap
     if not (type(pm) == "table" and pm.has_pagemap == true) then return "none" end
-    return { use = pm.use_page_labels == true, margin = pm.show_page_labels == true }
+    return { use = pm.use_page_labels == true, margin = pm.show_page_labels == true,
+             -- the numbers are the book's own (a print's), not pages KOReader
+             -- counts out itself by a number of characters
+             print = pm.has_pagemap_document_provided == true and pm.chars_per_synthetic_page == nil }
 end
 
 --- Switch the open book's page numbers of the print: `use` (nil: keep it)
@@ -1485,11 +1653,28 @@ function M.setupState(quran)
     local c = ui.document.configurable
     local G = rawget(_G, "G_reader_settings")   -- KOReader's global
     local mirrored = mirroredUI()
+    -- the page numbers of the print in the margin: only for a book that
+    -- carries such numbers. A new book shows them, so the side margins a
+    -- new book would get hold them, also while this book shows none yet.
+    local pg, labels = M.pagesState(quran), nil
+    if type(pg) == "table" and pg.print then labels = pg.margin end
+    local fit_side = st.fit_side
+    if labels == false then
+        local need = M.fittingSide(quran)
+        if need == nil then
+            -- what the numbers need cannot be worked out: they are not
+            -- offered (a new book would not get them either), and no
+            -- margin is changed on their account
+            labels = nil
+        else
+            fit_side = need
+        end
+    end
     local want = newBookSetup({
         default_top = G and G:readSetting(TOP_KEY), stock_top = stockOption("t_page_margin", 15),
         fit_top = st.fit_top,
         default_sides = G and G:readSetting(SIDES_KEY), stock_sides = stockOption("h_page_margins", { 10, 10 }),
-        fit_side = st.fit_side,
+        fit_side = fit_side,
         mirrored = mirrored,
     })
     -- the notes: only where the book has some and the switch takes effect;
@@ -1500,7 +1685,7 @@ function M.setupState(quran)
         css = c.embedded_css, fonts = c.embedded_fonts, weight = c.font_base_weight,
         top = st.top, sides = st.sides,
         inverse = ui.view and ui.view.inverse_reading_order, mirrored = mirrored,
-        notes = notes,
+        notes = notes, labels = labels,
     }, want) or false
 end
 
@@ -1526,6 +1711,9 @@ function M.setUpAgain(quran, ch)
     if ch.weight ~= nil then doc_settings:saveSetting(WEIGHT_KEY, 0) end
     -- the view keeps the switch and saves it with the book
     if ch.turns ~= nil then M.setTurns(quran, true) end
+    -- the page numbers in the margin: switched and saved at once (nothing
+    -- is laid out for them; the margins they need follow with the rest)
+    if ch.labels then M.setPages(quran, nil, true) end
     if not ch.style and not ch.notes then
         M.setMargins(quran, ch.top_to, ch.sides_to, ch.weight ~= nil and 0 or nil)
         return "set"
@@ -1627,12 +1815,13 @@ local function changesText(ch)
     if ch.top_to ~= nil then
         lines[#lines + 1] = bullet(string.format(_("top margin: %s"), tostring(ch.top) .. ARROW .. tostring(ch.top_to)))
     end
+    if ch.labels then lines[#lines + 1] = bullet(labelsLine()) end
     if ch.sides_to ~= nil then
         lines[#lines + 1] = bullet(string.format(_("side margins: %s"),
             pairWords(ch.sides) .. ARROW .. pairWords(ch.sides_to)))
     end
     if ch.turns ~= nil then lines[#lines + 1] = bullet(_("page turns: right to left")) end
-    if ch.notes then lines[#lines + 1] = bullet(_("notes: outside the page count")) end
+    if ch.notes then lines[#lines + 1] = bullet(notesLine()) end
     local text = _("Set up as a new Quran book:") .. "\n\n" .. table.concat(lines, "\n")
     if ch.layout then text = text .. "\n\n" .. _("KOReader lays the book out again.") end
     return text
@@ -1884,7 +2073,7 @@ function M.menuItem(quran)
                     if M.styleState(quran) == "none" then return _("Set this book up again (open a Quran book)") end
                     return _("Set this book up again")
                 end,
-                help_text = _("Does for the open book what the plugin does for a new Quran book, as things are now: its own style and fonts on, font weight 0, the margins a new book would get (your default margins, raised for the top bar and for KOReader's page numbers where they are shown), page turns right to left, the notes outside the page count. It also lowers a margin that is larger than that, for instance after you made the top bar smaller or switched the page numbers off. It shows what it would change and asks first."),
+                help_text = _("Does for the open book what the plugin does for a new Quran book, as things are now: its own style and fonts on, font weight 0, the margins a new book would get (your default margins, raised for the top bar and for KOReader's page numbers), page turns right to left, the notes outside the page count, the printed mushaf's page numbers in the margin. It also lowers a margin that is larger than that, for instance after you made the top bar smaller. It shows what it would change and asks first."),
                 enabled_func = function() return M.styleState(quran) ~= "none" end,
                 keep_menu_open = true,
                 callback = function(touchmenu_instance)
@@ -1901,7 +2090,7 @@ function M.menuItem(quran)
             },
             {
                 text = _("Set them right automatically"),
-                help_text = _("When the plugin first meets a Quran book of this project with its style or fonts off, it switches both on for that book. When a new Quran book would take a default font weight other than 0, it sets the weight to 0 for that book. When a new Quran book would take margins too small for the top bar or for KOReader's page numbers in the margin, it raises them before the book is laid out. When a new Quran book would turn its pages left to right, it turns them right to left for that book. When a new Quran book would count its notes among its pages, it keeps them out of the page count for that book. It tells you, does this once per book and never changes your defaults for other books. Change them again and the plugin leaves that book alone. And when you switch the top bar on or change its font size while the open book's top margin is too small, it asks whether to raise it."),
+                help_text = _("When the plugin first meets a Quran book of this project with its style or fonts off, it switches both on for that book. When a new Quran book would take a default font weight other than 0, it sets the weight to 0 for that book. When a new Quran book would take margins too small for the top bar or for KOReader's page numbers in the margin, it raises them before the book is laid out. When a new Quran book would turn its pages left to right, it turns them right to left for that book. When a new Quran book would count its notes among its pages, it keeps them out of the page count for that book. When a new Quran book carries the page numbers of its printed mushaf, it shows them in the margin for that book. It tells you, does this once per book and never changes your defaults for other books. Change them again and the plugin leaves that book alone. And when you switch the top bar on or change its font size while the open book's top margin is too small, it asks whether to raise it."),
                 checked_func = function() return guardOn(quran) end,
                 callback = function()
                     quran.settings:saveSetting("style_guard", not guardOn(quran))

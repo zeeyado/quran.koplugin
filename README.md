@@ -113,12 +113,16 @@ list.
   reads "inside", as KOReader's status bar counts, and a tap says why.
 - **The page numbers of the printed mushaf.** The Quran books carry the
   page numbers of their printed mushaf (KOReader calls them "stable page
-  numbers"). Two rows of the Setup menu switch them for the open book:
-  one lets KOReader use them wherever it shows a page number (its status
-  bar, Go to, bookmarks), the other shows them in the margin where each
-  printed page starts. When the side margins are too small for the
-  numbers, the plugin asks whether to raise them. The plugin switches
-  neither by itself.
+  numbers"). A new Quran book shows them in the margin, where each
+  printed page starts (KOReader's switch "Show stable page numbers in
+  margin"), with side margins that hold them, before it is laid out, and
+  the plugin tells you. A book that has its own setting keeps it, and no
+  numbers are put into side margins of a book's own that are too small
+  for them. Two rows of the Setup menu switch the numbers for the open
+  book: one lets KOReader use them wherever it shows a page number (its
+  status bar, Go to, bookmarks; the plugin never sets that one by
+  itself), the other shows them in the margin. When the side margins are
+  too small for the numbers, the plugin asks whether to raise them.
 - **The fonts of popups.** KOReader draws a note popup, and a dictionary
   entry shown as HTML, with fonts of its own, whatever the book says:
   Arabic, Urdu, Persian, Bengali and Hindi letters come from a fallback
@@ -141,11 +145,10 @@ list.
 - **Gestures.** Give the quick panel, go to ayah, the Explorer and the
   other actions a gesture, or remove one, without leaving the plugin.
 
-**Set this book up again**, a row in the Setup menu, does the first five
+**Set this book up again**, a row in the Setup menu, does the first six
 anew for the open book, as for a new one. It also lowers a margin that is
 larger than a new book would get, for instance after you made the top bar
-smaller or switched KOReader's page numbers off. It lists what it would
-change and asks first.
+smaller. It lists what it would change and asks first.
 
 ## Feedback
 
