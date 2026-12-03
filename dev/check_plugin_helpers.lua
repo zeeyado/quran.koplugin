@@ -9511,7 +9511,19 @@ do
     local UIMg = require("ui/uimanager")
     local saved_show, saved_tick = UIMg.show, UIMg.nextTick
     local shown, ticks = {}, {}
-    UIMg.show = function(_, w) shown[#shown + 1] = w end
+    -- A question that is a list comes as KOReader's button dialog (the
+    -- stand-in hands back what it was built from): its text is the title,
+    -- its answers are its two buttons. Read here the way a question box
+    -- is read, so that one set of checks covers both kinds; `list` marks it.
+    UIMg.show = function(_, w)
+        if type(w) == "table" and w.text == nil and type(w.title) == "string" and type(w.buttons) == "table" then
+            local row = w.buttons[1]
+            w.list, w.text = true, w.title
+            w.cancel_text, w.ok_text = row[1].text, row[2].text
+            w.cancel_button, w.ok_callback = row[1].callback, row[2].callback
+        end
+        shown[#shown + 1] = w
+    end
     UIMg.nextTick = function(_, fn) ticks[#ticks + 1] = fn end
     local function runTicks()
         local list = ticks
@@ -9819,7 +9831,7 @@ do
             T.row.callback(T.um)
             eq(#shown == T.n + 1 and #T.events == 0, true, "setup-margins: a tap with nothing to do only says so")
             eq(shown[#shown].text,
-                "The top bar is off. KOReader's page numbers in the margin are off. Nothing to do.",
+                "The top bar is off.\nThe page numbers in the margin are off.\nNothing to do.",
                 "setup-margins: and says why")
             q.settings._d.show_header_overlay = true
             eq(T.say(), "Margins: top 15" .. T.A .. "28, sides 10",
@@ -9844,9 +9856,8 @@ do
             T.n = #shown
             T.row.callback(T.um)
             eq(#T.events == 4 and #shown == T.n + 1, true, "setup-margins: a tap on margins that hold both sends nothing")
-            eq(shown[#shown].text, "The top margin holds the top bar (it needs 28). "
-                .. "The side margins hold KOReader's page numbers (they need 16). Nothing to do.",
-                "setup-margins: and says what they need")
+            eq(shown[#shown].text, "The top margin holds the top bar.\nThe side margins hold the page numbers.\nNothing to do.",
+                "setup-margins: and says that they hold both, one sentence on a line")
             T.cfg.h_page_margins = { 10, 20 }
             eq(T.say(), "Margins: top 28, left 10" .. T.A .. "16, right 20",
                 "setup-margins: sides only, a larger side kept")
@@ -9894,8 +9905,8 @@ do
             T.n = #shown
             eq(QS.askTopMargin(q), true, "bar-question: bar on, top margin 15: the reader is asked")
             T.box = shown[#shown]
-            eq(#shown == T.n + 1 and T.box.text, "The top bar needs a top margin of 28. This book has 15. Set 28? KOReader lays the book out again.",
-                "bar-question: in plain words, with both numbers")
+            eq(#shown == T.n + 1 and T.box.text, "The top bar needs more room.\nTop margin: 15 \226\134\146 28?\nKOReader lays the book out again.",
+                "bar-question: three short sentences, one on a line, with both numbers")
             eq(T.box.ok_text .. "|" .. T.box.cancel_text, "Set 28|Leave it", "bar-question: the two buttons")
             eq(T.box.cancel_callback, nil, "bar-question: \"Leave it\" does nothing")
             eq(#T.events, 6, "bar-question: nothing is set before the answer")
@@ -9907,7 +9918,7 @@ do
             eq(QS.askTopMargin(q), false, "bar-question: a margin that holds the bar asks nothing")
             q.settings._d.header_font_size = 20
             eq(QS.askTopMargin(q), true, "bar-question: a font size that no longer fits asks")
-            eq(shown[#shown].text:find("top margin of 38. This book has 28. Set 38?", 1, true) ~= nil, true,
+            eq(shown[#shown].text:find("Top margin: 28 \226\134\146 38?", 1, true) ~= nil, true,
                 "bar-question: with the margin the new size needs")
             q.settings._d.header_font_size = 8
             eq(QS.askTopMargin(q), false, "bar-question: a size that fits asks nothing")
@@ -9983,10 +9994,11 @@ do
             eq(item.sub_item_table[10].separator, nil, "note-popup: and no longer under the fonts row")
         end
         -- the weight row
-        eq(weight.text_func(), "This book's font weight: 0", "setup-menu: a book at 0 says so")
+        eq(weight.text_func(), "Font weight: 0", "setup-menu: a book at 0 says so")
         local before = #shown
         weight.callback({})
         eq(#shown, before + 1, "setup-menu: a tap on a book at 0 only says so")
+        eq(shown[#shown].text, "The font weight is 0.\nNothing to do.", "setup-menu: in two sentences, one on a line")
         shown = {}
         q.ui.document.configurable.font_base_weight = -0.5
         local wevents = {}
@@ -9994,7 +10006,7 @@ do
             wevents[#wevents + 1] = ev
             q.ui.document.configurable.font_base_weight = ev.args[1]
         end
-        eq(weight.text_func(), "This book's font weight: -0.5 (tap to set 0)",
+        eq(weight.text_func(), "Font weight: -0.5 (tap to set 0)",
             "setup-menu: another weight is shown with what a tap does")
         local updated = 0
         weight.callback({ updateItems = function() updated = updated + 1 end })
@@ -10002,11 +10014,11 @@ do
         eq(wevents[1].args[1], 0, "setup-menu: with the weight 0")
         eq(q.ui.doc_settings._d.copt_font_base_weight, 0, "setup-menu: and saves it in the book's settings")
         eq(updated, 1, "setup-menu: the row is drawn anew")
-        eq(weight.text_func(), "This book's font weight: 0", "setup-menu: then it reads 0")
+        eq(weight.text_func(), "Font weight: 0", "setup-menu: then it reads 0")
         eq(#shown, 0, "setup-menu: the reader's own tap needs no notice")
         eq(q.ui.doc_settings._d.quran_style_guard.state, "fixed", "setup-menu: the book's mark is left as it was")
         eq(weight.enabled_func(), true, "setup-menu: the weight row is live in a Quran book")
-        eq(style.text_func(), "This book's style and fonts: off (tap to switch on)",
+        eq(style.text_func(), "Embedded style and fonts: off (tap to switch on)",
             "setup-menu: an off book says so")
         eq(style.enabled_func(), true, "setup-menu: the row is live in a Quran book")
         local closed = 0
@@ -10014,15 +10026,16 @@ do
         runTicks()
         eq(closed, 1, "setup-menu: switching on closes the menu first")
         eq(c.reloaded, 1, "setup-menu: a tap on an off book switches on and reopens")
-        eq(style.text_func(), "This book's style and fonts: on", "setup-menu: then it reads on")
+        eq(style.text_func(), "Embedded style and fonts: on", "setup-menu: then it reads on")
         style.callback({})
         eq(#shown, 1, "setup-menu: a tap on an on book only says so")
+        eq(shown[1].text, "Embedded style and fonts are on.\nNothing to do.", "setup-menu: in two sentences, one on a line")
         eq(c.reloaded, 1, "setup-menu: and reopens nothing")
         q._is_quran_book = false
         eq(weight.enabled_func(), false, "setup-menu: the weight row is greyed out outside a Quran book")
-        eq(weight.text_func(), "This book's font weight (open a Quran book)", "setup-menu: and says why")
+        eq(weight.text_func(), "Font weight (open a Quran book)", "setup-menu: and says why")
         eq(style.enabled_func(), false, "setup-menu: greyed out outside a Quran book")
-        eq(style.text_func(), "This book's style and fonts (open a Quran book)",
+        eq(style.text_func(), "Embedded style and fonts (open a Quran book)",
             "setup-menu: and says why")
         eq(auto.checked_func(), true, "setup-menu: the guard is on by default")
         auto.callback()
@@ -10090,7 +10103,7 @@ do
             -- the two closing lines, each a sentence on a line of its own
             END = "The plugin does this once per book.\nChange anything in Quran menu > Setup.",
             -- under the page turns' line: where the next page is
-            HINT = "\n   (next page: tap the left side)" }
+            HINT = "\n   (next page: tap left or swipe right)" }
         package.loaded["ui/bidi"] = { mirroredUILayout = function() return R.mirrored == true end }
         R.mk = function(css, fonts, flag, inverse, saved)
             local q, c = reader(css, fonts, flag, false)
@@ -10157,22 +10170,57 @@ do
             if select(2, line:gsub("[^\128-\191]", "")) > 41 then R.over = R.over + 1 end
         end
         eq(R.over, 0, "notice: no line is longer than the longest bullet line")
-        eq(shown[1].text:find("left side. ", 1, true), nil, "notice: no sentence follows the hint on its line")
-        -- the reader's own tap zones: zones at the top and the bottom are
-        -- not moved by the switch, so the notice names no side
+        eq(shown[1].text:find("swipe right) ", 1, true), nil, "notice: no sentence follows the hint on its line")
+        -- the hint names a tap and a swipe (2026-12-03). The reader's own
+        -- tap zones at the top and the bottom are not moved by the switch,
+        -- so no tap is named for them; and a way of turning pages that the
+        -- reader has switched off is not named either
+        -- { tap zones, taps switched off, swipes switched off, the hint }
         R.grs = G_reader_settings
-        for _i, case in ipairs({ { "top_bottom", false }, { "bottom_top", false }, { "left_right", true }, { "default", true } }) do
-            G_reader_settings = { readSetting = function(_, k)
+        for _i, case in ipairs({
+                { "top_bottom", nil, nil, "(next page: swipe right)" },
+                { "bottom_top", nil, nil, "(next page: swipe right)" },
+                { "left_right", nil, nil, "(next page: tap left or swipe right)" },
+                { "default", nil, nil, "(next page: tap left or swipe right)" },
+                { nil, false, false, "(next page: tap left or swipe right)" },
+                { nil, true, nil, "(next page: swipe right)" },
+                { nil, nil, true, "(next page: tap left)" },
+                { "top_bottom", nil, true, false },
+                { nil, true, true, false } }) do
+            R.read = {}
+            G_reader_settings = { readSetting = function(_, k, default)
+                if default ~= nil then R.read.default = true end
                 if k == "page_turns_tap_zones" then return case[1] end
+                if k == "page_turns_disable_tap" then return case[2] end
+                if k == "page_turns_disable_swipe" then return case[3] end
             end }
             shown = {}
             q = R.mk(1, 1, { state = "fixed", notice = true, turns = true }, true)
             QS.onReaderReady(q); runTicks()
             eq(shown[1] and shown[1].text, "The Quran plugin set this book up:\n\n" .. R.B
-                .. "page turns: right to left" .. (case[2] and R.HINT or "") .. "\n\n" .. R.END,
-                "notice: tap zones " .. case[1] .. ": the hint " .. (case[2] and "is given" or "is left out"))
+                .. "page turns: right to left" .. (case[4] and ("\n   " .. case[4]) or "") .. "\n\n" .. R.END,
+                "notice: tap zones " .. tostring(case[1]) .. ", taps off " .. tostring(case[2]) .. ", swipes off "
+                    .. tostring(case[3]) .. ": " .. (case[4] or "no hint"))
+            eq(R.read.default, nil, "notice: the reader's settings are read without a default (none is written)")
         end
         G_reader_settings = R.grs
+        -- a device without a touch screen has neither taps nor swipes: no hint
+        R.dev = package.loaded["device"]
+        package.loaded["device"] = setmetatable({ isTouchDevice = function() return false end },
+            { __index = type(R.dev) == "table" and R.dev or nil })
+        shown = {}
+        q = R.mk(1, 1, { state = "fixed", notice = true, turns = true }, true)
+        QS.onReaderReady(q); runTicks()
+        eq(shown[1] and shown[1].text, "The Quran plugin set this book up:\n\n" .. R.B
+            .. "page turns: right to left\n\n" .. R.END, "notice: on a device without a touch screen no tap and no swipe is named")
+        package.loaded["device"] = setmetatable({ isTouchDevice = function() return true end },
+            { __index = type(R.dev) == "table" and R.dev or nil })
+        shown = {}
+        q = R.mk(1, 1, { state = "fixed", notice = true, turns = true }, true)
+        QS.onReaderReady(q); runTicks()
+        eq(shown[1] and shown[1].text, "The Quran plugin set this book up:\n\n" .. R.B
+            .. "page turns: right to left" .. R.HINT .. "\n\n" .. R.END, "notice: on a touch device the hint is given")
+        package.loaded["device"] = R.dev
         -- unequal sides, a heavier weight, the style alone
         shown = {}
         q = R.mk(1, 1, { state = "fixed", notice = true, weight = 1, sides = { 10, 20 }, sides_to = { 16, 20 } }, true)
@@ -10293,7 +10341,7 @@ do
         local N = { bd = package.loaded["ui/bidi"], B = "\226\128\162 ",
             HEAD = "The Quran plugin set this book up:\n\n",
             END = "\n\nThe plugin does this once per book.\nChange anything in Quran menu > Setup.",
-            HINT = "\n   (next page: tap the left side)", LINE = "Hide non-linear fragments (notes): on",
+            HINT = "\n   (next page: tap left or swipe right)", LINE = "Hide non-linear fragments: on",
             bc = UIMg.broadcastEvent, casts = {} }
         package.loaded["ui/bidi"] = { mirroredUILayout = function() return false end }
         UIMg.broadcastEvent = function(_, ev) N.casts[#N.casts + 1] = ev end
@@ -10621,97 +10669,87 @@ do
         QS.onReaderReady(N.q); runTicks()
         eq(#N.ev + N.c.reloaded, 0, "guard-notes-late: the guard's switch off leaves the style and the notes")
 
-        -- the switch itself, and what the Setup menu reads
+        -- the switch itself, and what the Setup menu reads: KOReader's own
+        -- switch, switched the way KOReader's own menu row switches it
+        -- (2026-12-03; until then the plugin saved the switch and opened
+        -- the book again)
         shown = {}
         newSession()
         N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = false, cache = true })
-        N.st, N.can = QS.notesState(N.q)
-        eq(N.st == "in" and N.can == true, true, "setup-notes: a book that counts its notes reads as inside")
-        eq(QS.setNotes(N.q, true), "reopening", "setup-notes: taking them out opens the book again")
-        eq(#N.ev, 0, "setup-notes: KOReader's own event is not sent")
-        eq(N.q.ui.rolling.hide_nonlinear_flows == true and N.q.ui.doc_settings._d.hide_nonlinear_flows == true, true,
-            "setup-notes: the switch is in KOReader's module (which writes it at closing) and in the book's settings")
-        eq(N.c.invalidated, 0, "setup-notes: the book's parsed text is kept (no fresh parse for a switch)")
-        eq(N.c.reloaded, 0, "setup-notes: the reopen waits for the next tick")
+        N.st, N.can, N.why = QS.notesState(N.q)
+        eq(N.st == "off" and N.can == true and N.why == nil, true,
+            "setup-notes: a book that counts its notes reads as off, and KOReader's row is live")
+        eq(QS.setNotes(N.q, true), "set", "setup-notes: switching on is done through KOReader")
+        eq(N.names(N.ev), "onToggleHideNonlinear", "setup-notes: by KOReader's own event for the switch, and no other")
+        eq(N.q.ui.rolling.hide_nonlinear_flows, true, "setup-notes: KOReader's module then holds the switch on")
+        eq(N.q.ui.doc_settings._d.hide_nonlinear_flows, nil,
+            "setup-notes: the plugin writes nothing into the book's settings (KOReader saves the switch at closing)")
         runTicks()
-        eq(N.c.reloaded, 1, "setup-notes: then the book is opened again, once")
-        eq(QS.notesState(N.q), "out", "setup-notes: it reads as outside")
+        eq(N.c.reloaded + N.c.invalidated, 0, "setup-notes: the plugin does not open the book again and drops no cache")
+        eq(QS.notesState(N.q), "on", "setup-notes: it reads as on")
         eq(QS.setNotes(N.q, true), "same", "setup-notes: asked again for the same: nothing is done")
+        eq(#N.ev, 1, "setup-notes: and nothing is sent")
+        eq(QS.setNotes(N.q, false), "set", "setup-notes: and off again, the same way")
         runTicks()
-        eq(N.c.reloaded, 1, "setup-notes: and nothing is opened again")
-        eq(QS.setNotes(N.q, false), "reopening", "setup-notes: and back inside, the same way")
-        runTicks()
-        eq(N.q.ui.rolling.hide_nonlinear_flows == false and N.q.ui.doc_settings._d.hide_nonlinear_flows == false
-            and N.c.reloaded == 2 and #N.ev == 0, true, "setup-notes: saved as off, one more reopen, no event")
-        N.q.ui.reloadDocument = nil
-        eq(QS.setNotes(N.q, true), "saved", "setup-notes: where the book cannot be opened again the switch is saved for the next opening")
-        eq(N.q.ui.doc_settings._d.hide_nonlinear_flows, true, "setup-notes: in the book's settings")
+        eq(N.q.ui.rolling.hide_nonlinear_flows == false and #N.ev == 2 and N.c.reloaded == 0, true,
+            "setup-notes: one more event, no reopening")
+        -- a KOReader that does not take the event: nothing is claimed
+        N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = false })
+        N.q.ui.handleEvent = function() end
+        eq(QS.setNotes(N.q, true), "no", "setup-notes: where KOReader does not take the event, nothing is claimed")
+        eq(QS.notesState(N.q), "off", "setup-notes: and the state is as it was")
         N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = false, has = false })
         eq(QS.notesState(N.q), "none", "setup-notes: a book without a part outside its reading order has none")
         eq(QS.setNotes(N.q, true) == false and #N.ev == 0, true, "setup-notes: and nothing is sent for it")
-        N.q = N.mk(1, 1, { state = "ok" }, { on = false, mode = "scroll" })
+        -- where KOReader's own row is greyed: scroll view, two pages on the
+        -- screen, the reader's own hidden parts of the book in use
+        N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = false, mode = "scroll" })
+        N.st, N.can, N.why = QS.notesState(N.q)
+        eq(N.st == "off" and N.can == false and N.why == "view", true,
+            "setup-notes: in scroll view KOReader's row is greyed, because of the view")
+        eq(QS.setNotes(N.q, true), "no", "setup-notes: asked there, the answer is no")
+        eq(#N.ev == 0 and N.q.ui.rolling.hide_nonlinear_flows == false
+            and N.q.ui.doc_settings._d.hide_nonlinear_flows == nil, true,
+            "setup-notes: nothing is sent and nothing is saved")
+        N.q = N.mk(1, 1, { state = "ok" }, { on = true, mode = "scroll" })
         N.st, N.can = QS.notesState(N.q)
-        eq(N.st == "in" and N.can == false, true, "setup-notes: in scroll view the switch takes no effect")
+        eq(N.st == "on" and N.can == false, true,
+            "setup-notes: the state is the switch there too, as the tick of KOReader's own row")
+        eq(QS.setNotes(N.q, true), "same", "setup-notes: on already: nothing to do")
+        N.q = N.mk(1, 1, { state = "ok" }, { on = true, visible = 2 })
+        N.st, N.can, N.why = QS.notesState(N.q)
+        eq(N.st == "on" and N.can == false and N.why == "view", true, "setup-notes: the same with two pages on the screen")
         N.q = N.mk(1, 1, { state = "ok" }, { on = false, handmade = true })
-        N.st, N.can = QS.notesState(N.q)
-        eq(N.can, false, "setup-notes: nor while the reader's own hidden parts are in use")
+        N.st, N.can, N.why = QS.notesState(N.q)
+        eq(N.can == false and N.why == "custom", true,
+            "setup-notes: nor while the reader's own hidden parts are in use, and that is named")
+        N.q = N.mk(1, 1, { state = "ok" }, { on = false, handmade = true, mode = "scroll" })
+        N.st, N.can, N.why = QS.notesState(N.q)
+        eq(N.can == false and N.why == "view", true, "setup-notes: with both in the way, the view is named first")
+        N.q = N.mk(1, 1, { state = "ok" }, { on = false })
+        N.q.ui.view = nil
+        N.st, N.can, N.why = QS.notesState(N.q)
+        eq(N.st == "off" and N.can == false and N.why == "view", true,
+            "setup-notes: a view that cannot be asked counts as one where the row is greyed")
         N.q = N.mk(1, 1, { state = "ok" }, { on = false })
         N.q._is_quran_book = false
         eq(QS.notesState(N.q), nil, "setup-notes: no state without a Quran book")
-        -- what KOReader does at this moment decides, not the switch
-        N.q = N.mk(1, 1, { state = "ok" }, { on = true, mode = "scroll" })
-        N.st, N.can = QS.notesState(N.q)
-        eq(N.st == "in" and N.can == false, true,
-            "setup-notes: in scroll view the notes are inside the page count, whatever the switch says")
-        eq(QS.setNotes(N.q, true), "same", "setup-notes: there the switch alone counts: on already, nothing to do")
-        newSession()
-        N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = false, mode = "scroll" })
-        eq(QS.setNotes(N.q, true), "saved", "setup-notes: asked in scroll view, the switch is saved for the next opening")
-        runTicks()
-        eq(N.c.reloaded == 0 and N.q.ui.doc_settings._d.hide_nonlinear_flows == true and #N.ev == 0, true,
-            "setup-notes: and the book is not opened again for a switch that takes no effect there")
-        N.q = N.mk(1, 1, { state = "ok" }, { on = true, visible = 2 })
-        N.st, N.can = QS.notesState(N.q)
-        eq(N.st == "in" and N.can == false, true, "setup-notes: the same with two pages on the screen")
-        -- KOReader's own event leaves its page caches as they were until
-        -- KOReader opens the book again by itself: for that time the
-        -- switch says one thing, the status bar another
-        newSession()
-        N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = false, hidden = true })
-        N.st, N.can = QS.notesState(N.q)
-        eq(N.st == "out" and N.can == true, true,
-            "setup-notes: switched off by KOReader's own row, the notes are still outside: the state follows the status bar")
-        eq(QS.setNotes(N.q, true), "reopening",
-            "setup-notes: asked for outside there, the book is opened again (the switch is off)")
-        runTicks()
-        eq(N.c.reloaded == 1 and QS.notesState(N.q) == "out" and N.q.ui.rolling.hide_nonlinear_flows == true, true,
-            "setup-notes: after which the switch and KOReader agree: outside")
-        newSession()
-        N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = false, hidden = true })
-        eq(QS.setNotes(N.q, false), "reopening",
-            "setup-notes: asked for inside there, the book is opened again, though the switch is off already")
-        runTicks()
-        eq(N.c.reloaded == 1 and QS.notesState(N.q) == "in" and N.q.ui.doc_settings._d.hide_nonlinear_flows == false
-            and #N.ev == 0, true, "setup-notes: after which the switch and KOReader agree: inside")
-        newSession()
-        N.q, N.c, N.ev = N.mk(1, 1, { state = "ok" }, { on = true, hidden = false })
-        eq(QS.notesState(N.q), "in", "setup-notes: switched on by KOReader's own row, the notes are still inside")
-        eq(QS.setNotes(N.q, true), "reopening", "setup-notes: asked for outside there, the book is opened again")
-        runTicks()
-        eq(N.c.reloaded == 1 and QS.notesState(N.q) == "out", true, "setup-notes: and then they are outside")
-        -- a KOReader whose document cannot say what it hides: the switch
-        -- and the view decide
+        -- KOReader's page caches play no part in the state: for some
+        -- seconds after a switch in an open book they still count as before
+        N.q = N.mk(1, 1, { state = "ok" }, { on = true, hidden = false })
+        eq(QS.notesState(N.q), "on", "setup-notes: switched on a moment ago: the state is on, while KOReader still counts the notes")
+        N.q = N.mk(1, 1, { state = "ok" }, { on = false, hidden = true })
+        eq(QS.notesState(N.q), "off", "setup-notes: and off the other way round")
         N.q = N.mk(1, 1, { state = "ok" }, { on = true })
-        N.q.ui.document.hasHiddenFlows = nil
-        eq(QS.notesState(N.q), "out", "setup-notes: without that answer the switch in page view reads as outside")
         N.q.ui.document.hasHiddenFlows = function() error("boom") end
-        eq(QS.notesState(N.q), "out", "setup-notes: and an answer that raises is read the same way")
+        eq(QS.notesState(N.q), "on", "setup-notes: KOReader's page caches are not asked at all")
 
         -- the Setup menu's three rows, with stand-ins for KOReader's screen,
         -- font faces and text widths (a Clara: the label's space 7, digit 15)
         N.dev, N.font, N.tw = package.loaded["device"], package.loaded["ui/font"], package.loaded["ui/widget/textwidget"]
         N.scale = function(m) return math.ceil(m * 1072 / 600) end
-        package.loaded["device"] = { screen = { scaleBySize = function(_, m) return N.scale(m) end } }
+        package.loaded["device"] = { screen = { scaleBySize = function(_, m) return N.scale(m) end,
+            getWidth = function() return 1072 end } }
         package.loaded["ui/font"] = { getFace = function(_, _name, size)
             return { size = size, ftsize = { getHeightAndAscender = function() return N.scale(size) * 1.362, N.scale(size) end } }
         end }
@@ -10731,56 +10769,104 @@ do
         N.um = { updateItems = function() N.upd = N.upd + 1 end }
         N.item = QS.menuItem(N.q)
         N.notes, N.pages, N.margin = N.item.sub_item_table[5], N.item.sub_item_table[6], N.item.sub_item_table[7]
-        eq(N.item.sub_item_table[4].text_func():find("page turns", 1, true) ~= nil
+        eq(N.item.sub_item_table[4].text_func():find("^Page turns") ~= nil
             and N.item.sub_item_table[8].text_func() == "Set this book up again", true,
-            "setup-menu: the three new rows stand between the page turns and \"Set this book up again\"")
-        -- the notes' row: a tap closes the menu and opens the book again
+            "setup-menu: the three rows of KOReader's switches stand between the page turns and \"Set this book up again\"")
+        -- the notes' row: KOReader's name for its switch, KOReader's own
+        -- event at a tap, and the menu stays open with the row drawn anew
         newSession()
         N.closed = 0
         N.um.closeMenu = function() N.closed = N.closed + 1 end
-        eq(N.notes.text_func(), "This book's notes: inside the page count", "setup-notes: a book that counts its notes says so")
+        eq(N.notes.text_func(), "Hide non-linear fragments: off",
+            "setup-notes: a book that counts its notes says off, under KOReader's name for the switch")
         eq(N.notes.enabled_func(), true, "setup-notes: live in a Quran book with notes")
         N.notes.callback(N.um)
-        eq(#N.ev == 0 and N.q.ui.rolling.hide_nonlinear_flows == true
-            and N.q.ui.doc_settings._d.hide_nonlinear_flows == true, true,
-            "setup-notes: a tap saves the switch (no event of KOReader's)")
-        eq(N.closed, 1, "setup-notes: the menu is closed before the book is opened again")
+        eq(N.names(N.ev), "onToggleHideNonlinear", "setup-notes: a tap sends KOReader's own event, as KOReader's own row does")
+        eq(N.q.ui.rolling.hide_nonlinear_flows == true and N.q.ui.doc_settings._d.hide_nonlinear_flows == nil, true,
+            "setup-notes: KOReader's module holds the switch; the plugin saves nothing itself")
+        eq(N.closed == 0 and N.upd == 1, true, "setup-notes: the menu stays open and the row is drawn anew")
         runTicks()
-        eq(N.c.reloaded, 1, "setup-notes: and the book is opened again, once")
-        eq(N.notes.text_func(), "This book's notes: outside the page count", "setup-notes: the row then reads outside")
+        eq(N.c.reloaded, 0, "setup-notes: the plugin does not open the book again")
+        eq(N.notes.text_func(), "Hide non-linear fragments: on", "setup-notes: the row then reads on")
         N.notes.callback(N.um)
         runTicks()
-        eq(N.q.ui.rolling.hide_nonlinear_flows == false and N.c.reloaded == 2 and N.closed == 2
-            and N.notes.text_func() == "This book's notes: inside the page count", true,
-            "setup-notes: and a second tap brings them back, the same way")
+        eq(N.q.ui.rolling.hide_nonlinear_flows == false and N.c.reloaded == 0 and N.closed == 0 and #N.ev == 2
+            and N.notes.text_func() == "Hide non-linear fragments: off", true,
+            "setup-notes: and a second tap switches back, the same way")
         eq(#shown, 0, "setup-notes: the plugin adds no message")
         N.q.ui.view.view_mode = "scroll"
         N.notes.callback(N.um)
         runTicks()
-        eq(N.c.reloaded == 2 and N.closed == 2 and #shown == 1
-            and shown[1].text == "KOReader keeps notes out of the page count only in page view, with one page on the screen.",
-            true, "setup-notes: in scroll view a tap changes nothing and says why")
+        eq(#N.ev == 2 and #shown == 1 and shown[1].text == "This only works in single-page mode.", true,
+            "setup-notes: in scroll view a tap changes nothing and says why, in KOReader's own sentence")
+        eq(N.notes.text_func() == "Hide non-linear fragments: off" and N.notes.enabled_func() == true, true,
+            "setup-notes: the row still reads the switch there, and can be tapped for that sentence")
         N.q.ui.view.view_mode = "page"
+        N.q.ui.handmade = { isHandmadeHiddenFlowsEnabled = function() return true end }
+        shown = {}
+        N.notes.callback(N.um)
+        eq(#N.ev == 2 and #shown == 1 and shown[1].text, "Custom hidden flows are in use for this book.",
+            "setup-notes: with the reader's own hidden parts in use, a tap says that, in one sentence")
+        N.ch = QS.setupState(N.q)
+        eq(N.ch == false or (type(N.ch) == "table" and N.ch.notes == nil), true,
+            "again: with the reader's own hidden parts in use the notes are not offered")
+        -- a KOReader that does not take its own event: the row says so and claims nothing
+        N.q.ui.handmade = nil
+        shown = {}
+        N.he, N.upd0 = N.q.ui.handleEvent, N.upd
+        N.q.ui.handleEvent = function() end
+        N.notes.callback(N.um)
+        eq(#shown == 1 and shown[1].text, "KOReader did not switch this.", "setup-notes: where KOReader does not take the event, a tap says so")
+        eq(N.notes.text_func() == "Hide non-linear fragments: off" and N.upd == N.upd0 + 1, true,
+            "setup-notes: and the row, drawn anew, still reads off")
+        N.q.ui.handleEvent = N.he
+        N.q.ui.handmade = nil
+        shown = {}
         N.q.ui.document.hasNonLinearFlows = function() return false end
-        eq(N.notes.text_func() == "This book's notes: it has none" and N.notes.enabled_func() == false, true,
-            "setup-notes: a book without notes says so and is greyed out")
+        eq(N.notes.text_func() == "Hide non-linear fragments: none" and N.notes.enabled_func() == false, true,
+            "setup-notes: a book without such a part says none and is greyed out")
         N.q.ui.document.hasNonLinearFlows = function() return true end
-        eq(N.notes.help_text:find("Hide non-linear fragments", 1, true) ~= nil, true,
-            "setup-notes: the help names KOReader's own switch")
-        eq(N.notes.help_text:find("opens the book again", 1, true) ~= nil, true,
-            "setup-notes: and says that a tap opens the book again")
-        -- "Set this book up again" lists the notes, with the layout; the
-        -- way is the reopening, with everything else in the same opening
+        eq(N.notes.help_text:find("a non-linear fragment", 1, true) ~= nil
+            and N.notes.help_text:find("\nThis only works in single-page mode.\n", 1, true) ~= nil, true,
+            "setup-notes: the help says what KOReader's word means, and carries KOReader's own sentence")
+        eq(N.notes.help_text:find("opens the book again", 1, true), nil,
+            "setup-notes: the help no longer says that a tap opens the book again")
+        -- "Set this book up again" lists the notes, with the layout; its
+        -- way is one reopening, with everything else in the same opening.
+        -- Its question is a list in a box as wide as the notice's
         shown = {}
         N.item.sub_item_table[8].callback(N.um)
         eq(shown[1] and shown[1].text, "Set up as a new Quran book:\n\n" .. N.B .. N.LINE
             .. "\n\nKOReader lays the book out again.",
             "again: notes inside the page count are listed, and the layout is named")
+        eq(shown[1].list == true and shown[1].title_align == "left" and shown[1].width == 964, true,
+            "again: the question is a list box, its lines from the left, nine tenths of the screen wide")
+        eq(shown[1].cancel_text .. "|" .. shown[1].ok_text, "Cancel|Set up",
+            "again: its two buttons, the one that changes nothing on the left")
+        N.evn = #N.ev
+        -- KOReader's button dialog does not close itself at a tap on a
+        -- button: both buttons must close it
+        -- (each close is noted with what was set at that moment: the menu
+        -- closed, the switch, so that the order can be read)
+        N.closes, N.keep_close = {}, UIMg.close
+        UIMg.close = function(_, w)
+            N.closes[#N.closes + 1] = { w = w, menu_closed = N.closed, switch = N.q.ui.rolling.hide_nonlinear_flows }
+        end
+        shown[1].cancel_button()
+        runTicks()
+        eq(#N.ev == N.evn and N.c.reloaded == 0 and N.closed == 0 and N.q.ui.rolling.hide_nonlinear_flows == false, true,
+            "again: Cancel changes nothing")
+        eq(#N.closes == 1 and N.closes[1].w == shown[1], true, "again: and closes the box")
         shown[1].ok_callback()
-        eq(#N.ev == 0 and N.q.ui.rolling.hide_nonlinear_flows == true and N.closed == 3, true,
+        eq(#N.closes == 2 and N.closes[2].w == shown[1], true, "again: Set up closes the box too")
+        eq(N.closes[2].menu_closed == 0 and N.closes[2].switch == false, true,
+            "again: and it closes the box first: at that moment the menu is still open and nothing is set")
+        UIMg.close = N.keep_close
+        eq(#N.ev == N.evn and N.q.ui.rolling.hide_nonlinear_flows == true
+            and N.q.ui.doc_settings._d.hide_nonlinear_flows == true and N.closed == 1, true,
             "again: Set up saves the switch and closes the menu (no event)")
         runTicks()
-        eq(N.c.reloaded, 3, "again: and the book is opened again once")
+        eq(N.c.reloaded, 1, "again: and the book is opened again once")
         eq(QS.setupState(N.q), false, "again: then nothing is left to do")
         -- with a weight set by hand: one opening for both
         N.q.ui.rolling.hide_nonlinear_flows = false
@@ -10791,13 +10877,13 @@ do
             .. N.B .. "font weight: +1 \226\134\146 0\n" .. N.B .. N.LINE .. "\n\nKOReader lays the book out again.",
             "again: a weight and the notes: listed in the notice's order")
         shown[1].ok_callback()
-        eq(#N.ev, 0, "again: no event at all: the weight goes into the book's options, the notes into KOReader's module")
+        eq(#N.ev, N.evn, "again: no event at all: the weight goes into the book's options, the notes into KOReader's module")
         eq(N.cfg.font_base_weight == 0 and N.q.ui.doc_settings._d.copt_font_base_weight == 0
             and N.q.ui.rolling.hide_nonlinear_flows == true and N.q.ui.doc_settings._d.hide_nonlinear_flows == true, true,
             "again: both are in place for the opening")
         eq(N.cfg.embedded_css, 1, "again: the style, which was on, is not written anew")
         runTicks()
-        eq(N.c.reloaded, 4, "again: ONE reopen for both (one layout)")
+        eq(N.c.reloaded, 2, "again: ONE reopen for both (one layout)")
         -- the style off: as before, with the notes saved for the reopening
         N.q.ui.rolling.hide_nonlinear_flows = false
         N.cfg.embedded_css = 0
@@ -10807,52 +10893,41 @@ do
             .. N.B .. "style and fonts: on\n" .. N.B .. N.LINE .. "\n\nKOReader lays the book out again.",
             "again: style off and the notes: both listed")
         shown[1].ok_callback()
-        eq(#N.ev == 0 and N.q.ui.rolling.hide_nonlinear_flows == true
+        eq(#N.ev == N.evn and N.q.ui.rolling.hide_nonlinear_flows == true
             and N.q.ui.doc_settings._d.hide_nonlinear_flows == true and N.cfg.embedded_css == 1, true,
             "again: the style and the switch are in place for the reopening, with no event")
         runTicks()
-        eq(N.c.reloaded, 5, "again: the book is opened again once")
+        eq(N.c.reloaded, 3, "again: the book is opened again once")
         N.q.ui.rolling.hide_nonlinear_flows = false
         N.q.ui.view.view_mode = "scroll"
-        eq(QS.setupState(N.q), false, "again: in scroll view the notes are not offered (the switch hides nothing there)")
+        eq(QS.setupState(N.q), false, "again: in scroll view the notes are not offered (KOReader does not use the switch there)")
         N.q.ui.view.view_mode = "page"
+        -- the passing state after a switch in the open book: KOReader's
+        -- page caches (and so its status bar) count as before for some
+        -- seconds. The row and "Set this book up again" follow the switch,
+        -- as KOReader's own row does
         N.q.ui.rolling.hide_nonlinear_flows = true
-        -- KOReader's own row used in the open book: until KOReader's own
-        -- reload the switch says one thing, its page caches (and so its
-        -- status bar) another
-        N.r0, N.cl0 = N.c.reloaded, N.closed
         N.q.stale(false)      -- the switch on, the notes still counted
-        eq(N.notes.text_func(), "This book's notes: inside the page count",
-            "setup-notes: the row says what the status bar says, not what the switch says")
+        eq(N.notes.text_func(), "Hide non-linear fragments: on",
+            "setup-notes: the row says what the switch says, as the tick of KOReader's own row")
+        eq(QS.setupState(N.q), false, "again: and setting the book up again has nothing to do for a switch that is on")
+        N.q.ui.rolling.hide_nonlinear_flows = false
+        N.q.stale(true)       -- the switch off, the notes still left out
+        eq(N.notes.text_func(), "Hide non-linear fragments: off", "setup-notes: the other way round too")
         N.ch = QS.setupState(N.q)
-        eq(type(N.ch) == "table" and N.ch.notes == true, true, "again: and setting the book up again offers the notes")
-        N.notes.callback(N.um)
-        runTicks()
-        eq(N.c.reloaded == N.r0 + 1 and N.closed == N.cl0 + 1 and #N.ev == 0
-            and N.notes.text_func() == "This book's notes: outside the page count" and QS.setupState(N.q) == false, true,
-            "setup-notes: a tap opens the book again, and then the switch, KOReader and the row agree")
-        N.q.ui.rolling.hide_nonlinear_flows = false   -- KOReader's own row again: off, the notes still out
-        eq(N.notes.text_func(), "This book's notes: outside the page count", "setup-notes: the other way round the row follows the status bar too")
-        N.ch = QS.setupState(N.q)
-        eq(type(N.ch) == "table" and N.ch.notes == true, true, "again: there the notes are offered as well (the switch is off)")
-        N.notes.callback(N.um)
-        runTicks()
-        eq(N.c.reloaded == N.r0 + 2 and N.q.ui.doc_settings._d.hide_nonlinear_flows == false
-            and N.notes.text_func() == "This book's notes: inside the page count", true,
-            "setup-notes: and a tap puts them inside for real")
-        -- in scroll view KOReader counts every page, whatever the switch says
+        eq(type(N.ch) == "table" and N.ch.notes == true, true, "again: there the notes are offered (the switch is off)")
+        -- in scroll view the row reads the switch as well
         N.q.ui.rolling.hide_nonlinear_flows = true
         N.q.ui.view.view_mode = "scroll"
         N.q.caches()          -- KOReader builds them anew at a change of view
-        eq(N.notes.text_func(), "This book's notes: inside the page count",
-            "setup-notes: in scroll view the row reads inside, with the switch on")
+        eq(N.notes.text_func(), "Hide non-linear fragments: on", "setup-notes: in scroll view the row reads the switch: on")
         N.q.ui.view.view_mode = "page"
         N.q.caches()
-        eq(N.notes.text_func(), "This book's notes: outside the page count", "setup-notes: and outside again in page view")
+        eq(N.notes.text_func(), "Hide non-linear fragments: on", "setup-notes: and on in page view")
         -- the page numbers of the print
         shown = {}
         N.upd = 0
-        eq(N.pages.text_func(), "Page numbers: the screen's", "setup-pages: a book that counts the screen's pages says so")
+        eq(N.pages.text_func(), "Use stable page numbers: off", "setup-pages: a book that counts the screen's pages says off, under KOReader's name")
         eq(N.pages.enabled_func(), true, "setup-pages: live in a Quran book that carries the print's pages")
         N.pages.callback(N.um)
         N.pm, N.ds = N.q.ui.pagemap, N.q.ui.doc_settings._d
@@ -10861,7 +10936,7 @@ do
         eq(N.pm.page_labels_cache, nil, "setup-pages: KOReader's kept labels are dropped, as its own row does")
         eq(#N.casts == 1 and N.casts[1].handler == "onUsePageLabelsUpdated", true,
             "setup-pages: and KOReader's own event tells the rest of the reader")
-        eq(N.pages.text_func(), "Page numbers: the printed mushaf's", "setup-pages: then it reads the printed mushaf's")
+        eq(N.pages.text_func(), "Use stable page numbers: on", "setup-pages: then it reads on")
         eq(N.upd, 1, "setup-pages: the row is drawn anew")
         eq(N.calls.reset + N.calls.labels, 0, "setup-pages: the margin's numbers are not touched by it")
         N.pages.callback(N.um)
@@ -10869,15 +10944,15 @@ do
             "setup-pages: a second tap switches back")
         eq(QS.setPages(N.q, false, nil) == true and #N.casts == 2, true, "setup-pages: asked for what it has, nothing is sent")
         -- the page numbers in the margin, and the question about the sides
-        eq(N.margin.text_func(), "Page numbers in the margin: off", "setup-pages: the margin's row reads off")
+        eq(N.margin.text_func(), "Show stable page numbers in margin: off", "setup-pages: the margin's row reads off")
         N.margin.callback(N.um)
         eq(N.pm.show_page_labels == true and N.ds.pagemap_show_page_labels == true, true,
             "setup-pages: a tap shows them, in KOReader's module and in the book's settings")
         eq(N.calls.reset == 1 and N.calls.labels == 1, true, "setup-pages: the labels are laid out anew, as KOReader's own row does")
-        eq(N.margin.text_func(), "Page numbers in the margin: on", "setup-pages: then it reads on")
+        eq(N.margin.text_func(), "Show stable page numbers in margin: on", "setup-pages: then it reads on")
         N.box = shown[1]
         eq(N.box and N.box.text,
-            "KOReader's page numbers need side margins of 16. This book has 10. Set 16? KOReader lays the book out again.",
+            "Page numbers need more room.\nSide margins: 10 \226\134\146 16?\nKOReader lays the book out again.",
             "setup-pages: side margins too small for the numbers: the plugin asks")
         eq(N.box.ok_text .. "|" .. N.box.cancel_text, "Set 16|Leave them", "setup-pages: the two buttons")
         N.evn, N.upd = #N.ev, 0
@@ -10896,7 +10971,7 @@ do
         N.cfg.h_page_margins = { 10, 20 }
         N.margin.callback(N.um)
         eq(shown[1] and shown[1].text,
-            "KOReader's page numbers need side margins of 16. This book has 10 and 20. Set 16 and 20? KOReader lays the book out again.",
+            "Page numbers need more room.\nSide margins: 10, 20 \226\134\146 16, 20?\nKOReader lays the book out again.",
             "setup-pages: unequal sides are named both, a larger side is kept")
         N.doc = N.q.ui.document
         N.q.ui.document = { file = "/books/other.epub", configurable = {} }
@@ -10912,28 +10987,30 @@ do
         N.q.settings._d.style_guard = nil
         -- a book without the print's pages; no Quran book
         N.q.ui.pagemap.has_pagemap = false
-        eq(N.pages.text_func() == "Page numbers: this book has none of a print" and N.pages.enabled_func() == false, true,
+        eq(N.pages.text_func() == "Use stable page numbers: none" and N.pages.enabled_func() == false, true,
             "setup-pages: a book without them says so and is greyed out")
-        eq(N.margin.text_func() == "Page numbers in the margin: this book has none" and N.margin.enabled_func() == false,
+        eq(N.margin.text_func() == "Show stable page numbers in margin: none" and N.margin.enabled_func() == false,
             true, "setup-pages: and so does the margin's row")
         eq(QS.setPages(N.q, true, true), false, "setup-pages: and nothing can be switched")
         N.q.ui.pagemap.has_pagemap = true
         N.q._is_quran_book = false
-        eq(N.notes.text_func(), "This book's notes (open a Quran book)", "setup-notes: outside a Quran book it says why")
-        eq(N.pages.text_func(), "Page numbers (open a Quran book)", "setup-pages: outside a Quran book it says why")
-        eq(N.margin.text_func(), "Page numbers in the margin (open a Quran book)", "setup-pages: and so does the margin's row")
+        eq(N.notes.text_func(), "Hide non-linear fragments", "setup-notes: outside a Quran book the row is KOReader's bare name")
+        eq(N.pages.text_func(), "Use stable page numbers", "setup-pages: outside a Quran book too")
+        eq(N.margin.text_func(), "Show stable page numbers in margin", "setup-pages: and so is the margin's row")
         eq(N.notes.enabled_func() or N.pages.enabled_func() or N.margin.enabled_func(), false,
             "setup-menu: the three rows are greyed out there")
         eq(QS.pagesState(N.q), nil, "setup-pages: no state without a Quran book")
         N.q._is_quran_book = true
         -- the rows are one menu line each; no em dash anywhere
         N.dash, N.long = false, 0
-        for _i, t in ipairs({ "This book's notes: outside the page count", "This book's notes: inside the page count",
-                "This book's notes: it has none", "This book's notes (open a Quran book)",
-                "Page numbers: the printed mushaf's", "Page numbers: the screen's",
-                "Page numbers: this book has none of a print", "Page numbers (open a Quran book)",
-                "Page numbers in the margin: on", "Page numbers in the margin: off",
-                "Page numbers in the margin: this book has none", "Page numbers in the margin (open a Quran book)" }) do
+        for _i, t in ipairs({ "Hide non-linear fragments: on", "Hide non-linear fragments: off",
+                "Hide non-linear fragments: none", "Hide non-linear fragments",
+                "Use stable page numbers: on", "Use stable page numbers: off",
+                "Use stable page numbers: none", "Use stable page numbers",
+                "Show stable page numbers in margin: on", "Show stable page numbers in margin: off",
+                "Show stable page numbers in margin: none", "Show stable page numbers in margin",
+                "Embedded style and fonts: off (tap to switch on)", "Embedded style and fonts (open a Quran book)",
+                "Set up new Quran books automatically" }) do
             local n = select(2, t:gsub("[^\128-\191]", ""))
             if n > N.long then N.long = n end
         end
@@ -10942,14 +11019,40 @@ do
             if t:find("\226\128\148", 1, true) then N.dash = true end
         end
         eq(N.dash, false, "setup-menu: no em dash in the new rows' help")
-        eq(N.long <= 48, true, "setup-menu: the longest new row is short enough for one menu line (" .. N.long .. ")")
-        eq(N.item.sub_item_table[9].help_text:find("keeps them out of the page count", 1, true) ~= nil, true,
-            "setup-menu: the guard's help names the notes")
-        eq(N.item.help_text:find("its notes and its page numbers", 1, true) ~= nil, true,
-            "setup-menu: the Setup row's help names the notes and the page numbers")
-        eq(N.pages.help_text:find("Stable page numbers", 1, true) ~= nil
-            and N.margin.help_text:find("Show stable page numbers in margin", 1, true) ~= nil, true,
-            "setup-pages: the help names KOReader's own switches")
+        -- measured in the real menu on two screens: a row of 48 letters
+        -- keeps its line, the same names with 54 letters were cut off
+        eq(N.long <= 48, true, "setup-menu: the longest row is short enough for one menu line (" .. N.long .. ")")
+        eq(N.item.sub_item_table[9].help_text:find(N.B .. "Hide non-linear fragments: on", 1, true) ~= nil, true,
+            "setup-menu: the guard's help lists the notes' switch, by KOReader's name")
+        -- the style and fonts are switched on also where the book has them
+        -- saved as off (the guard's first reason to exist); every other
+        -- setting only where the book has none of its own. The help says both.
+        eq(N.item.sub_item_table[9].help_text:find("\nEmbedded style and fonts are switched on in any case: the Quran text needs them.\n", 1, true) ~= nil
+            and N.item.sub_item_table[9].help_text:find("\nThe other settings are only set where the book has none of its own.\n", 1, true) ~= nil, true,
+            "setup-menu: the guard's help says what it does to a setting the book has saved, truthfully")
+        eq(N.item.help_text:find("non-linear fragments, stable page numbers", 1, true) ~= nil, true,
+            "setup-menu: the Setup row's help names the notes and the page numbers in KOReader's words")
+        eq(N.pages.help_text:find("Settings > Stable page numbers", 1, true) ~= nil
+            and N.margin.help_text:find("Settings > Stable page numbers", 1, true) ~= nil, true,
+            "setup-pages: the help says where KOReader's own switches are")
+        -- every help text of the Setup menu: one sentence on a line. A
+        -- line ends a sentence (or opens a list, or is a list's line), and
+        -- no line holds the end of one sentence and the start of another.
+        N.bad = {}
+        N.helps = { N.item.help_text }
+        for _i, row in ipairs(N.item.sub_item_table) do N.helps[#N.helps + 1] = row.help_text end
+        eq(#N.helps, 13, "setup-menu: the Setup row and each of its twelve rows has a help text")
+        for _i, t in ipairs(N.helps) do
+            for line in (t .. "\n"):gmatch("(.-)\n") do
+                local is_list = line:sub(1, #N.B) == N.B
+                if not is_list and not line:find("[%.:]$") then N.bad[#N.bad + 1] = "no end: " .. line end
+                if line:find("[%.%?!] +%u") then N.bad[#N.bad + 1] = "two sentences: " .. line end
+                if line:find("\226\128\148", 1, true) or line:find("\226\128\147", 1, true) then
+                    N.bad[#N.bad + 1] = "a long dash: " .. line
+                end
+            end
+        end
+        eq(table.concat(N.bad, " | "), "", "setup-menu: every help text holds one sentence on a line")
         package.loaded["device"], package.loaded["ui/font"] = N.dev, N.font
         package.loaded["ui/widget/textwidget"], package.loaded["ui/bidi"] = N.tw, N.bd
         UIMg.broadcastEvent = N.bc
@@ -10966,7 +11069,7 @@ do
             HEAD = "The Quran plugin set this book up:\n\n",
             END = "\n\nThe plugin does this once per book.\nChange anything in Quran menu > Setup.",
             LINE = "Show stable page numbers in margin: on",
-            NOTES = "Hide non-linear fragments (notes): on",
+            NOTES = "Hide non-linear fragments: on",
             SIDES = "side margins: 16, for the page numbers",
             dev = package.loaded["device"], font = package.loaded["ui/font"],
             tw = package.loaded["ui/widget/textwidget"], opts = package.loaded["ui/data/creoptions"],
@@ -11276,7 +11379,7 @@ do
             .. P.B .. P.LINE .. "\n"
             .. P.B .. P.SIDES .. "\n"
             .. P.B .. "page turns: right to left\n"
-            .. "   (next page: tap the left side)\n"
+            .. "   (next page: tap left or swipe right)\n"
             .. P.B .. P.NOTES .. P.END,
             "notice: all seven things, each on its own line, the page numbers before their margins, the notes last")
         P.over, P.count = 0, 0
@@ -11350,9 +11453,10 @@ do
         P.item = QS.menuItem(P.open({}))
         P.help = ""
         for _i, row in ipairs(P.item.sub_item_table) do
-            if row.text == "Set them right automatically" then P.help = row.help_text end
+            if row.text == "Set up new Quran books automatically" then P.help = row.help_text end
         end
-        eq(P.help:find("shows them in the margin", 1, true) ~= nil, true, "setup-menu: the guard's help names the page numbers")
+        eq(P.help:find(P.B .. "Show stable page numbers in margin: on", 1, true) ~= nil, true,
+            "setup-menu: the guard's help lists the page numbers, by KOReader's name")
 
         package.loaded["device"], package.loaded["ui/font"] = P.dev, P.font
         package.loaded["ui/widget/textwidget"], package.loaded["ui/data/creoptions"] = P.tw, P.opts
@@ -11401,24 +11505,24 @@ do
         T.item = QS.menuItem(q)
         T.turns, T.again = T.item.sub_item_table[4], T.item.sub_item_table[8]
         eq(T.item.sub_item_table[3].text_func():find("^Margins") ~= nil
-            and T.item.sub_item_table[9].text == "Set them right automatically", true,
+            and T.item.sub_item_table[9].text == "Set up new Quran books automatically", true,
             "setup-menu: the page turns row and the new row stand between the margins and the guard's switch")
         -- the page turns row
-        eq(T.turns.text_func(), "This book's page turns: right to left", "setup-turns: a book that turns right to left says so")
+        eq(T.turns.text_func(), "Page turns: right to left", "setup-turns: a book that turns right to left says so")
         eq(T.turns.enabled_func(), true, "setup-turns: live in a Quran book")
         T.turns.callback(T.um)
         eq(T.handlers() == "onToggleReadingOrder" and T.events[1].args[1] == false, true,
             "setup-turns: a tap sends KOReader's own event: the switch off, left to right")
-        eq(T.turns.text_func(), "This book's page turns: left to right", "setup-turns: then it reads left to right")
+        eq(T.turns.text_func(), "Page turns: left to right", "setup-turns: then it reads left to right")
         eq(T.upd, 1, "setup-turns: the row is drawn anew")
         T.turns.callback(T.um)
-        eq(T.events[2].args[1] == true and T.turns.text_func() == "This book's page turns: right to left", true,
+        eq(T.events[2].args[1] == true and T.turns.text_func() == "Page turns: right to left", true,
             "setup-turns: and a second tap turns them back")
         T.mirrored = true
-        eq(T.turns.text_func(), "This book's page turns: left to right",
+        eq(T.turns.text_func(), "Page turns: left to right",
             "setup-turns: in a mirrored interface the same switch turns left to right")
         T.turns.callback(T.um)
-        eq(T.events[3].args[1] == false and T.turns.text_func() == "This book's page turns: right to left", true,
+        eq(T.events[3].args[1] == false and T.turns.text_func() == "Page turns: right to left", true,
             "setup-turns: and a tap there sets it off for right to left")
         T.mirrored = false
         q.ui.view.inverse_reading_order = true
@@ -11430,7 +11534,7 @@ do
         eq(T.again.text_func(), "Set this book up again", "again: the row's text")
         eq(T.again.enabled_func(), true, "again: live in a Quran book")
         T.again.callback(T.um)
-        eq(#shown == 1 and shown[1].text, "This book is set up as a new Quran book would be. Nothing to do.",
+        eq(#shown == 1 and shown[1].text, "This book is set up as a new Quran book would be.\nNothing to do.",
             "again: a book as a new one would be: nothing to do")
         eq(#T.events, 0, "again: and nothing is sent")
         -- the bar's font size went from 13 to 20 (the question raised the
@@ -11443,7 +11547,7 @@ do
         eq(T.box and T.box.text, T.HEAD .. T.B .. "top margin: 38" .. T.A .. "28" .. T.LAYOUT,
             "again: a top margin larger than the bar needs now: 38 to 28, and a layout")
         eq(T.box.ok_text .. "|" .. T.box.cancel_text, "Set up|Cancel", "again: the two buttons")
-        eq(T.box.cancel_callback, nil, "again: Cancel does nothing")
+        T.box.cancel_button()   -- Cancel: the box is closed and nothing else happens
         eq(#T.events, 0, "again: nothing is set before the answer")
         T.upd = 0
         T.box.ok_callback()
@@ -11572,7 +11676,7 @@ do
         eq(#shown, 0, "again: the next opening says nothing")
         -- no Quran book open
         q._is_quran_book = false
-        eq(T.turns.text_func(), "This book's page turns (open a Quran book)", "setup-turns: outside a Quran book it says why")
+        eq(T.turns.text_func(), "Page turns (open a Quran book)", "setup-turns: outside a Quran book it says why")
         eq(T.turns.enabled_func(), false, "setup-turns: and is greyed out")
         eq(T.again.text_func(), "Set this book up again (open a Quran book)", "again: outside a Quran book it says why")
         eq(T.again.enabled_func(), false, "again: and is greyed out")
@@ -11586,18 +11690,18 @@ do
         eq(QS.setTurns(q, true), false, "setup-turns: nor to set")
         -- the rows are one menu line each; no em dash anywhere
         T.dash, T.long = false, 0
-        for _i, t in ipairs({ "This book's page turns: right to left", "This book's page turns: left to right",
-                "This book's page turns (open a Quran book)", "Set this book up again (open a Quran book)",
+        for _i, t in ipairs({ "Page turns: right to left", "Page turns: left to right",
+                "Page turns (open a Quran book)", "Set this book up again (open a Quran book)",
                 T.turns.help_text, T.again.help_text, T.item.sub_item_table[9].help_text, T.item.help_text }) do
             if t:find("\226\128\148", 1, true) then T.dash = true end
         end
-        for _i, t in ipairs({ "This book's page turns (open a Quran book)", "Set this book up again (open a Quran book)" }) do
+        for _i, t in ipairs({ "Page turns (open a Quran book)", "Set this book up again (open a Quran book)" }) do
             local n = select(2, t:gsub("[^\128-\191]", ""))
             if n > T.long then T.long = n end
         end
         eq(T.dash, false, "setup-turns: no em dash in the rows or their help")
         eq(T.long <= 48, true, "setup-turns: the longest new row is short enough for one menu line (" .. T.long .. ")")
-        eq(T.item.sub_item_table[9].help_text:find("turns them right to left", 1, true) ~= nil, true,
+        eq(T.item.sub_item_table[9].help_text:find(T.B .. "page turns: right to left", 1, true) ~= nil, true,
             "setup-menu: the guard's help names the page turns")
         package.loaded["device"], package.loaded["ui/font"] = T.dev, T.font
         package.loaded["ui/widget/textwidget"], package.loaded["ui/bidi"] = T.tw, T.bd

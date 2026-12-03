@@ -100,41 +100,35 @@ happens before the book is loaded, so the book is laid out once. The notes
 stay reachable through a note's mark and through their entry in the
 contents list. A switch the book already has saved (every book KOReader
 has opened has one) is never touched.
-In an OPEN book the plugin does not send KOReader's own event for the
-switch (ToggleHideNonlinear). That event starts a new layout of the book,
-and in KOReader's default mode of partial renderings KOReader goes through
-steps of its own (ReaderRolling's rerendering automation): the part on
-the screen is laid out at once; once its menus are closed the whole book
-is laid out in a background process; and when the reader has been idle
-for some seconds KOReader opens the book again by itself. Until that
-reload the document's page caches are as they were. Measured in the real
-app (the stable release 2026.07.1 and a newer build), both ways: for that
-time the status bar keeps the old page count, whichever way the switch
-went; a page turn at the end of the last surah follows at once when the
-switch went off, and still goes on into the notes when it went on; after
-KOReader's own reload (8 to 9 seconds after the event on a fast machine;
-the background layout takes as long as a first opening of the book)
-everything agrees. That is a passing state, as KOReader means it, not a
-fault of KOReader's. The plugin takes the short way to the same end: the
-switch is saved (in KOReader's page-turning module, which writes
-its value when the book closes, and in the book's settings) and the book
-is opened again at once; the opening reads the switch before it lays the
-book out, and the row, the status bar and the page turns agree as soon as
-the book is back. The price: the layout is waited for, as with the style's
-row, where KOReader's own way lets the reader go on reading meanwhile
-with a page count that is not yet right. The check after loading does
-that only where
-it opens the book again anyway (the style off); otherwise a book the
-plugin cannot recognise early keeps its notes as they are. The Setup row
-and "Set this book up again" do it on the reader's tap. KOReader hides
-such a part only in page view with one page on the screen. The Setup row
-therefore says what KOReader does at this moment (its page caches hide
-the part or they do not: what the status bar counts), not what the switch
-says: in scroll view the notes are inside the page count whatever the
-switch says, and in the passing state after KOReader's own menu row was
-used in the open book the row still agrees with the status bar. A tap
-then saves the wanted state and opens the book again, after which
-everything agrees.
+In an OPEN book the Setup row does what KOReader's own menu row does
+(since 2026-12-03; until then the row saved the switch and opened the book
+again at once): it sends KOReader's event for the switch
+(ToggleHideNonlinear). That event starts a new layout of the book, and in
+KOReader's default mode of partial renderings KOReader goes through steps
+of its own (ReaderRolling's rerendering automation): the part on the
+screen is laid out at once; once its menus are closed the whole book is
+laid out in a background process; and when the reader has been idle for
+some seconds KOReader opens the book again by itself. Until that reload
+the document's page caches are as they were. Measured in the real app (the
+stable release 2026.07.1 and a newer build), both ways: for that time the
+status bar keeps the old page count, whichever way the switch went; a page
+turn at the end of the last surah follows at once when the switch went
+off, and still goes on into the notes when it went on; after KOReader's
+own reload (8 to 9 seconds after the event on a fast machine; the
+background layout takes as long as a first opening of the book) everything
+agrees. That is a passing state, as KOReader means it, not a fault of
+KOReader's, and the reader can go on reading meanwhile. The row carries
+KOReader's name for the switch and reads the switch, as the tick of
+KOReader's own row does, so that the two rows always say the same. KOReader
+uses the switch only in page view with one page on the screen, and not
+while the reader's own hidden parts of the book ("Custom hidden flows")
+are in use: its own row is greyed then, and a tap on the plugin's row says
+why and changes nothing.
+The check after loading sets the switch only where it opens the book again
+anyway (the style off: the switch is saved for that opening); otherwise a
+book the plugin cannot recognise early keeps its notes as they are. "Set
+this book up again" saves the switch with everything else it sets and
+opens the book again once.
 
 The page numbers of the print (2026-12-02). Our books carry the pages of
 their printed mushaf; KOReader calls them "Stable page numbers" and has two
@@ -170,6 +164,15 @@ sentences, each on a line of its own. A line that is one of KOReader's own
 switches carries KOReader's name for it, as its menu writes it ("Hide
 non-linear fragments", "Show stable page numbers in margin"; 2026-12-03),
 so that a reader finds the same words in KOReader's menu.
+
+The words (2026-12-03). A row of the Setup menu that is a switch of
+KOReader's carries KOReader's name for it, and where that name is one of
+KOReader's own menu texts it is taken through KOReader's translations. A
+help text, a notice and a question hold one sentence on a line. The
+question of "Set this book up again" is a list like the notice, in a box
+as wide as the notice's, so that each line of the list stands on one line
+of the screen (KOReader's usual question box holds about 31 letters on a
+line, too few for the names of KOReader's switches).
 
 "One of ours" is narrower than the plugin's book detection: a subject
 that is exactly "Quran" (the line our builder writes), or a book the
@@ -714,16 +717,33 @@ local function defaultNotes()
     return G ~= nil and G:readSetting(NOTES_KEY) == true
 end
 
---- Are the reader's page-turn taps on the left and the right side of the
---- screen (KOReader's usual zones, or the reader's own "left and right"
---- ones)? With zones at the top and the bottom the page-turn switch moves
---- no tap, and the notice then says nothing about one. Read without a
---- default, so that nothing is written into the reader's settings.
-local function sideTaps()
+--- Where the next page is once the pages turn right to left: the line the
+--- notice sets under the page turns' line. By a tap, while the reader's
+--- page-turn taps are on the left and the right side of the screen
+--- (KOReader's usual zones, or the reader's own "left and right" ones; with
+--- zones at the top and the bottom the switch moves no tap), and by a
+--- swipe; each only while the reader has not switched that way of turning
+--- pages off ("Taps and gestures > Page turns"). nil when neither is left
+--- to name, and on a device without a touch screen. Read without a
+--- default, so that nothing is written into the reader's settings; a
+--- setting that cannot be read counts as KOReader's usual one.
+local function turnsHint()
+    -- a device without a touch screen has neither taps nor swipes
+    local ok_dev, touch = pcall(function() return require("device"):isTouchDevice() end)
+    if ok_dev and touch == false then return nil end
     local G = rawget(_G, "G_reader_settings")   -- KOReader's global
-    local ok, zones = pcall(function() return G:readSetting("page_turns_tap_zones") end)
-    if not ok then return true end
-    return zones ~= "top_bottom" and zones ~= "bottom_top"
+    local function read(key)
+        local ok, value = pcall(function() return G:readSetting(key) end)
+        if ok then return value end
+        return nil
+    end
+    local zones = read("page_turns_tap_zones")
+    local taps = read("page_turns_disable_tap") ~= true and zones ~= "top_bottom" and zones ~= "bottom_top"
+    local swipes = read("page_turns_disable_swipe") ~= true
+    if taps and swipes then return _("(next page: tap left or swipe right)") end
+    if taps then return _("(next page: tap left)") end
+    if swipes then return _("(next page: swipe right)") end
+    return nil
 end
 
 --- KOReader's stock value of a book option ("t_page_margin": 15,
@@ -1080,12 +1100,59 @@ local function bullet(text)
     return "\226\128\162 " .. text
 end
 
+-- From a value to the one a tap sets (U+2192, with a space on each side)
+local ARROW = " \226\134\146 "
+
+-- A pair of side margins in few letters, for a line that names two pairs
+-- ("10", "10, 20")
+local function pairShort(p)
+    if p[1] == p[2] then return tostring(p[1]) end
+    return p[1] .. ", " .. p[2]
+end
+
+-- A help text, a message or a question: its sentences, each on a line of
+-- its own (a sentence set beside another one was read as belonging to it)
+local function sentences(...)
+    return table.concat({ ... }, "\n")
+end
+
+-- A question that is a list (what "Set this book up again" would change),
+-- with its two buttons: in a box nine tenths of the screen wide, so that
+-- each line of the list stands on one line of the screen, as in the
+-- notice. KOReader's usual question box holds about 31 letters on a line
+-- and has no width to set; its button dialog has one, in the stable
+-- release and in the newer builds alike. The answer buttons stand as in
+-- KOReader's question box: the one that changes nothing on the left.
+local function askList(text, ok_text, cancel_text, ok_callback)
+    local UIManager = require("ui/uimanager")
+    local ButtonDialog = require("ui/widget/buttondialog")
+    local width
+    pcall(function()
+        width = math.floor(require("device").screen:getWidth() * 0.9)
+    end)
+    local dialog
+    dialog = ButtonDialog:new{
+        title = text,
+        title_align = "left",
+        width = (type(width) == "number" and width > 0) and width or nil,
+        buttons = { {
+            { text = cancel_text, callback = function() UIManager:close(dialog) end },
+            { text = ok_text, callback = function()
+                UIManager:close(dialog)
+                ok_callback()
+            end },
+        } },
+    }
+    UIManager:show(dialog)
+    return dialog
+end
+
 -- Two lines of a notice or a question that are switches of KOReader's own:
 -- each carries KOReader's name for the switch, as its menu writes it (and
 -- as KOReader translates it), so that a reader finds the same words there.
 -- The notes: "Hide non-linear fragments" (first tab of KOReader's menu).
 local function notesLine()
-    return string.format(_("%s (notes): on"), _("Hide non-linear fragments"))
+    return string.format(_("%s: on"), _("Hide non-linear fragments"))
 end
 -- The page numbers of the print in the margin: "Show stable page numbers
 -- in margin" (first tab of KOReader's menu > Settings > Stable page numbers)
@@ -1097,12 +1164,12 @@ end
 -- thing done (the weight with the default the book would have taken, the
 -- margins with what they are now). The page numbers' line (`labels`)
 -- stands before the side margins they need. Where the next page is stands
--- right under the page turns' line, as a line of its own, while the
--- reader's page-turn taps are left and right (`side_taps`). The notes'
+-- right under the page turns' line, as a line of its own (`hint`:
+-- turnsHint(), nil when there is nothing to name). The notes'
 -- line comes last (`notes`). Then two closing lines, each a whole sentence
 -- on a line of its own: a sentence set beside another one was read as
 -- belonging to it. nil when there is nothing to say.
-local function noticeText(style, weight, top_to, sides_to, turns, side_taps, notes, labels)
+local function noticeText(style, weight, top_to, sides_to, turns, hint, notes, labels)
     local lines = {}
     if style then
         lines[#lines + 1] = bullet(_("style and fonts: on (your default: off)"))
@@ -1121,8 +1188,8 @@ local function noticeText(style, weight, top_to, sides_to, turns, side_taps, not
     end
     if turns then
         lines[#lines + 1] = bullet(_("page turns: right to left"))
-        if side_taps then
-            lines[#lines + 1] = "   " .. _("(next page: tap the left side)")
+        if hint then
+            lines[#lines + 1] = "   " .. hint
         end
     end
     if notes then
@@ -1151,7 +1218,7 @@ end
 -- Tell the reader what was done, once the book's start-up has run to its
 -- end (noticeText says what)
 local function showNotice(style, weight, top_to, sides_to, turns, notes, labels)
-    local text = noticeText(style, weight, top_to, sides_to, turns, sideTaps(), notes, labels)
+    local text = noticeText(style, weight, top_to, sides_to, turns, turnsHint(), notes, labels)
     if text == nil then return end
     local UIManager = require("ui/uimanager")
     UIManager:nextTick(function()
@@ -1200,18 +1267,16 @@ end
 
 --- The open book's notes and KOReader's switch for them: nil when the
 --- book has no part outside its reading order (or that cannot be asked),
---- else { on = <the switch>, can = <does the switch take effect in this
---- view>, hidden = <KOReader keeps the notes out of the page count at this
---- moment> }. KOReader keeps the switch in its page-turning module
---- (ReaderRolling) and hides such a part only in page view with one page
---- on the screen, and not while the reader's own hidden parts of the book
---- are in use (its menu row is greyed then). What it does at this moment
---- is in the document's page caches (CreDocument:hasHiddenFlows), built at
---- an opening and at a change of view: the status bar and the page turns
---- follow those, so `hidden` is what the reader sees. It differs from the
---- switch in a view where the switch takes no effect, and for a time after
---- KOReader's own event for the switch in an open book (see the head of
---- this file).
+--- else { on = <the switch>, can = <KOReader's own menu row for it is
+--- live in this view>, why = <when it is not: "view" or "custom"> }.
+--- KOReader keeps the switch in its page-turning module (ReaderRolling)
+--- and uses it only in page view with one page on the screen ("view"), and
+--- not while the reader's own hidden parts of the book are in use
+--- ("custom": its "Custom hidden flows"); its menu row is greyed then
+--- (ReaderRolling:addToMainMenu). The switch is what the tick of that row
+--- shows. For some seconds after it was switched in an open book,
+--- KOReader's status bar still counts as before (see the head of this
+--- file).
 local function notesNow(ui)
     local doc, rolling = ui and ui.document, ui and ui.rolling
     if not (type(doc) == "table" and type(rolling) == "table"
@@ -1220,16 +1285,18 @@ local function notesNow(ui)
     end
     local ok, has = pcall(doc.hasNonLinearFlows, doc)
     if not (ok and has) then return nil end
-    local ok_can, can = pcall(function()
-        return ui.view.view_mode == "page" and doc:getVisiblePageCount() == 1
-            and not (ui.handmade and ui.handmade:isHandmadeHiddenFlowsEnabled())
+    local st = { on = rolling.hide_nonlinear_flows == true, can = false, why = "view" }
+    local ok_why, why = pcall(function()
+        if not (ui.view.view_mode == "page" and doc:getVisiblePageCount() == 1) then return "view" end
+        if ui.handmade and ui.handmade:isHandmadeHiddenFlowsEnabled() then return "custom" end
+        return false
     end)
-    local st = { on = rolling.hide_nonlinear_flows == true, can = ok_can and can == true }
-    -- a KOReader that cannot be asked: what the switch should give
-    st.hidden = st.on and st.can
-    if type(doc.hasHiddenFlows) == "function" then
-        local ok_hid, hid = pcall(doc.hasHiddenFlows, doc)
-        if ok_hid then st.hidden = (hid == true) end
+    if ok_why then
+        if why == false then
+            st.can, st.why = true, nil
+        else
+            st.why = why
+        end
     end
     return st
 end
@@ -1293,33 +1360,32 @@ local function notesInto(ui, out)
     ui.doc_settings:saveSetting(NOTES_KEY, out == true)
 end
 
---- Keep the open book's notes out of its page count (`out` true) or
---- inside it: the switch is saved and the book is opened again (the
---- book's parsed text is kept; KOReader lays it out once at the opening).
---- KOReader's own event for the switch is not used: see the head of this
---- file.
---- "So already" needs both the switch and what KOReader does at this
---- moment: after KOReader's own event the two differ until KOReader's own
---- reload, and the opening brings them together at once.
---- @return "reopening"; "saved" when the book cannot be opened again from
---- here, or when the switch takes no effect in this view (the switch then
---- holds from the next opening); "same" when it is so already; false when
+--- Switch KOReader's "Hide non-linear fragments" for the open book (`out`
+--- true: on, the notes are not counted as pages), the way KOReader's own
+--- menu row does: through KOReader's event for the switch. KOReader then
+--- lays the book out again by steps of its own, and its page count follows
+--- some seconds later (see the head of this file). Nothing is done in a
+--- view where KOReader's own row is greyed.
+--- @return "set" when the switch was switched; "same" when it is so
+--- already; "no" when it cannot be switched here (KOReader's own row is
+--- greyed in this view, or KOReader did not take the event); false when
 --- the book has no notes
 function M.setNotes(quran, out)
     local ui = quran.ui
     local st = notesNow(ui)
     if st == nil then return false end
     local want = (out == true)
-    if st.on == want and (st.hidden == want or not st.can) then return "same" end
-    notesInto(ui, want)
-    if not st.can then
-        logger.info("quran.koplugin: setup: notes " .. (want and "outside" or "inside")
-            .. " the page count, saved for the next opening", ui.document.file)
-        return "saved"
+    if st.on == want then return "same" end
+    if not st.can then return "no" end
+    local Event = require("ui/event")
+    ui:handleEvent(Event:new("ToggleHideNonlinear"))
+    if (ui.rolling.hide_nonlinear_flows == true) ~= want then
+        logger.info("quran.koplugin: setup: KOReader did not switch \"Hide non-linear fragments\"", ui.document.file)
+        return "no"
     end
-    logger.info("quran.koplugin: setup: notes " .. (want and "outside" or "inside")
-        .. " the page count, reopening", ui.document.file)
-    return reopenBook(ui, ui.document, false, true)
+    logger.info("quran.koplugin: setup: \"Hide non-linear fragments\" switched " .. (want and "on" or "off"),
+        ui.document.file)
+    return "set"
 end
 
 -- The style and the fonts on, in the book's options and its settings
@@ -1531,8 +1597,10 @@ function M.askTopMargin(quran)
     local UIManager = require("ui/uimanager")
     local ConfirmBox = require("ui/widget/confirmbox")
     UIManager:show(ConfirmBox:new{
-        text = string.format(_("The top bar needs a top margin of %d. This book has %d. Set %d? KOReader lays the book out again."),
-            fit, now, fit),
+        text = sentences(
+            _("The top bar needs more room."),
+            string.format(_("Top margin: %s?"), now .. ARROW .. fit),
+            _("KOReader lays the book out again.")),
         ok_text = string.format(_("Set %d"), fit),
         cancel_text = _("Leave it"),
         ok_callback = function()
@@ -1559,8 +1627,10 @@ function M.askSideMargins(quran, done)
     local UIManager = require("ui/uimanager")
     local ConfirmBox = require("ui/widget/confirmbox")
     UIManager:show(ConfirmBox:new{
-        text = string.format(_("KOReader's page numbers need side margins of %d. This book has %s. Set %s? KOReader lays the book out again."),
-            st.fit_side, pairWords(st.sides), pairWords(to)),
+        text = sentences(
+            _("Page numbers need more room."),
+            string.format(_("Side margins: %s?"), pairShort(st.sides) .. ARROW .. pairShort(to)),
+            _("KOReader lays the book out again.")),
         ok_text = string.format(_("Set %s"), pairWords(to)),
         cancel_text = _("Leave them"),
         ok_callback = function()
@@ -1576,15 +1646,16 @@ end
 
 --- The open book's notes for the Setup menu: nil when no Quran book is
 --- open, "none" when the book has no part outside its reading order, else
---- "out" (KOReader keeps them out of the page count at this moment) or
---- "in"; and as a second value whether KOReader's switch takes effect in
---- this view (page view, one page on the screen).
+--- KOReader's switch "Hide non-linear fragments": "on" or "off"; as a
+--- second value whether KOReader's own row for it is live in this view
+--- (page view, one page on the screen, no hidden parts of the reader's
+--- own in use), and as a third why it is not ("view" or "custom").
 function M.notesState(quran)
     local ui = quran.ui
     if not (quran._is_quran_book and ui and ui.document) then return nil end
     local st = notesNow(ui)
     if st == nil then return "none" end
-    return st.hidden and "out" or "in", st.can
+    return st.on and "on" or "off", st.can, st.why
 end
 
 --- The open book's page numbers of the print for the Setup menu: nil when
@@ -1677,10 +1748,10 @@ function M.setupState(quran)
         fit_side = fit_side,
         mirrored = mirrored,
     })
-    -- the notes: only where the book has some and the switch takes effect;
-    -- outside means by the switch and in what KOReader does at this moment
+    -- the notes: only where the book has some and KOReader's switch can be
+    -- used in this view; the switch decides, as in the Setup row
     local nn, notes = notesNow(ui), nil
-    if nn ~= nil and nn.can then notes = nn.on and nn.hidden end
+    if nn ~= nil and nn.can then notes = nn.on end
     return setupChanges({
         css = c.embedded_css, fonts = c.embedded_fonts, weight = c.font_base_weight,
         top = st.top, sides = st.sides,
@@ -1764,8 +1835,7 @@ M.gesturesModule = gesturesModule
 -- The margins in the Setup row, with an arrow to what a tap sets: "top
 -- 15 → 28, sides 10 → 16", "top 28, left 10 → 16, right 20". Short on
 -- purpose: a row of KOReader's menu is one line (on a 1072 dot wide
--- screen 986 dots, about 53 letters), and a longer text is cut off.
-local ARROW = " \226\134\146 "
+-- screen 986 dots, about 50 letters), and a longer text is cut off.
 local function oneWords(now, to)
     if to == nil or to == now then return tostring(now) end
     return tostring(now) .. ARROW .. tostring(to)
@@ -1787,21 +1857,35 @@ local function marginWords(top, top_to, sides, sides_to)
     return string.format(_("Margins: top %s, %s"), oneWords(top, top_to), s)
 end
 
--- What a tap on the margins row says when there is nothing to set
+-- What a tap on the margins row says when there is nothing to set: one
+-- sentence on a line
 local function nothingToDo(st)
     local parts = {}
     if st.fit_top == nil then
         parts[#parts + 1] = _("The top bar is off.")
     else
-        parts[#parts + 1] = string.format(_("The top margin holds the top bar (it needs %d)."), st.fit_top)
+        parts[#parts + 1] = _("The top margin holds the top bar.")
     end
     if st.fit_side == nil then
-        parts[#parts + 1] = _("KOReader's page numbers in the margin are off.")
+        parts[#parts + 1] = _("The page numbers in the margin are off.")
     else
-        parts[#parts + 1] = string.format(_("The side margins hold KOReader's page numbers (they need %d)."), st.fit_side)
+        parts[#parts + 1] = _("The side margins hold the page numbers.")
     end
     parts[#parts + 1] = _("Nothing to do.")
-    return table.concat(parts, " ")
+    return table.concat(parts, "\n")
+end
+
+-- A Setup row that is a switch of KOReader's: KOReader's own name for the
+-- switch (`name`, through KOReader's translations) and its state for the
+-- open book. `state`: "on", "off", "none" (the book has nothing for the
+-- switch to act on), anything else: no Quran book is open (the bare name:
+-- the row is greyed then, and with more words the longest name would be
+-- cut off).
+local function switchRow(name, state)
+    if state == "on" then return string.format(_("%s: on"), name) end
+    if state == "off" then return string.format(_("%s: off"), name) end
+    if state == "none" then return string.format(_("%s: none"), name) end
+    return name
 end
 
 -- What "Set this book up again" would change, as a list in the notice's
@@ -1839,24 +1923,20 @@ function M.askSetUpAgain(quran, done, closing)
     if not ch then
         local InfoMessage = require("ui/widget/infomessage")
         UIManager:show(InfoMessage:new{
-            text = _("This book is set up as a new Quran book would be. Nothing to do."),
+            text = sentences(
+                _("This book is set up as a new Quran book would be."),
+                _("Nothing to do.")),
         })
         return "nothing"
     end
     local doc = quran.ui.document
-    local ConfirmBox = require("ui/widget/confirmbox")
-    UIManager:show(ConfirmBox:new{
-        text = changesText(ch),
-        ok_text = _("Set up"),
-        cancel_text = _("Cancel"),
-        ok_callback = function()
-            -- still the same open book? (the reader may have left meanwhile)
-            if not (quran.ui and quran.ui.document == doc) then return end
-            if (ch.style or ch.notes) and closing then closing() end
-            local res = M.setUpAgain(quran, ch)
-            if res ~= "reopening" and done then done() end
-        end,
-    })
+    askList(changesText(ch), _("Set up"), _("Cancel"), function()
+        -- still the same open book? (the reader may have left meanwhile)
+        if not (quran.ui and quran.ui.document == doc) then return end
+        if (ch.style or ch.notes) and closing then closing() end
+        local res = M.setUpAgain(quran, ch)
+        if res ~= "reopening" and done then done() end
+    end)
     return "asked"
 end
 
@@ -1875,25 +1955,48 @@ function M.notePopup(quran, allow)
     return true
 end
 
---- The "Setup" row of the Quran menu, with its rows.
+--- The "Setup" row of the Quran menu, with its rows. A row that is a
+--- switch of KOReader's carries KOReader's name for it; a help text holds
+--- one sentence on a line.
 function M.menuItem(quran)
     local UIManager = require("ui/uimanager")
     local InfoMessage = require("ui/widget/infomessage")
+    -- KOReader's own names of its three switches in the first tab of its
+    -- menu, as its menu writes them (and translates them)
+    local NOTES_NAME = _("Hide non-linear fragments")
+    local USE_NAME = _("Use stable page numbers")
+    local MARGIN_NAME = _("Show stable page numbers in margin")
+    -- what the plugin sets for a new Quran book, as a list: for the help of
+    -- the two rows that do it
+    local function setupList(margins)
+        return sentences(
+            bullet(_("embedded style and fonts: on")),
+            bullet(_("font weight: 0")),
+            bullet(margins),
+            bullet(_("page turns: right to left")),
+            bullet(notesLine()),
+            bullet(labelsLine()))
+    end
     return {
         text = _("Setup"),
-        help_text = _("Checks that KOReader is set up for the Quran books: the book's own style and fonts, its font weight, its margins, its page turns, its notes and its page numbers, and gestures for the plugin's actions."),
+        help_text = sentences(
+            _("KOReader's settings for a Quran book: embedded style and fonts, font weight, margins, page turns, non-linear fragments, stable page numbers."),
+            _("And gestures for the plugin's actions.")),
         sub_item_table = {
             {
                 text_func = function()
                     local state = M.styleState(quran)
                     if state == "on" then
-                        return _("This book's style and fonts: on")
+                        return _("Embedded style and fonts: on")
                     elseif state == "off" then
-                        return _("This book's style and fonts: off (tap to switch on)")
+                        return _("Embedded style and fonts: off (tap to switch on)")
                     end
-                    return _("This book's style and fonts (open a Quran book)")
+                    return _("Embedded style and fonts (open a Quran book)")
                 end,
-                help_text = _("A Quran book needs KOReader's \"Embedded Style\" and \"Embedded Fonts\" switched on (bottom menu, last tab). With them off, the Quran text shows in a fallback font and the layout breaks."),
+                help_text = sentences(
+                    _("A Quran book needs \"Embedded Style\" and \"Embedded Fonts\" on."),
+                    _("With them off, the Quran text shows in a fallback font and the layout breaks."),
+                    _("In KOReader: bottom menu, last tab.")),
                 enabled_func = function() return M.styleState(quran) ~= "none" end,
                 keep_menu_open = true,
                 callback = function(touchmenu_instance)
@@ -1904,7 +2007,7 @@ function M.menuItem(quran)
                         M.switchOn(quran)
                     else
                         UIManager:show(InfoMessage:new{
-                            text = _("This book's own style and fonts are on. Nothing to do."),
+                            text = sentences(_("Embedded style and fonts are on."), _("Nothing to do.")),
                         })
                     end
                 end,
@@ -1913,13 +2016,16 @@ function M.menuItem(quran)
                 text_func = function()
                     local w = M.weightState(quran)
                     if w == nil then
-                        return _("This book's font weight (open a Quran book)")
+                        return _("Font weight (open a Quran book)")
                     elseif w == 0 then
-                        return _("This book's font weight: 0")
+                        return _("Font weight: 0")
                     end
-                    return string.format(_("This book's font weight: %s (tap to set 0)"), weightText(w))
+                    return string.format(_("Font weight: %s (tap to set 0)"), weightText(w))
                 end,
-                help_text = _("The Quran fonts have one weight. With any other font weight than 0 (bottom menu, Font Weight), KOReader calculates thinner or thicker lines than the font draws."),
+                help_text = sentences(
+                    _("The Quran fonts have one weight."),
+                    _("With a font weight other than 0, KOReader draws thinner or thicker lines than the font has."),
+                    _("In KOReader: bottom menu, \"Font Weight\".")),
                 enabled_func = function() return M.weightState(quran) ~= nil end,
                 keep_menu_open = true,
                 callback = function(touchmenu_instance)
@@ -1931,7 +2037,7 @@ function M.menuItem(quran)
                         end
                     else
                         UIManager:show(InfoMessage:new{
-                            text = _("This book's font weight is 0. Nothing to do."),
+                            text = sentences(_("The font weight is 0."), _("Nothing to do.")),
                         })
                     end
                 end,
@@ -1943,7 +2049,12 @@ function M.menuItem(quran)
                     local t, s = marginPlan(st.top, st.fit_top, st.sides, st.fit_side)
                     return marginWords(st.top, t, st.sides, s)
                 end,
-                help_text = _("The plugin's top bar is drawn inside this book's top margin, and KOReader's page numbers in the margin (Stable page numbers) inside its side margins; the room they need grows with their font sizes. An arrow shows what a tap sets: it raises the margins to that, never lowers them, and KOReader lays the book out again once."),
+                help_text = sentences(
+                    _("The plugin's top bar needs room in the top margin."),
+                    _("KOReader's page numbers in the margin need room in the side margins."),
+                    _("An arrow shows what a tap sets."),
+                    _("A tap only raises a margin."),
+                    _("KOReader then lays the book out again.")),
                 enabled_func = function() return M.marginState(quran) ~= nil end,
                 keep_menu_open = true,
                 callback = function(touchmenu_instance)
@@ -1964,13 +2075,17 @@ function M.menuItem(quran)
                 text_func = function()
                     local state = M.turnsState(quran)
                     if state == "rtl" then
-                        return _("This book's page turns: right to left")
+                        return _("Page turns: right to left")
                     elseif state == "ltr" then
-                        return _("This book's page turns: left to right")
+                        return _("Page turns: left to right")
                     end
-                    return _("This book's page turns (open a Quran book)")
+                    return _("Page turns (open a Quran book)")
                 end,
-                help_text = _("Which way this book's pages turn. Right to left suits the Quran: the next page is a tap on the left side. A tap here switches it for this book. KOReader's own switch, \"Invert page turn taps and swipes\", is in the gear menu under Taps and gestures > Page turns."),
+                help_text = sentences(
+                    _("Which way this book's pages turn."),
+                    _("Right to left: the next page is a tap on the left or a swipe to the right."),
+                    _("A tap here switches it for this book."),
+                    _("In KOReader: \"Invert page turn taps and swipes\" (gear menu > Taps and gestures > Page turns).")),
                 enabled_func = function() return M.turnsState(quran) ~= nil end,
                 keep_menu_open = true,
                 callback = function(touchmenu_instance)
@@ -1984,51 +2099,54 @@ function M.menuItem(quran)
             },
             {
                 text_func = function()
-                    local state = M.notesState(quran)
-                    if state == "out" then
-                        return _("This book's notes: outside the page count")
-                    elseif state == "in" then
-                        return _("This book's notes: inside the page count")
-                    elseif state == "none" then
-                        return _("This book's notes: it has none")
-                    end
-                    return _("This book's notes (open a Quran book)")
+                    return switchRow(NOTES_NAME, (M.notesState(quran)))
                 end,
-                help_text = _("A Quran book's notes stand in a part of their own at its end. With KOReader's switch \"Hide non-linear fragments\" on, that part is not counted among the book's pages and no page turn enters it: the book ends with its last surah. The notes still open from a note's mark and from their entry in the contents list. A tap here switches it for this book and opens the book again. KOReader's own switch is in the first tab of its menu; it takes effect in page view with one page on the screen."),
+                help_text = sentences(
+                    _("The Quran books keep footnotes and popup texts in a part at the end: a non-linear fragment."),
+                    _("On: its pages are not counted, and the book ends with the last surah."),
+                    _("The texts still open from their marks and from the contents list."),
+                    _("A tap here switches it for this book, as KOReader's own row does."),
+                    _("KOReader's page count follows once KOReader has laid the book out again."),
+                    _("This only works in single-page mode."),
+                    _("In KOReader: first tab of the menu.")),
                 enabled_func = function()
                     local state = M.notesState(quran)
-                    return state == "out" or state == "in"
+                    return state == "on" or state == "off"
                 end,
                 keep_menu_open = true,
                 callback = function(touchmenu_instance)
-                    local state, can = M.notesState(quran)
-                    if state ~= "out" and state ~= "in" then return end
+                    local state, can, why = M.notesState(quran)
+                    if state ~= "on" and state ~= "off" then return end
                     if not can then
+                        -- KOReader's own row is greyed here: say why
                         UIManager:show(InfoMessage:new{
-                            text = _("KOReader keeps notes out of the page count only in page view, with one page on the screen."),
+                            text = (why == "custom") and _("Custom hidden flows are in use for this book.")
+                                or _("This only works in single-page mode."),
                         })
                         return
                     end
-                    -- the book is opened again: the menu goes first
-                    if touchmenu_instance and touchmenu_instance.closeMenu then
-                        touchmenu_instance:closeMenu()
+                    if M.setNotes(quran, state ~= "on") == "no" then
+                        -- KOReader did not take its own event: say so, claim nothing
+                        UIManager:show(InfoMessage:new{ text = _("KOReader did not switch this.") })
                     end
-                    M.setNotes(quran, state ~= "out")
+                    if touchmenu_instance and touchmenu_instance.updateItems then
+                        touchmenu_instance:updateItems()
+                    end
                 end,
             },
             {
                 text_func = function()
                     local st = M.pagesState(quran)
-                    if st == nil then
-                        return _("Page numbers (open a Quran book)")
-                    elseif st == "none" then
-                        return _("Page numbers: this book has none of a print")
-                    elseif st.use then
-                        return _("Page numbers: the printed mushaf's")
-                    end
-                    return _("Page numbers: the screen's")
+                    if type(st) == "table" then return switchRow(USE_NAME, st.use and "on" or "off") end
+                    return switchRow(USE_NAME, st)
                 end,
-                help_text = _("The Quran books carry the page numbers of their printed mushaf. With \"the printed mushaf's\", KOReader shows those wherever it shows a page number (its status bar, Go to, bookmarks); with \"the screen's\", it counts the pages of the screen. A tap here switches it for this book. KOReader calls them \"Stable page numbers\": first tab of its menu > Settings."),
+                help_text = sentences(
+                    _("The Quran books carry the page numbers of their printed mushaf."),
+                    _("KOReader calls them stable page numbers."),
+                    _("On: KOReader shows them wherever it shows a page number (status bar, Go to, bookmarks)."),
+                    _("Off: it counts the screen's pages."),
+                    _("A tap here switches it for this book."),
+                    _("In KOReader: first tab of the menu > Settings > Stable page numbers.")),
                 enabled_func = function() return type(M.pagesState(quran)) == "table" end,
                 keep_menu_open = true,
                 callback = function(touchmenu_instance)
@@ -2043,16 +2161,14 @@ function M.menuItem(quran)
             {
                 text_func = function()
                     local st = M.pagesState(quran)
-                    if st == nil then
-                        return _("Page numbers in the margin (open a Quran book)")
-                    elseif st == "none" then
-                        return _("Page numbers in the margin: this book has none")
-                    elseif st.margin then
-                        return _("Page numbers in the margin: on")
-                    end
-                    return _("Page numbers in the margin: off")
+                    if type(st) == "table" then return switchRow(MARGIN_NAME, st.margin and "on" or "off") end
+                    return switchRow(MARGIN_NAME, st)
                 end,
-                help_text = _("Shows the printed mushaf's page number in the margin, where each of its pages starts. A tap here switches it for this book. The numbers need room in the side margins: when the margins are too small, the plugin asks whether to raise them. KOReader's own switch is \"Show stable page numbers in margin\": first tab of its menu > Settings > Stable page numbers."),
+                help_text = sentences(
+                    _("On: the printed mushaf's page number stands in the margin where that page starts."),
+                    _("A tap here switches it for this book."),
+                    _("When the side margins are too small for the numbers, the plugin asks whether to raise them."),
+                    _("In KOReader: first tab of the menu > Settings > Stable page numbers.")),
                 enabled_func = function() return type(M.pagesState(quran)) == "table" end,
                 keep_menu_open = true,
                 callback = function(touchmenu_instance)
@@ -2073,7 +2189,11 @@ function M.menuItem(quran)
                     if M.styleState(quran) == "none" then return _("Set this book up again (open a Quran book)") end
                     return _("Set this book up again")
                 end,
-                help_text = _("Does for the open book what the plugin does for a new Quran book, as things are now: its own style and fonts on, font weight 0, the margins a new book would get (your default margins, raised for the top bar and for KOReader's page numbers), page turns right to left, the notes outside the page count, the printed mushaf's page numbers in the margin. It also lowers a margin that is larger than that, for instance after you made the top bar smaller. It shows what it would change and asks first."),
+                help_text = sentences(
+                    _("Sets the open book up as the plugin sets up a new Quran book:"),
+                    setupList(_("margins: your defaults, raised for the top bar and the page numbers")),
+                    _("It also lowers a margin that is larger than a new book would get."),
+                    _("It shows the changes and asks first.")),
                 enabled_func = function() return M.styleState(quran) ~= "none" end,
                 keep_menu_open = true,
                 callback = function(touchmenu_instance)
@@ -2089,8 +2209,14 @@ function M.menuItem(quran)
                 end,
             },
             {
-                text = _("Set them right automatically"),
-                help_text = _("When the plugin first meets a Quran book of this project with its style or fonts off, it switches both on for that book. When a new Quran book would take a default font weight other than 0, it sets the weight to 0 for that book. When a new Quran book would take margins too small for the top bar or for KOReader's page numbers in the margin, it raises them before the book is laid out. When a new Quran book would turn its pages left to right, it turns them right to left for that book. When a new Quran book would count its notes among its pages, it keeps them out of the page count for that book. When a new Quran book carries the page numbers of its printed mushaf, it shows them in the margin for that book. It tells you, does this once per book and never changes your defaults for other books. Change them again and the plugin leaves that book alone. And when you switch the top bar on or change its font size while the open book's top margin is too small, it asks whether to raise it."),
+                text = _("Set up new Quran books automatically"),
+                help_text = sentences(
+                    _("When the plugin first meets a Quran book of this project, it sets it up:"),
+                    setupList(_("margins: raised for the top bar and the page numbers")),
+                    _("Embedded style and fonts are switched on in any case: the Quran text needs them."),
+                    _("The other settings are only set where the book has none of its own."),
+                    _("It does this once per book, tells you, and never changes your defaults."),
+                    _("It also asks when the top bar needs a larger top margin.")),
                 checked_func = function() return guardOn(quran) end,
                 callback = function()
                     quran.settings:saveSetting("style_guard", not guardOn(quran))
@@ -2099,7 +2225,12 @@ function M.menuItem(quran)
             },
             {
                 text = _("Popups: Arabic, Bengali and Hindi in their own fonts"),
-                help_text = _("KOReader draws a note popup, and a dictionary entry shown as HTML, in Noto Sans and takes Arabic, Urdu, Persian, Bengali and Hindi letters from a fallback font; two Arabic signs of blessing show as empty boxes. With this on, those scripts get the fonts KOReader ships for them (Noto Naskh Arabic, Noto Sans Bengali, Noto Sans Devanagari), while a Quran book is open. On KOReader's older engine only the two signs of blessing are given a font, because a font change there cuts held words into pieces. A dictionary that brings its own stylesheet or its own resource folder keeps its own look."),
+                help_text = sentences(
+                    _("KOReader draws a note popup, and a dictionary entry shown as HTML, in Noto Sans."),
+                    _("Arabic, Urdu, Persian, Bengali and Hindi letters come from a fallback font, and two Arabic signs of blessing show as empty boxes."),
+                    _("With this on, those scripts get the fonts KOReader ships for them (Noto Naskh Arabic, Noto Sans Bengali, Noto Sans Devanagari) while a Quran book is open."),
+                    _("On KOReader's older engine only the two signs of blessing get a font: a font change there cuts held words into pieces."),
+                    _("A dictionary with its own stylesheet or resource folder keeps its own look.")),
                 checked_func = function() return popupFontsOn(quran) end,
                 callback = function()
                     quran.settings:saveSetting("popup_script_fonts", not popupFontsOn(quran))
@@ -2108,7 +2239,12 @@ function M.menuItem(quran)
             },
             {
                 text = _("Notes in a popup in Quran books"),
-                help_text = _("KOReader has one switch for all books, \"Show footnotes in popup\" (gear menu, under Taps and gestures > Links), and it is off in a fresh KOReader: a tap on a note mark then jumps to the notes page. The Quran books show a translation or their notes in that popup. With this on, a tap on a note mark in a Quran book opens KOReader's own note popup whatever that switch says. KOReader's switch is not changed, and other books are not touched."),
+                help_text = sentences(
+                    _("KOReader has one switch for all books: \"Show footnotes in popup\" (gear menu > Taps and gestures > Links)."),
+                    _("It is off in a fresh KOReader: a tap on a note mark then jumps to the notes page."),
+                    _("The Quran books show a translation or their notes in that popup."),
+                    _("With this on, a tap on a note mark in a Quran book opens the popup whatever that switch says."),
+                    _("KOReader's switch is not changed, and other books are not touched.")),
                 checked_func = function() return notePopupsOn(quran) end,
                 callback = function()
                     quran.settings:saveSetting("note_popups", not notePopupsOn(quran))
@@ -2123,7 +2259,9 @@ function M.menuItem(quran)
                     if n == 0 then return _("Gestures: none set") end
                     return string.format(_("Gestures: %d set"), n)
                 end,
-                help_text = _("Give the plugin's actions (quick panel, go to ayah, Explorer and more) a gesture, or remove one. The same gestures also appear in KOReader's own gesture manager."),
+                help_text = sentences(
+                    _("Give the plugin's actions (quick panel, go to ayah, Explorer and more) a gesture, or remove one."),
+                    _("The same gestures also appear in KOReader's own gesture manager.")),
                 keep_menu_open = true,
                 callback = function(touchmenu_instance)
                     local mod = gesturesModule(quran)

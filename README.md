@@ -94,9 +94,9 @@ list.
   shows the open book's margins and sets what they need on a tap.
 - **The page turns.** KOReader turns pages left to right unless you tell
   it otherwise; it does not read a book's own direction. A new Quran book
-  gets right-to-left page turns (the next page is a tap on the left
-  side). A book that has its own setting keeps it. The Setup menu shows
-  the open book's page turns and switches them on a tap.
+  gets right-to-left page turns (the next page is a tap on the left or a
+  swipe to the right). A book that has its own setting keeps it. The
+  Setup menu shows the open book's page turns and switches them on a tap.
 - **The notes.** A book's notes stand in a part of their own at its end.
   KOReader counts that part's pages among the book's pages and turns
   into it after the last surah, unless its switch "Hide non-linear
@@ -105,12 +105,13 @@ list.
   tells you: the page count is then the count of the Quran's own pages,
   and the book ends with its last surah. The notes still open from a
   note's mark and from their entry in the contents list. A book that has
-  its own setting keeps it. The Setup menu shows whether the open book's
-  notes are outside or inside the page count and switches that on a tap;
-  the book is opened again for it, so that KOReader's page count and
-  page turns follow at once. KOReader keeps notes out of the page count
-  only in page view with one page on the screen: in scroll view the row
-  reads "inside", as KOReader's status bar counts, and a tap says why.
+  its own setting keeps it. The Setup menu has a row for the switch,
+  under KOReader's name for it, and a tap there does what a tap on
+  KOReader's own row does: KOReader lays the book out again by its own
+  steps (in the background, unless you switched its partial renderings
+  off), and its page count follows when that is done. The switch only
+  works in single-page mode, and not while your custom hidden flows are
+  in use for the book; a tap on the row then says so.
 - **The page numbers of the printed mushaf.** The Quran books carry the
   page numbers of their printed mushaf (KOReader calls them "stable page
   numbers"). A new Quran book shows them in the margin, where each
@@ -118,11 +119,13 @@ list.
   margin"), with side margins that hold them, before it is laid out, and
   the plugin tells you. A book that has its own setting keeps it, and no
   numbers are put into side margins of a book's own that are too small
-  for them. Two rows of the Setup menu switch the numbers for the open
-  book: one lets KOReader use them wherever it shows a page number (its
+  for them. Two rows of the Setup menu, under KOReader's names for its
+  two switches, switch the numbers for the open book: "Use stable page
+  numbers" lets KOReader use them wherever it shows a page number (its
   status bar, Go to, bookmarks; the plugin never sets that one by
-  itself), the other shows them in the margin. When the side margins are
-  too small for the numbers, the plugin asks whether to raise them.
+  itself), "Show stable page numbers in margin" shows them in the
+  margin. When the side margins are too small for the numbers, the
+  plugin asks whether to raise them.
 - **The fonts of popups.** KOReader draws a note popup, and a dictionary
   entry shown as HTML, with fonts of its own, whatever the book says:
   Arabic, Urdu, Persian, Bengali and Hindi letters come from a fallback
@@ -149,6 +152,10 @@ list.
 anew for the open book, as for a new one. It also lowers a margin that is
 larger than a new book would get, for instance after you made the top bar
 smaller. It lists what it would change and asks first.
+
+A row of the Setup menu that is a switch of KOReader's carries KOReader's
+own name for it, so that you find the same words in KOReader's menus. A
+long-press on a row says more, one sentence on a line.
 
 ## Feedback
 
