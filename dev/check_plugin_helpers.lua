@@ -6328,6 +6328,27 @@ do
         n_sticky = n_sticky + 1
     end
     eq(n_sticky, 4, "sticky: ayah popup + overview + both in-popup navs")
+    -- Another plugin's function on the dictionary OBJECT (an assistant's
+    -- "dictionary bypass" replaces onLookupWord there and sends the word
+    -- to its own action): the plugin's own keys go to KOReader's lookup,
+    -- taken from the module. Control: without the module in reach the
+    -- object's function is what gets called (the lines before this block).
+    local MODULE = "apps/reader/modules/readerdictionary"
+    local kept_module = package.loaded[MODULE]
+    local got = {}
+    local class = {
+        showLookupInfo = function() end,
+        onLookupWord = function(self_d, key) got.module = key end,
+    }
+    package.loaded[MODULE] = class
+    local taken = setmetatable({
+        onLookupWord = function(self_d, key) got.object = key; return true end,
+    }, { __index = class })
+    local sq2 = { ui = { dictionary = taken }, _stickyLookup = S._stickyLookup }
+    sq2:_stickyLookup("Al-Baqarah 255")
+    package.loaded[MODULE] = kept_module
+    eq(got.module, "Al-Baqarah 255", "sticky: the key goes to KOReader's own lookup, from its module")
+    eq(got.object, nil, "sticky: a function another plugin put on the dictionary object is not asked")
 end
 
 -- _ayahDictKeys + _rawDefinition (extracted live): the dict-key

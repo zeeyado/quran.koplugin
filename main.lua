@@ -2667,7 +2667,15 @@ function Quran:_stickyLookup(key)
     local o_fuzzy_fm = dictionary.disable_fuzzy_search_fm
     dictionary.disable_fuzzy_search = true
     dictionary.disable_fuzzy_search_fm = true
-    local ok, err = pcall(dictionary.onLookupWord, dictionary, key)
+    -- KOReader's own lookup, taken from its module and not from this
+    -- book's dictionary object: another plugin may have put a function
+    -- of its own on the object (an assistant's "dictionary bypass" sends
+    -- every looked-up word to its own action instead). These keys are no
+    -- words a reader held: they ask for KOReader's dictionary window.
+    local ok_rd, ReaderDictionary = pcall(require, "apps/reader/modules/readerdictionary")
+    local lookup = ok_rd and type(ReaderDictionary) == "table" and ReaderDictionary.onLookupWord
+        or dictionary.onLookupWord
+    local ok, err = pcall(lookup, dictionary, key)
     dictionary.disable_fuzzy_search = o_fuzzy
     dictionary.disable_fuzzy_search_fm = o_fuzzy_fm
     if orig_show then dictionary.showLookupInfo = orig_show end
