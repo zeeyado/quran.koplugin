@@ -55,11 +55,7 @@ named once at the head of the harness:
 `quran_hafs-uthmani_kfgqpc_flow_ar.epub`. One command in the book
 repository builds both into its `output/`:
 `quran-ebook build configs/bilingual/en_sahih.yaml configs/arabic/hafs_inline.yaml`.
-Books built by the builder of 2026-12-09 fail four checks of the CREngine
-part: at the top of page 1 the engine's xpointer is `.0`, with no element
-path (the books of 2026-09-29 start with a table there). Until that is
-looked into, leave the two books in the book repository's `output/` as
-they are; to try other books, name their folder with `QURAN_HARNESS_BOOKS`.
+To try other books, name their folder with `QURAN_HARNESS_BOOKS`.
 
 Each run keeps its temporary files in a folder of its own (made from
 `os.tmpname()`) and removes it at the end, so two runs at once do not meet;

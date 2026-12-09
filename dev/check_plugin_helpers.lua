@@ -8533,15 +8533,8 @@ if book_f and cre_ok then
     doc:setIntProperty("crengine.render.requested_dom_version", DOMV)
     assert(doc:loadDocument(CRE_BOOK), "cre: loadDocument failed")
     doc:renderDocument()
-    local vxp = doc:getXPointer()
-    eq(QA.fragPrefix(vxp) ~= nil, true, "cre[" .. DOMV .. "]: view xpointer carries a fragment (" .. vxp .. ")")
-    if DOMV >= 20260812 then
-        eq(vxp:match("^/body%[1%]/DocFragment%[%d+%]/body%[1%]/") ~= nil, true,
-            "cre[" .. DOMV .. "]: explicit-[1] xpointer shape (crengine 137cba4a)")
-    else
-        eq(vxp:match("^/body/DocFragment%[%d+%]/body/") ~= nil, true,
-            "cre[" .. DOMV .. "]: legacy xpointer shape")
-    end
+    -- (the view xpointer's fragment and its shape: on every page, in the
+    -- block after the flow layout's checks)
     local cq = {
         ui = { document = doc },
         bookAyahCount = function(_, ss) return ss == 77 and 50 or nil end,
@@ -8691,6 +8684,83 @@ if book_f and cre_ok then
         end
     else
         harness.skip("cre flow-layout checks (no " .. FLOW_BOOK .. ")")
+    end
+    -- The view xpointer as the plugin reads it, on every page of both
+    -- books (2026-12-09). The plugin builds an ayah's anchor from the
+    -- fragment at the view's top (QA.fragPrefix), so every page carries
+    -- one, in the shape of its DOM version, in both of KOReader's view
+    -- modes (scroll, as above, and page, its default). One place carries
+    -- none: the start of a book opened in scroll mode, before any page is
+    -- set, when the first block starts below the top (the title page of
+    -- the books built since 2026-11-19 has a 3px margin there). The engine
+    -- finds no element at y=0 and gives the document's root, ".0". The
+    -- plugin finds no surah there (the start compares before every
+    -- surah's contents entry, and no surah starts on page 1), so it reads
+    -- no prefix; its go-to still finds a surah from there. The surah
+    -- lookup is main.lua's own, on the book's own contents; inside a
+    -- surah it must find that surah, or its nil at the start would
+    -- prove nothing.
+    do
+        local Q = assert(loadstring("local logger = { dbg = function() end }\nlocal Quran = {}\n"
+            .. extract("local UTF8_CHAR = ", "\n") .. "\n"
+            .. extract("local DIGIT_MAP = {", "-- Text mode viewer")
+            .. extract("function Quran:_findSurahForPosition(pos)", "--- Called during word selection")
+            .. extract("function Quran:_findSurahForPage(pageno)", "--- Current hizb")
+            .. "\nreturn Quran\n"))()
+        for _i, b in ipairs({ { CRE_BOOK, "cre", 77, 50 }, { FLOW_BOOK, "cre-flow", 18, 110 } }) do
+            local bf = io.open(b[1])
+            if bf then
+                bf:close()
+                for _, DOMV in ipairs(DOMS) do
+                    local tag = b[2] .. "[" .. DOMV .. "]: "
+                    local nofrag, other, pages = 0, 0, 0
+                    for mode = 0, 1 do  -- 0 scroll, 1 page
+                        local d = cre.newDocView(600, 800, mode)
+                        d:setIntProperty("crengine.render.requested_dom_version", DOMV)
+                        assert(d:loadDocument(b[1]), "cre: loadDocument failed")
+                        d:renderDocument()
+                        if mode == 0 then
+                            local start = d:getXPointer()
+                            local sq = {
+                                ui = { document = d, toc = { toc = d:getToc(), fillToc = function() end,
+                                    cleanUpTocTitle = function(_, t) return t end } },
+                                _findSurahForPage = Q._findSurahForPage,
+                                _findSurahForPosition = Q._findSurahForPosition,
+                                bookAyahCount = function(_, s) return s == b[3] and b[4] or nil end,
+                            }
+                            eq(QA.findAyahForPage(sq, d:getCurrentPage()), nil,
+                                tag .. "no surah at the book's start (view xpointer " .. start .. ")")
+                            eq(QA.visibleAyahRange(sq), nil, tag .. "no ayah range at the book's start")
+                            local ps = QA.resolveAnchorPage(sq, b[3], nil)
+                            eq(ps ~= nil and ps > 1, true,
+                                tag .. "the go-to finds surah " .. b[3] .. " from the book's start")
+                            if ps then d:gotoPage(ps + 1) end
+                            eq(QA.findAyahForPage(sq, d:getCurrentPage()), b[3],
+                                tag .. "the same lookup finds surah " .. b[3] .. " inside it")
+                        end
+                        local shape = DOMV >= 20260812 and "^/body%[1%]/DocFragment%[%d+%]/body%[1%]/"
+                            or "^/body/DocFragment%[%d+%]/body/"
+                        for pg = 1, d:getPages() do
+                            d:gotoPage(pg)
+                            local xp = d:getXPointer()
+                            if not QA.fragPrefix(xp) then
+                                nofrag = nofrag + 1
+                            elseif not xp:match(shape) then
+                                other = other + 1
+                            end
+                            pages = pages + 1
+                        end
+                        d:close()
+                    end
+                    eq(nofrag, 0, tag .. "view xpointer carries its fragment on every page, scroll and page mode ("
+                        .. pages .. " pages in the two)")
+                    eq(other, 0, tag .. (DOMV >= 20260812 and "explicit-[1] xpointer shape (crengine 137cba4a)"
+                        or "legacy xpointer shape") .. " on every page")
+                end
+            else
+                harness.skip(b[2] .. " view-xpointer checks (no " .. b[1] .. ")")
+            end
+        end
     end
 else
     harness.skip("cre integration tests (KOReader's engine or " .. CRE_BOOK .. " unavailable)")
