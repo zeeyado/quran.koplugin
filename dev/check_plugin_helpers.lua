@@ -3056,15 +3056,408 @@ end
 -- must be dismissed the moment the divert arms the popup swallow — on
 -- slow devices its 0.5 s show_delay elapsed mid-search and it painted
 -- over the ayah card (owner repro 2026-07-18). Source pin: the dismiss
--- sits INSIDE the divert branch, right after the one-shot arm.
+-- sits INSIDE the divert branch, right after the arm (since 2026-12-09
+-- the arm is a flag of this lookup alone: lookupFlag).
 do
 local dt_branch = extract("if self:_divertAyahAction(surah, ayah) then",
                           "local candidates = {}")
-local dt_arm = dt_branch:find("_quran_suppress_next = true", 1, true)
+local dt_arm = dt_branch:find("_quran_suppress_next = lookupFlag(", 1, true)
 local dt_dismiss = dt_branch:find("dismissLookupInfo()", 1, true)
 eq(dt_arm ~= nil and dt_dismiss ~= nil and dt_dismiss > dt_arm, true,
     "divert-toast: lookup toast dismissed inside the divert branch")
 end
+
+-- plugin-taps-fixes (2026-12-09): the plugin takes only its own presses.
+-- The two hooks, the lookup patch and the popup layout patch run here,
+-- extracted live, against a fake reader and a fake KOReader lookup that
+-- runs every lookup in a coroutine of its own (as Trapper:wrap does).
+-- The HTML a hold hands over is what KOReader's engine wrote for a held
+-- number in real books (getHTMLFromXPointers from the root, 2026-12-09):
+-- v0.10.0, the July test build and the books of November. On the code
+-- before: a lookup that ended without a window left its flag for the
+-- next one (a window swallowed, an old popup updated in place), the
+-- notes of an earlier hold served a later lookup, and any held number
+-- was an ayah (a note's "255", a header's count, "1984" in a novel).
+do (function()
+    local DOCF = '<body><DocFragment StyleSheet="OEBPS/styles/base.css" id="_doc_fragment_3" dir="rtl" lang="ar" Source="OEBPS/chapter-2.xhtml"><body>'
+    local NOTES = '<body><DocFragment StyleSheet="OEBPS/styles/base.css" id="_doc_fragment_116" Source="OEBPS/endnotes.xhtml"><body>'
+    local FIN = '</body></DocFragment></body>'
+    local WJ = "\226\129\160"  -- U+2060 word joiner
+    local MARKS = {
+        { "v0.10.0, a plain span in an ayah block", "٢٥٥",
+          DOCF .. '<p class="ayah-text bilin " id="_doc_fragment_3_ ayah-2-255"><inlineBox><span class="ayah-number">٢٥٥</span></inlineBox></p>' .. FIN },
+        { "v0.10.0, flowing, the span carries the id", "٢٥٥",
+          DOCF .. '<div class="surah-text"><inlineBox><span class="ayah-number" id="_doc_fragment_3_ ayah-2-255">٢٥٥</span></inlineBox></div>' .. FIN },
+        { "v0.10.0, word by word", "٢٥٥",
+          DOCF .. '<div class="wbw-ayah" id="_doc_fragment_3_ ayah-2-255"><inlineBox><span class="wbw-word wbw-marker "><span class="wbw-arabic"><tabularBox T="MissingChildCell"><inlineBox><span class="ayah-number">٢٥٥</span></inlineBox></tabularBox></span></span></inlineBox></div>' .. FIN },
+        { "inside a.ayah-noteref (v0.10.0 interactive, the July build)", "٢٥٥",
+          DOCF .. '<div class="surah-text"><a class="ayah-noteref" epub:type="noteref" href="#_doc_fragment_116_ trans-2-255"><inlineBox><span class="ayah-number" id="_doc_fragment_3_ ayah-2-255">٢٥٥</span></inlineBox></a></div>' .. FIN },
+        { "inside a.ayah-mark-link (November)", "٢٥٥",
+          DOCF .. '<p class="ayah-text standalone " id="_doc_fragment_3_ ayah-2-255"><span class="ayah-mark-box"><a class="ayah-mark-link" href="#_doc_fragment_3_ ayah-2-255"><inlineBox><span class="ayah-number">٢٥٥</span></inlineBox></a></span></p>' .. FIN },
+        { "inside a.ayah-mark-link, flowing (November)", "٢٥٥",
+          DOCF .. '<div class="surah-text"><span class="ayah-mark-box"><a class="ayah-mark-link" href="#_doc_fragment_3_ ayah-2-255"><inlineBox><span class="ayah-number" id="_doc_fragment_3_ ayah-2-255">٢٥٥</span></inlineBox></a></span></div>' .. FIN },
+        -- written by the engine's rules (not captured): a hold that also
+        -- takes the word before the mark, joined to it by a word joiner
+        { "a hold that takes the word before the mark too", "ٱلۡعَظِيمُ" .. WJ .. "٢٥٥",
+          DOCF .. '<div class="surah-text">ٱلۡعَظِيمُ' .. WJ .. '<span class="ayah-mark-box"><a class="ayah-mark-link" href="#_doc_fragment_3_ ayah-2-255"><inlineBox><span class="ayah-number" id="_doc_fragment_3_ ayah-2-255">٢٥٥</span></inlineBox></a></span></div>' .. FIN },
+    }
+    local NOT_AYAH = {
+        { "a note's number", NOTES .. '<aside epub:type="footnote" id="_doc_fragment_116_ fn-196041"><p class="endnote" dir="ltr">255</p></aside>' .. FIN },
+        { "a note's reference", NOTES .. '<aside epub:type="footnote" id="_doc_fragment_116_ trans-2-255"><p class="endnote" dir="ltr"><span class="ayah-ref">255</span></p></aside>' .. FIN },
+        { "a translation's reference", DOCF .. '<p class="translation" lang="en" dir="ltr"><span class="ayah-ref">255</span></p>' .. FIN },
+        { "the page list", DOCF .. '<nav epub:type="page-list" hidden="hidden"><ol><li><a href="#_doc_fragment_14_ page255">255</a></li></ol></nav>' .. FIN },
+    }
+    local HEADER_TABLE = DOCF .. '<table class="surah-header" role="presentation"><tr><td class="header-info"><span class="header-num plain-num ">٢٨٦</span></td></tr></table>' .. FIN
+    local HEADER_FRAME = DOCF .. '<div class="surah-frame" id="_doc_fragment_3_ surah-2"><tabularBox T="MissingChildRow"><span class="header-info"><span class="header-num plain-num ">٢٨٦</span></span></tabularBox></div>' .. FIN
+    local WORD = DOCF .. '<p class="ayah-text standalone " id="_doc_fragment_3_ ayah-2-255">ٱللَّهُ</p>' .. FIN
+
+    -- the pure reader of the held element
+    local QMT = dofile(PLUGIN_DIR .. "/quran_marker.lua")
+    local function kindOf(html)
+        if QMT.heldNumberKind then return QMT.heldNumberKind(html) end
+    end
+    for _, m in ipairs(MARKS) do
+        eq(kindOf(m[3]), "ayah", "taps: the element reads as an ayah's mark: " .. m[1])
+    end
+    for _, s in ipairs(NOT_AYAH) do
+        eq(kindOf(s[2]) or "none", "none", "taps: the element reads as no mark: " .. s[1])
+    end
+    local hk_kind, hk_surah = kindOf(HEADER_FRAME)
+    eq(tostring(hk_kind) .. " " .. tostring(hk_surah), "header 2", "taps: a header's number cell, named by the header's surah-N id")
+    eq(kindOf(HEADER_TABLE), "header", "taps: a header's number cell in the table form")
+    eq(kindOf(DOCF .. '<p class="ayah-text">' .. FIN), nil, "taps: a selection without digits reads as nothing")
+
+    -- the hooks and the patches, live, against a fake KOReader
+    local hk = "local _ = function(s) return s end\n"
+        .. "local logger = { dbg = function() end, info = function() end, warn = function() end }\n"
+        .. "local DictQuickLookup, UIManager = ...\n"
+        .. "local Quran = {}\n"
+        .. extract("local UTF8_CHAR = ", "-- Juz boundary data")
+        .. extract("--- Parse a dictionary lookup word", "-- ---------------------------------------------------------------------------")
+        .. extract("--- Strip the entry's own leading centered header", "--- Create a TXT ON/OFF toggle button")
+        .. extract("-- Active plugin instance for use inside monkeypatches", "-- Plugin methods")
+        .. extract("function Quran:supportsLanguage", "--- Standalone plugin settings menu")
+        .. extract("--- Open a FRESH ayah-keyed dictionary popup", "--- Common setup for all Quran custom popups.")
+        .. extract("--- Build the custom button layout", "function Quran:onDictButtonsReady")
+        .. assert(src:match("function Quran:_filterWordResultsByPosition.-\nend"))
+        .. "\nreturn Quran, applyMonkeyPatches, flagFits\n"
+    local DQL = { init = function() end, update = function() end,
+        buildButtonLayout = function() return "stock" end }
+    local shown, on_window = {}, nil
+    local RD = {
+        showDict = function(_, word)
+            shown[#shown + 1] = word
+            if on_window then on_window(word) end
+        end,
+        onLookupWord = function() end,
+        -- KOReader's cleanSelection, cut down: punctuation off both ends
+        cleanSelection = function(_, t) return (t:gsub("^%p+", ""):gsub("%p+$", "")) end,
+    }
+    local keep_rd = package.loaded["apps/reader/modules/readerdictionary"]
+    local keep_rl = package.loaded["apps/reader/modules/readerlink"]
+    package.loaded["apps/reader/modules/readerdictionary"] = RD
+    package.loaded["apps/reader/modules/readerlink"] = { onGotoLink = function() end }
+    local Q, apply, flagFits = assert(loadstring(hk))(DQL, { show = function() end })
+    local html_now, find_surah = nil, 2
+    local divert, diverted, detected = false, 0, 0
+    local hl = {}
+    local rdict = setmetatable({ dismissLookupInfo = function() end,
+        addToDictButtons = function() end }, { __index = RD })
+    local function reader(is_quran)
+        return setmetatable({
+            _is_quran_book = is_quran,
+            settings = { nilOrTrue = function() return true end,
+                readSetting = function(_, _k, d) return d end },
+            ui = { document = { getHTMLFromXPointers = function() return html_now end },
+                dictionary = rdict, highlight = hl },
+            _markerModule = function() return QMT end,
+            _findSurahForPosition = function() return find_surah, nil end,
+            _warshToHafs = function(_, _s, a) return a end,
+            _divertAyahAction = function()
+                if divert then diverted = diverted + 1; return true end
+            end,
+            _detectAyahFromXPointer = function() detected = detected + 1 end,
+            _ayahCounts = function() return { [2] = 286, [3] = 200, [80] = 42 } end,
+        }, { __index = Q })
+    end
+    local q = reader(true)
+    apply(q)
+    local n = 0
+    -- a hold: KOReader keeps the selection and hands it to the hooks
+    local function hold(qq, text, html)
+        n = n + 1
+        html_now = html
+        hl.selected_text = { text = text, pos0 = "p0." .. n, pos1 = "p1." .. n }
+        qq:onWordSelection({ text = text, pos0 = hl.selected_text.pos0, pos1 = hl.selected_text.pos1 })
+    end
+    -- a lookup as KOReader runs it: a coroutine of its own, the hook,
+    -- then a window, or none (a quick cancel, "No results found")
+    local function lookup(qq, word, window, results)
+        local cands
+        local co = coroutine.create(function()
+            cands = qq:onWordLookup({ text = word })
+            if window then
+                RD.showDict(rdict, word, results or { { dict = "d", word = word, definition = "x" } })
+            end
+        end)
+        assert(coroutine.resume(co))
+        return cands
+    end
+    local sticky_window = true
+    q._stickyLookup = function(qq, key) lookup(qq, RD.cleanSelection(rdict, key), sticky_window) end
+
+    -- a mark of every generation is an ayah (as on the code before)
+    for _, m in ipairs(MARKS) do
+        hold(q, m[2], m[3])
+        local c = lookup(q, m[2], true)
+        eq(c and c[1], "Al-Baqarah 255", "taps: a held mark is its ayah: " .. m[1])
+    end
+    -- IndoPak's mark is a glyph (U+F5FE for ayah 255; the engine's word
+    -- takes the small high zero before it): read by its element's id, or
+    -- by its codepoint where the id says nothing, before any digit
+    local PUA = "\219\159\239\151\190"
+    local INDOPAK = DOCF .. '<div class="surah-text"><span class="ayah-mark-box"><a class="ayah-mark-link" href="#_doc_fragment_3_ ayah-2-255"><span class="ayah-mark" id="_doc_fragment_3_ ayah-2-255">' .. PUA .. '</span></a></span></div>' .. FIN
+    hold(q, PUA, INDOPAK)
+    local ip = lookup(q, PUA, true)
+    eq(ip and ip[1], "Al-Baqarah 255", "taps: IndoPak's glyph mark is its ayah (by its codepoint)")
+    local own_detect = q._detectAyahFromXPointer
+    q._detectAyahFromXPointer = function() return 2, 255 end
+    find_surah = 1  -- the id decides, not the contents
+    hold(q, PUA, INDOPAK)
+    ip = lookup(q, PUA, true)
+    eq(ip and ip[1], "Al-Baqarah 255", "taps: IndoPak's glyph mark is its ayah (by its element's id)")
+    q._detectAyahFromXPointer = own_detect
+    find_surah = 2
+
+    -- any other number is not
+    find_surah = 114  -- the notes come after the last surah
+    for _, s in ipairs(NOT_AYAH) do
+        hold(q, "255", s[2])
+        eq(lookup(q, "255", true), nil, "taps: a held number is no ayah: " .. s[1])
+    end
+    find_surah = 2
+    hold(q, "٢٨٦", HEADER_TABLE)
+    local hc = lookup(q, "٢٨٦", true)
+    eq(hc and hc[1], "Al-Baqarah", "taps: a header's count takes the surah's action, not ayah 2:286")
+    eq(q._last_overview_surah, 2, "taps: the surah of that header")
+    find_surah = 1
+    hold(q, "٢٨٦", HEADER_FRAME)
+    hc = lookup(q, "٢٨٦", true)
+    eq(hc and hc[1], "Al-Baqarah", "taps: the header's own id names its surah")
+    find_surah = 2
+
+    -- a book that is not a Quran book is not the plugin's
+    local novel = reader(false)
+    apply(novel)
+    find_surah = 1  -- the novel's contents read "1. One", "2. Two"
+    eq(novel:supportsLanguage("ar"), false, "taps: a book that is not a Quran book is not the plugin's language")
+    eq(q:supportsLanguage("ar"), true, "taps: a Quran book is")
+    local fm = reader(nil)
+    fm.ui = { dictionary = rdict }
+    eq(fm:supportsLanguage("ar"), true, "taps: and so is no book (the file browser's lookups)")
+    local nshown = #shown
+    hold(novel, "1984", DOCF .. "<p>1984</p>" .. FIN)
+    eq(lookup(novel, "1984", true), nil, "taps: \"1984\" held in a novel is no ayah")
+    eq(#shown == nshown + 1 and shown[#shown], "1984", "taps: KOReader's own window opens for it")
+    local asked = 0
+    novel._setupQuranPopupButtons = function() asked = asked + 1; return true end
+    eq(DQL.buildButtonLayout({ word = "1984" }), "stock", "taps: a window in a novel keeps KOReader's buttons")
+    eq(asked, 0, "taps: the plugin's layout is not asked there")
+    local q3 = reader(true)
+    q3._setupQuranPopupButtons = function() asked = asked + 1; return true end
+    apply(q3)
+    eq(type(DQL.buildButtonLayout({ word = "x" })), "table", "taps: in a Quran book the plugin's layout is asked")
+    eq(asked, 1, "taps: (once)")
+    apply(q)
+    find_surah = 2
+
+    -- each flag acts on its own lookup alone
+    divert = true
+    hold(q, "٢٥٥", MARKS[5][3])
+    nshown = #shown
+    lookup(q, "٢٥٥", true)
+    eq(diverted, 1, "taps: the held mark's own window opens instead (diverted)")
+    eq(#shown, nshown, "taps: and that lookup's window is swallowed")
+    hold(q, "٢٥٥", MARKS[5][3])
+    lookup(q, "٢٥٥", false)  -- KOReader's lookup ends without a window
+    divert = false
+    lookup(q, "كلمة", true)  -- a word held in a dictionary window: no new hold
+    eq(shown[#shown], "كلمة", "taps: after a diverted lookup without a window, the next window opens")
+    eq(DQL._quran_suppress_next, nil, "taps: and no flag of that lookup is left set")
+    divert = true
+    hold(q, "٢٥٥", MARKS[5][3])
+    lookup(q, "٢٥٥", false)
+    divert = false
+    hold(q, "ٱللَّهُ", WORD)
+    eq(DQL._quran_suppress_next, nil, "taps: a new hold lets the flags of an earlier lookup go")
+    divert = true
+    hold(q, "٢٥٥", MARKS[5][3])
+    lookup(q, "٢٥٥", false)
+    divert = false
+    nshown = #shown
+    lookup(q, "٢٥٥", true)  -- KOReader's "Fuzzy search" in its "No results found"
+    eq(#shown, nshown + 1, "taps: a later lookup of the same word is a lookup of its own: its window opens")
+
+    -- the popup updated in place belongs to its own lookup
+    local popup = { changes = 0, button_table = { getButtonById = function() end },
+        changeDictionary = function(self) self.changes = self.changes + 1 end }
+    sticky_window = false
+    q:_lookupAyah(2, 256, popup)  -- no window: "No results found"
+    nshown = #shown
+    hold(q, "ٱللَّهُ", WORD)
+    lookup(q, "ٱللَّهُ", true)
+    eq(#shown, nshown + 1, "taps: after an in-place lookup without a window, the next lookup opens its own window")
+    eq(popup.changes, 0, "taps: and the old popup is not updated with it")
+    sticky_window = true
+    nshown = #shown
+    q:_lookupAyah(2, 257, popup)
+    eq(popup.changes, 1, "taps: the popup's own lookup updates it in place")
+    eq(#shown, nshown, "taps: (no second window)")
+
+    -- the plugin's own lookups: the key as KOReader's lookup hands it on
+    local fit
+    on_window = function(word) fit = flagFits and flagFits(DQL._quran_next_lookup, rdict, word) end
+    q:openSurahOverviewPopup(80)
+    on_window = nil
+    eq(shown[#shown], "Abasa", "taps: KOReader's lookup cleans the key \"'Abasa\"")
+    eq(fit, true, "taps: the flag names the word as KOReader hands it on: the window is the plugin's")
+    sticky_window = false
+    q:openAyahPopup(2, 255)  -- no window
+    lookup(q, "كلمة", false)
+    eq(DQL._quran_next_lookup, nil, "taps: the flag of a plugin lookup that ended without a window is gone at the next lookup")
+    q:openAyahPopup(2, 255)  -- no window, and its ayah stays noted
+    -- (the code before went on to dress it as the ayah's popup)
+    local rows = {}
+    local ok_rows, got_rows = pcall(q._setupQuranPopupButtons, q,
+        { word = "كلمة", ui = { dictionary = rdict } }, rows)
+    eq(ok_rows and got_rows == nil and #rows == 0, true,
+        "taps: a later word's window is KOReader's own, never an ayah popup of that lookup")
+    sticky_window = true
+
+    -- the notes of a hold are that hold's alone
+    divert = true
+    diverted = 0
+    hold(q, "٢٥٥", MARKS[5][3])
+    hl.selected_text = { text = "ٱلۡعَظِيمُ ٢٥٥", pos0 = "x0", pos1 = "x1" }  -- extended by a pan
+    eq(lookup(q, "ٱلۡعَظِيمُ ٢٥٥", true), nil, "taps: a selection that moved on is not the held mark")
+    eq(diverted, 0, "taps: and nothing is diverted for it")
+    hold(q, "٢٥٥", MARKS[5][3])
+    hl.selected_text = nil  -- the hold ended without a lookup
+    nshown = #shown
+    q:openAyahPopup(3, 7)
+    eq(diverted, 0, "taps: the plugin's own lookup is not taken for an earlier hold")
+    eq(#shown, nshown + 1, "taps: its window opens")
+    divert = false
+    detected = 0
+    hold(q, "ٱللَّهُ", WORD)
+    hl.selected_text = nil
+    lookup(q, "كلمة", true, { { dict = "w", word = "كلمة", definition = "<!-- ref:2:255:3 --> x" } })
+    eq(detected, 0, "taps: the word filter takes no pressed word from an earlier hold")
+
+    package.loaded["apps/reader/modules/readerdictionary"] = keep_rd
+    package.loaded["apps/reader/modules/readerlink"] = keep_rl
+end)() end
+
+-- plugin-taps-fixes: the marker sheet closes with its book, and lets go
+-- of its field when the reader closes it.
+do (function()
+    local closed = {}
+    local tdchunk = "local UIManager = ...\nlocal Quran = {}\n"
+        .. extract("function Quran:_closeStrayDialogs()", "function Quran:onCloseWidget()")
+        .. "\nreturn Quran\n"
+    local TQ = assert(loadstring(tdchunk))({ close = function(_, w) closed[#closed + 1] = w end })
+    local sheet = { id = "sheet" }
+    local tq = setmetatable({ _marker_popup = sheet }, { __index = TQ })
+    tq:_closeStrayDialogs()
+    eq(closed[1], sheet, "taps: the marker sheet closes with its book")
+    eq(tq._marker_popup, nil, "taps: and its field is let go")
+
+    local keep_fw = package.loaded["ui/widget/footnotewidget"]
+    local keep_dev = package.loaded["device"]
+    local own_closed = 0
+    package.loaded["ui/widget/footnotewidget"] = {
+        new = function(_, o)
+            return setmetatable(o, { __index = {
+                onCloseWidget = function() own_closed = own_closed + 1 end } })
+        end,
+    }
+    package.loaded["device"] = { screen = {} }
+    local QMS = dofile(PLUGIN_DIR .. "/quran_marker.lua")
+    QMS.mode = function() return "translation" end
+    QMS.contentHtml = function() return "<p>x</p>" end
+    local mq = { ui = { document = {} } }
+    QMS.show(mq, 2, 255)
+    local shown_sheet = mq._marker_popup
+    eq(shown_sheet ~= nil, true, "taps: an open sheet is noted as the plugin's window")
+    shown_sheet:onCloseWidget()
+    eq(mq._marker_popup, nil, "taps: a sheet the reader closed lets go of its field")
+    eq(own_closed, 1, "taps: KOReader's own close of the sheet still runs")
+    package.loaded["ui/widget/footnotewidget"] = keep_fw
+    package.loaded["device"] = keep_dev
+end)() end
+
+-- plugin-taps-fixes: Back returns after Go to ayah and after an Explorer
+-- jump: one entry on KOReader's location stack before each landing,
+-- through KOReader's own function, and none for a book just opened for
+-- the landing.
+do (function()
+    local order = {}
+    local keep_rl = package.loaded["apps/reader/modules/readerlink"]
+    package.loaded["apps/reader/modules/readerlink"] = {
+        addCurrentLocationToStack = function(link) order[#order + 1] = "push:" .. link.name end,
+    }
+    local lq = { ui = {
+        handleEvent = function(_, e) order[#order + 1] = e.handler end,
+        link = { name = "link",
+            -- another plugin's function on the object is not KOReader's
+            addCurrentLocationToStack = function() order[#order + 1] = "push:other" end },
+        document = { getNormalizedXPointer = function() return "/body/DocFragment[3]/body/p[7]" end },
+    } }
+    eq(QA.landOnAnchor(lq, "#a", 42), true, "taps: the landing goes")
+    eq(table.concat(order, ","), "push:link,onGotoXPointer",
+        "taps: one entry on KOReader's location stack (its own function), then the landing")
+    order = {}
+    QA.landOnAnchor(lq, "#a", 42, true)
+    eq(table.concat(order, ","), "onGotoXPointer", "taps: a book just opened for the landing gets no entry")
+    package.loaded["apps/reader/modules/readerlink"] = {}
+    order = {}
+    QA.landOnAnchor(lq, "#a", 42)
+    eq(table.concat(order, ","), "push:other,onGotoXPointer",
+        "taps: without KOReader's module function, the link's own")
+    package.loaded["apps/reader/modules/readerlink"] = keep_rl
+
+    local bsrc = io.open(PLUGIN_DIR .. "/quran_browser.lua"):read("*a")
+    local gp = bsrc:match("function Browser:gotoPage.-\nend")
+    eq(gp ~= nil and gp:find("addCurrentLocationToStack", 1, true) == nil, true,
+        "taps: an Explorer jump pushes once: in the landing, not in gotoPage too")
+    eq(gp:find("actions.landOnAnchor(quran, ref, page)", 1, true) ~= nil, true,
+        "taps: the Explorer's jump lands through the landing")
+
+    local bkchunk = "local _ = function(s) return s end\nlocal Quran = {}\n"
+        .. extract("--- D-R3-19 bookless go-to seam", "--- Register status bar content")
+        .. "\nreturn Quran\n"
+    local BK = assert(loadstring(bkchunk))()
+    local got
+    local bq = {
+        _actionsModule = function()
+            return {
+                resolveAnchorRef = function() return "#a", 42 end,
+                anchorConvention = function() return "end" end,
+                landOnAnchor = function(_q, _ref, _page, opening)
+                    got = opening and "opening" or "jump"
+                end,
+            }
+        end,
+        _hafsToWarsh = function(_, _s, a) return a end,
+    }
+    BK._gotoAyahInBook(bq, 2, 255)
+    eq(got, "jump", "taps: Go to ayah in an open book gets its entry")
+    BK._gotoAyahInBook(bq, 2, 255, true)
+    eq(got, "opening", "taps: the landing in a book opened for it is told so")
+    local ready = src:match("function Quran:onReaderReady.-\nend")
+    eq(ready ~= nil and ready:find("_gotoAyahInBook(pending[1], pending[2] or 1, true)", 1, true) ~= nil, true,
+        "taps: the landing after opening a book from outside pushes nothing")
+end)() end
 
 -- _findSurahForPosition: DOM-order rewrite (owner repro 2026-07-16 —
 -- clamped TOC pages credited surah 83/84 for presses in surah 80;

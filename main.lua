@@ -969,6 +969,72 @@ end
 -- refreshed on every Quran:init().
 local _active_quran = nil
 
+-- The lookup flags. The plugin leaves three notes on DictQuickLookup for
+-- a lookup still to come: _quran_suppress_next (a held mark's own window
+-- opens instead of the lookup's), _quran_next_lookup (the window that
+-- opens is one of the plugin's popups) and _quran_update_popup (an open
+-- popup is updated in place instead). Each is a record of ONE lookup: the
+-- dictionary that looks up and the word it looks up, as KOReader's lookup
+-- hands that word on. KOReader runs every lookup in a coroutine of its
+-- own (Trapper:wrap); a flag set inside a lookup (the hooks) names that
+-- coroutine, and a flag the plugin sets for a lookup it starts itself is
+-- bound to it the first time a hook sees that lookup. A flag acts on its
+-- own lookup alone. A new hold lets all three go, and a flag whose lookup
+-- has ended (a quick cancel, "No results found") is let go at the next
+-- lookup, so none waits for whatever comes next.
+local LOOKUP_FLAGS = { "_quran_suppress_next", "_quran_next_lookup", "_quran_update_popup" }
+
+--- A flag for the lookup of `word` by `dictionary`. inside: the caller
+-- runs inside that lookup (a hook), the word is the lookup's own and the
+-- flag names the lookup's coroutine. Else the word is a key the plugin is
+-- about to look up, written as KOReader's lookup will hand it on (the
+-- tanween normalization of the lookup patch, then KOReader's own
+-- cleanSelection, from its module). popup: the popup to update in place.
+local function lookupFlag(dictionary, word, inside, popup)
+    local flag = { dict = dictionary, word = word, popup = popup }
+    if inside then
+        flag.co = coroutine.running()
+    elseif type(word) == "string" then
+        local w = normalizeQpcTanween(word)
+        local ok_rd, RD = pcall(require, "apps/reader/modules/readerdictionary")
+        local clean = ok_rd and type(RD) == "table" and RD.cleanSelection
+        if clean and dictionary then
+            local ok, got = pcall(clean, dictionary, w)
+            if ok and type(got) == "string" then w = got end
+        end
+        flag.word = w
+    end
+    return flag
+end
+
+--- Whether a flag belongs to the lookup of `word` by `dictionary` that is
+-- running now.
+local function flagFits(flag, dictionary, word)
+    if type(flag) ~= "table" or flag.dict ~= dictionary or flag.word ~= word then
+        return false
+    end
+    if flag.co ~= nil then return flag.co == coroutine.running() end
+    return true
+end
+
+--- Let go of the lookup flags: all of them (a new hold), or those whose
+-- lookup has ended. dictionary, word: a lookup a hook sees now; a flag the
+-- plugin set for that lookup is bound to its coroutine here.
+local function tidyLookupFlags(all, dictionary, word)
+    for _, key in ipairs(LOOKUP_FLAGS) do
+        local flag = DictQuickLookup[key]
+        if flag ~= nil then
+            if all or type(flag) ~= "table"
+                or (flag.co ~= nil and coroutine.status(flag.co) == "dead") then
+                DictQuickLookup[key] = nil
+            elseif flag.co == nil and dictionary ~= nil
+                and flag.dict == dictionary and flag.word == word then
+                flag.co = coroutine.running()
+            end
+        end
+    end
+end
+
 -- ⑤C popup chrome eligibility: a Quran BOOK, or NO book at all (the
 -- FileManager instance — browser rows and word-study surfaces open
 -- Quran dict popups bookless). A non-Quran BOOK stays excluded: the
@@ -1042,12 +1108,18 @@ local function applyMonkeyPatches(quran)
     local ReaderDictionary = require("apps/reader/modules/readerdictionary")
     local orig_showDict = ReaderDictionary.showDict
     ReaderDictionary.showDict = function(self_dict, word, results, boxes, link, dict_close_callback)
+        -- The lookup flags act on their own lookup alone (lookupFlag): a
+        -- flag whose lookup has ended is let go here.
+        tidyLookupFlags(false)
         -- Ayah long-press divert (D-R2-4a): the diverted surface is
-        -- already opening — swallow this lookup's popup (one-shot).
-        if DictQuickLookup._quran_suppress_next then
+        -- already opening — swallow this lookup's popup, and no other's,
+        -- and only where the plugin's windows belong (⑤C).
+        if flagFits(DictQuickLookup._quran_suppress_next, self_dict, word) then
             DictQuickLookup._quran_suppress_next = nil
-            self_dict:dismissLookupInfo()
-            return
+            if _active_quran and quranChromeEligible(_active_quran) then
+                self_dict:dismissLookupInfo()
+                return
+            end
         end
         if _active_quran and results and quranChromeEligible(_active_quran) then
             -- Per-instance filtering needs a reading position — book only.
@@ -1137,8 +1209,14 @@ local function applyMonkeyPatches(quran)
             end
         end
         local target = DictQuickLookup._quran_update_popup
-        if target and results and results[1] then
+        -- the popup to update belongs to its own lookup (lookupFlag)
+        if flagFits(target, self_dict, word) then
             DictQuickLookup._quran_update_popup = nil
+            target = target.popup
+        else
+            target = nil
+        end
+        if target and results and results[1] then
             -- Update existing popup in-place
             target.results = results
             target.word = word
@@ -1188,7 +1266,8 @@ local function applyMonkeyPatches(quran)
     if DictQuickLookup.buildButtonLayout then
         local orig_buildButtonLayout = DictQuickLookup.buildButtonLayout
         DictQuickLookup.buildButtonLayout = function(self_dql, ...)
-            if _active_quran then
+            -- only where the plugin's windows belong (⑤C)
+            if _active_quran and quranChromeEligible(_active_quran) then
                 local rows = {}
                 if _active_quran:_setupQuranPopupButtons(self_dql, rows) then
                     return rows
@@ -2141,7 +2220,7 @@ end
 -- browser's gotoAyah without the browser (the pending-jump consumer).
 -- Split-aware riwayah conversion mirrors the UAP Go-to row; anchor
 -- resolution mirrors Browser:gotoAyah (start-vs-end convention).
-function Quran:_gotoAyahInBook(surah, hafs_ayah)
+function Quran:_gotoAyahInBook(surah, hafs_ayah, opening)
     local actions = self:_actionsModule()
     if not (actions and actions.resolveAnchorRef and actions.landOnAnchor) then return end
     local book_a = (hafs_ayah and hafs_ayah > 1)
@@ -2159,8 +2238,10 @@ function Quran:_gotoAyahInBook(surah, hafs_ayah)
         ref, page = actions.resolveAnchorRef(self, surah, nil)
     end
     if not page then return end
-    -- the landing, with the mark beside its line
-    actions.landOnAnchor(self, ref, page)
+    -- the landing, with the mark beside its line; one entry on KOReader's
+    -- location stack first, so Back returns, except in a book just opened
+    -- for this landing (opening: nothing of it to return to)
+    actions.landOnAnchor(self, ref, page, opening)
 end
 
 --- Register status bar content after document is ready.
@@ -2211,8 +2292,11 @@ function Quran:onReaderReady()
         if self._is_quran_book and pending[1] then
             local UIManager = require("ui/uimanager")
             local quran = self
+            -- opening: the book's location history is empty; KOReader's
+            -- own switch "Add opening page to location history" has put
+            -- the opening page there already when the reader wants it
             UIManager:nextTick(function()
-                quran:_gotoAyahInBook(pending[1], pending[2] or 1)
+                quran:_gotoAyahInBook(pending[1], pending[2] or 1, true)
             end)
         end
     end
@@ -2235,7 +2319,40 @@ end
 
 function Quran:supportsLanguage(language_code)
     if not self.settings:nilOrTrue("grammar_lookup") then return false end
+    -- A book that is not a Quran book is not the plugin's (⑤C)
+    if not quranChromeEligible(self) then return false end
     return language_code == "ar" or language_code == "ara"
+end
+
+--- Whether KOReader's selection is still the hold whose notes the plugin
+-- took in onWordSelection: the hold's two positions, as KOReader keeps
+-- them in ui.highlight.selected_text. A lookup of anything else (one the
+-- plugin starts, a word held in a popup) or after the selection moved
+-- finds the notes not its own.
+function Quran:_holdIsPresent()
+    local p0, p1 = self._stashed_word_pos0, self._stashed_word_pos1
+    if p0 == nil or p1 == nil then return false end
+    local hl = self.ui and self.ui.highlight
+    local sel = hl and hl.selected_text
+    return type(sel) == "table" and sel.pos0 == p0 and sel.pos1 == p1
+end
+
+--- What kind of number a hold took, read from the held word's own
+-- element (quran_marker.heldNumberKind): "ayah" on an ayah's mark,
+-- "header" in a surah header's number cell, nil for any other number.
+-- Second value: the surah of an element around it with the id surah-N.
+function Quran:_heldNumberKind(pos0, pos1)
+    local doc = self.ui and self.ui.document
+    local marker = self._markerModule and self:_markerModule()
+    if not (doc and doc.getHTMLFromXPointers and marker
+            and marker.heldNumberKind and pos0 and pos1) then
+        return nil
+    end
+    -- from the root: the elements around the selection are written with
+    -- their attributes, the text outside the selection is not
+    local ok, html = pcall(doc.getHTMLFromXPointers, doc, pos0, pos1, 0, true)
+    if not ok then return nil end
+    return marker.heldNumberKind(html)
 end
 
 --- Find surah number and name for a given position by searching the TOC.
@@ -2302,11 +2419,16 @@ end
 
 --- Called during word selection (long-press).
 function Quran:onWordSelection(args)
+    -- A new hold: the notes of an earlier hold and the flags of an
+    -- earlier lookup are let go first, in a book of any kind.
     self._stashed_surah = nil
     self._stashed_surah_name = nil
     self._stashed_surah_glyph = nil
     self._stashed_qcf_uthmani = nil
     self._stashed_qcf_ayah = nil
+    self._stashed_word_pos0 = nil
+    self._stashed_word_pos1 = nil
+    tidyLookupFlags(true)
     -- Clear nav state from previous Quran popup so it doesn't leak
     -- into subsequent non-Quran lookups (_setupQuranPopupButtons would
     -- otherwise patch a normal word popup's buttons away).
@@ -2314,8 +2436,14 @@ function Quran:onWordSelection(args)
     self._last_ayah_num = nil
     self._last_overview_surah = nil
 
+    -- A book that is not a Quran book is not the plugin's (⑤C): KOReader's
+    -- nightly hands the holds of every book to every language plugin.
+    if not quranChromeEligible(self) then return nil end
+
     -- Stash raw XPointers for per-instance dictionary matching
-    -- (no CREngine calls here — detection deferred to the showDict filter)
+    -- (no CREngine calls here — detection deferred to the showDict filter).
+    -- They are also this hold's mark: its notes count only while
+    -- KOReader's selection is still this hold (_holdIsPresent).
     self._stashed_word_pos0 = args.pos0
     self._stashed_word_pos1 = args.pos1
 
@@ -2416,6 +2544,26 @@ function Quran:onWordSelection(args)
 
     logger.dbg("quran.koplugin: extracted digits='" .. digit_str .. "'")
 
+    -- A held number is an ayah only on an ayah's own mark, and only in a
+    -- Quran book: the element the digits stand in decides. A number in a
+    -- surah header's cell (the surah's number, its count of ayahs) takes
+    -- the surah's action, as a hold on the header's name does. Any other
+    -- number (a note, a translation's reference, the contents) is
+    -- KOReader's own.
+    if not self._is_quran_book then return nil end
+    local kind, id_surah = self:_heldNumberKind(args.pos0, args.pos1)
+    if kind == "header" then
+        local s = id_surah or self:_findSurahForPosition(args.pos0)
+        if s and s >= 1 and s <= 114 then
+            logger.info("quran.koplugin: header number -> surah", s)
+            self._stashed_surah_glyph = s
+        end
+        return nil
+    elseif kind ~= "ayah" then
+        logger.dbg("quran.koplugin: digits not on an ayah mark, skipping")
+        return nil
+    end
+
     local surah_num, surah_name = self:_findSurahForPosition(args.pos0)
     if surah_num then
         logger.dbg("quran.koplugin: ayah " .. digit_str .. " in surah " .. surah_num .. " " .. (surah_name or "(no name)"))
@@ -2432,35 +2580,46 @@ end
 function Quran:onWordLookup(args)
     local text = args.text
     logger.dbg("quran.koplugin: onWordLookup text='" .. (text or "nil") .. "'")
+    local rdict = self.ui and self.ui.dictionary
+
+    -- The lookup flags (lookupFlag): those of a lookup that has ended are
+    -- let go, one the plugin set for this lookup is bound to it.
+    tidyLookupFlags(false, rdict, text)
+
+    -- The notes of a hold (onWordSelection) are taken here and let go,
+    -- and they count only while KOReader's selection is still that hold.
+    local held = self:_holdIsPresent()
+    local qcf_uthmani = self._stashed_qcf_uthmani
+    local surah_glyph = self._stashed_surah_glyph
+    local surah = self._stashed_surah
+    local surah_name = self._stashed_surah_name
+    local qcf_ayah = self._stashed_qcf_ayah
+    self._stashed_qcf_uthmani = nil
+    self._stashed_surah_glyph = nil
+    self._stashed_surah = nil
+    self._stashed_surah_name = nil
+    self._stashed_qcf_ayah = nil
+    if not (held and quranChromeEligible(self)) then
+        return nil
+    end
 
     -- QCF glyph lookup: substitute real Arabic text from data-uthmani attribute
-    local qcf_uthmani = self._stashed_qcf_uthmani
-    self._stashed_qcf_uthmani = nil
     if qcf_uthmani then
         logger.dbg("quran.koplugin: QCF word lookup:", qcf_uthmani)
         return { qcf_uthmani }
     end
 
     -- Surah glyph lookup: return surah name as candidate for overview dictionary
-    local surah_glyph = self._stashed_surah_glyph
-    self._stashed_surah_glyph = nil
     if surah_glyph then
         local name = SURAH_NAMES[surah_glyph]
         if name then
             logger.dbg("quran.koplugin: surah overview lookup:", name)
             self._last_overview_surah = surah_glyph
-            DictQuickLookup._quran_next_lookup = true
+            DictQuickLookup._quran_next_lookup = lookupFlag(rdict, text, true)
             return { name }
         end
         return nil
     end
-
-    local surah = self._stashed_surah
-    local surah_name = self._stashed_surah_name
-    local qcf_ayah = self._stashed_qcf_ayah
-    self._stashed_surah = nil
-    self._stashed_surah_name = nil
-    self._stashed_qcf_ayah = nil
 
     if not surah then
         logger.dbg("quran.koplugin: no stashed surah, skipping")
@@ -2499,13 +2658,13 @@ function Quran:onWordLookup(args)
     -- Patch 3 swallows its showDict via the one-shot suppress flag, so
     -- no popup flashes under the diverted surface.
     if self:_divertAyahAction(surah, ayah) then
-        DictQuickLookup._quran_suppress_next = true
+        -- this lookup's window, and no other's (lookupFlag)
+        DictQuickLookup._quran_suppress_next = lookupFlag(rdict, text, true)
         -- The pipeline keeps running (preloads the popup results) but its
         -- "Searching dictionary for" progress toast must not paint over
         -- the diverted surface (owner repro: slow devices, 2026-07-18).
         -- The toast is created 0.5 s-delayed just before this hook runs;
         -- closing it now unschedules the paint (InfoMessage show_delay).
-        local rdict = self.ui and self.ui.dictionary
         if rdict and rdict.dismissLookupInfo then
             rdict:dismissLookupInfo()
         end
@@ -2525,8 +2684,8 @@ function Quran:onWordLookup(args)
     self._last_ayah_surah = surah
     self._last_ayah_num = ayah
 
-    -- Flag next DictQuickLookup for medium-height Quran window
-    DictQuickLookup._quran_next_lookup = true
+    -- Flag this lookup's DictQuickLookup for medium-height Quran window
+    DictQuickLookup._quran_next_lookup = lookupFlag(rdict, text, true)
 
     logger.dbg("quran.koplugin: lookup candidates:", candidates)
     return candidates
@@ -2699,7 +2858,8 @@ function Quran:openAyahPopup(surah, ayah)
             and actions.classifyDict(self._dict_first_name)
         self._dict_kind_scope = k or "auto"
     end
-    DictQuickLookup._quran_next_lookup = true
+    -- the window of this lookup alone (lookupFlag)
+    DictQuickLookup._quran_next_lookup = lookupFlag(self.ui.dictionary, name .. " " .. ayah)
     self:_stickyLookup(name .. " " .. ayah)
 end
 
@@ -2713,7 +2873,7 @@ function Quran:openSurahOverviewPopup(surah)
     -- ("Jonah" in an English dictionary); the overview ring keeps
     -- overviews only.
     self._dict_kind_scope = "overview"
-    DictQuickLookup._quran_next_lookup = true
+    DictQuickLookup._quran_next_lookup = lookupFlag(self.ui.dictionary, name)
     self:_stickyLookup(name)
 end
 
@@ -2755,8 +2915,10 @@ function Quran:_lookupAyah(surah, ayah, dict_popup)
         if k then self._dict_kind_scope = k end
     end
 
-    -- Signal showDict to update this popup in-place
-    DictQuickLookup._quran_update_popup = dict_popup
+    -- Signal showDict to update this popup in-place (this lookup's
+    -- window alone, lookupFlag)
+    DictQuickLookup._quran_update_popup = lookupFlag(self.ui and self.ui.dictionary,
+        key, false, dict_popup)
 
     -- Trigger lookup through normal pipeline (sticky: in-popup nav is
     -- an explicit request too, a stray tap must not cancel it)
@@ -2787,8 +2949,10 @@ function Quran:_lookupSurah(surah, dict_popup)
     -- ND-25: overview nav keeps the overview-only ring
     self._dict_kind_scope = self._dict_kind_scope or "overview"
 
-    -- Signal showDict to update this popup in-place
-    DictQuickLookup._quran_update_popup = dict_popup
+    -- Signal showDict to update this popup in-place (this lookup's
+    -- window alone, lookupFlag)
+    DictQuickLookup._quran_update_popup = lookupFlag(self.ui and self.ui.dictionary,
+        name, false, dict_popup)
 
     -- Trigger lookup through normal pipeline (sticky, as in _lookupAyah)
     self:_stickyLookup(name)
@@ -2801,7 +2965,9 @@ end
 -- @param buttons Buttons table from _setupQuranPopupButtons
 -- @param settings LuaSettings instance
 local function setupQuranPopup(dict_popup, buttons)
-    if DictQuickLookup._quran_next_lookup then
+    -- the flag of this window's own lookup is used up here (lookupFlag)
+    if flagFits(DictQuickLookup._quran_next_lookup,
+            dict_popup.ui and dict_popup.ui.dictionary, dict_popup.word) then
         DictQuickLookup._quran_next_lookup = nil
     end
     -- Don't inherit temp large-window mode from a previous regular popup
@@ -2942,8 +3108,12 @@ end
 -- matches. Runs inside the showDict patch, before the popup is built, so it
 -- works on all KOReader versions.
 function Quran:_filterWordResultsByPosition(results)
-    local word_pos0 = self._stashed_word_pos0
-    local word_pos1 = self._stashed_word_pos1
+    -- the hold's two positions, only while KOReader's selection is still
+    -- that hold (_holdIsPresent): a lookup the plugin started, or one of
+    -- a word held in a popup, has no pressed word in the book
+    local held = self:_holdIsPresent()
+    local word_pos0 = held and self._stashed_word_pos0 or nil
+    local word_pos1 = held and self._stashed_word_pos1 or nil
     self._stashed_word_pos0 = nil
     self._stashed_word_pos1 = nil
     -- Tap locus for the word-study buttons' ref pick (parseRefWordIdNear):
@@ -3690,6 +3860,8 @@ end
 -- @param buttons button-row table to fill (cleared first)
 -- @return true if this was a Quran popup and the buttons were replaced
 function Quran:_setupQuranPopupButtons(dict_popup, buttons)
+    -- only where the plugin's windows belong (⑤C)
+    if not quranChromeEligible(self) then return end
     -- Try parsing the lookup word first (works for prev/next navigation)
     local surah, ayah = parseQuranKey(dict_popup.word)
 
@@ -3703,7 +3875,11 @@ function Quran:_setupQuranPopupButtons(dict_popup, buttons)
     local stash_surah, stash_ayah = self._last_ayah_surah, self._last_ayah_num
     self._last_ayah_surah = nil
     self._last_ayah_num = nil
-    if not surah and stash_surah then
+    -- Whether this window is the one of a lookup the plugin flagged
+    -- (lookupFlag): only then the stash is its ayah.
+    local ours = flagFits(DictQuickLookup._quran_next_lookup,
+        dict_popup.ui and dict_popup.ui.dictionary, dict_popup.word)
+    if not surah and stash_surah and ours then
         surah = stash_surah
         ayah = stash_ayah
     end
@@ -3711,7 +3887,7 @@ function Quran:_setupQuranPopupButtons(dict_popup, buttons)
     -- Surah overview popup: [⇱] [◁ Next] [Close] [Prev ▷] [⇲]
     -- Navigation goes to next/prev surah overview
     if not surah or not ayah then
-        if not DictQuickLookup._quran_next_lookup then
+        if not ours then
             -- Ordinary word popup (long-press). On OLD KOReader (the
             -- DictButtonsReady event) `buttons` is the real table, so the
             -- Root-explorer row is appended here. On ≥ 2026.05 this
@@ -4500,16 +4676,16 @@ function Quran:onQuranGotoAyah()
     return true
 end
 
--- Teardown: the quick panel, tafsir picker, and ayah card are top-level
--- widgets shown with UIManager:show and are otherwise only dismissed by
--- user action. When the document/reader closes, ReaderUI is torn down
+-- Teardown: the quick panel, tafsir picker, ayah card, Go to window and
+-- marker sheet are top-level widgets shown with UIManager:show and are
+-- otherwise only dismissed by user action. When the document/reader closes, ReaderUI is torn down
 -- without routing a close event to our dialogs, so any left open would
 -- flash/linger behind the book and have to be closed by hand on exit.
 -- Close whatever is still live here. (onCloseWidget fires on our own
 -- teardown; onCloseDocument on the document swap — cover both.)
 function Quran:_closeStrayDialogs()
     for _, key in ipairs({ "_quick_panel_dialog", "_tafsir_picker",
-            "_ayah_card", "_goto_dialog" }) do
+            "_ayah_card", "_goto_dialog", "_marker_popup" }) do
         local dlg = self[key]
         if dlg then
             pcall(function() UIManager:close(dlg) end)

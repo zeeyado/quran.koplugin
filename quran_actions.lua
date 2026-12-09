@@ -381,7 +381,7 @@ end
 -- before. A reader who switched KOReader's mark off (its setting
 -- followed_link_marker) gets none here either.
 -- Returns true when the reader was sent somewhere.
-function M.landOnAnchor(quran, ref, page)
+function M.landOnAnchor(quran, ref, page, opening)
     local ui = quran and quran.ui
     if not (ui and ui.handleEvent and page) then return false end
     local Event = require("ui/event")
@@ -390,6 +390,20 @@ function M.landOnAnchor(quran, ref, page)
     if ref and doc and doc.getNormalizedXPointer then
         local ok, got = pcall(doc.getNormalizedXPointer, doc, ref)
         if ok and type(got) == "string" and got ~= "" then xp = got end
+    end
+    -- One entry on KOReader's location stack before the jump, so that
+    -- Back returns to the page the reader was on: an explicit go-to (Go
+    -- to ayah, the Explorer's jumps) is the one place that pushes.
+    -- KOReader's own function, taken from its module. opening: a landing
+    -- in a book just opened for it pushes nothing (its location history
+    -- is empty; KOReader's switch "Add opening page to location history"
+    -- puts the opening page there before this landing).
+    if ui.link and not opening then
+        local ok_rl, ReaderLink = pcall(require, "apps/reader/modules/readerlink")
+        local push = ok_rl and type(ReaderLink) == "table"
+            and ReaderLink.addCurrentLocationToStack
+            or ui.link.addCurrentLocationToStack
+        if push then pcall(push, ui.link) end
     end
     if xp then
         ui:handleEvent(Event:new("GotoXPointer", xp, xp))

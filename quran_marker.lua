@@ -86,6 +86,74 @@ function M.linkClass(quran, link)
     return tag:match('class="([^"]*)"') or ""
 end
 
+-- Text that holds a digit: Western, Arabic-Indic (U+0660-0669) or
+-- Extended Arabic-Indic (U+06F0-06F9).
+local function hasDigit(s)
+    return s:find("%d") ~= nil
+        or s:find("\217[\160-\169]") ~= nil
+        or s:find("\219[\176-\185]") ~= nil
+end
+
+--- What kind of number a hold took, read from the held word's own
+-- element as the marker layer reads a tapped link's (linkClass). html:
+-- the selection as the engine writes it from the root
+-- (getHTMLFromXPointers): every element around the selection with its
+-- attributes, and of the text only what the selection holds. The digits
+-- that count are the last ones written (the held word's trailing
+-- number). Returns:
+--   "ayah"   when they stand in an ayah's own mark: span.ayah-number in
+--            every generation of the books (plain in v0.10.0, inside
+--            a.ayah-noteref, inside a.ayah-mark-link since November), or
+--            an IndoPak span.ayah-mark;
+--   "header" when they stand in a surah header's number cell
+--            (span.header-num: the surah's number, its count of ayahs);
+--   nil      for any other number (a note, a translation's reference,
+--            the contents page, any book that is not a Quran book).
+-- Second value: the surah of the nearest element around them whose id
+-- ends in surah-N (the engine puts a prefix in front of ids), if any.
+function M.heldNumberKind(html)
+    if type(html) ~= "string" or html == "" then return nil end
+    local stack = {}  -- the open elements: their classes, their id
+    local around      -- the open elements around the last digits
+    local pos, len = 1, #html
+    while pos <= len do
+        local s, e = html:find("<[^>]*>", pos)
+        if hasDigit(html:sub(pos, (s or len + 1) - 1)) then
+            around = {}
+            for i = 1, #stack do around[i] = stack[i] end
+        end
+        if not s then break end
+        local tag = html:sub(s, e)
+        if tag:sub(2, 2) == "/" then
+            stack[#stack] = nil
+        elseif tag:sub(-2) ~= "/>" and not tag:find("^<[!?]") then
+            local class = tag:match('%sclass="([^"]*)"') or ""
+            stack[#stack + 1] = {
+                class = " " .. class:gsub("%s+", " ") .. " ",
+                id = tag:match('%sid="([^"]*)"'),
+            }
+        end
+        pos = e + 1
+    end
+    if not around then return nil end
+    local kind, surah
+    for i = #around, 1, -1 do
+        local el = around[i]
+        if not kind then
+            if el.class:find(" ayah-number ", 1, true)
+                or el.class:find(" ayah-mark ", 1, true) then
+                kind = "ayah"
+            elseif el.class:find(" header-num ", 1, true) then
+                kind = "header"
+            end
+        end
+        if not surah and el.id then
+            surah = tonumber(el.id:match("surah%-(%d+)$"))
+        end
+    end
+    return kind, surah
+end
+
 --- Whether the onGotoLink patch should intercept this href. Returns
 -- kind, surah, ayah or nil. Marker anchors ("mark") are ALWAYS ours on
 -- a quran book — even with the layer Off the tap must be swallowed
@@ -300,6 +368,14 @@ function M.show(quran, surah, book_ayah)
         dialog = quran.ui and (quran.ui.dialog or quran.ui) or nil,
         on_tap_close_callback = function() end,
     }
+    -- The sheet lets go of its field whichever way it closes (KOReader
+    -- sends every closed window CloseWidget), so closing the book closes
+    -- a sheet that is still open, and only such a one (_closeStrayDialogs).
+    local own_close = popup.onCloseWidget
+    popup.onCloseWidget = function(w, ...)
+        if quran._marker_popup == w then quran._marker_popup = nil end
+        if own_close then return own_close(w, ...) end
+    end
     quran._marker_popup = popup
     UIManager:show(popup)
     return true

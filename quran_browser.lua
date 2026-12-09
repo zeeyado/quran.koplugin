@@ -237,9 +237,6 @@ function Browser:gotoPage(page, ref)
         return
     end
     local Event = require("ui/event")
-    if quran.ui and quran.ui.link and quran.ui.link.addCurrentLocationToStack then
-        quran.ui.link:addCurrentLocationToStack()
-    end
     -- closing the window lets go of the actions module: take it first
     local actions = self.actions
     self:close()
