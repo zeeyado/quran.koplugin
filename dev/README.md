@@ -16,25 +16,59 @@ Run from the repo root:
 # Full run (macOS, KOReader installed, quran-ebook as sister checkout):
 /Applications/KOReader.app/Contents/koreader/luajit dev/check_plugin_helpers.lua
 
-# Anywhere with a stock LuaJIT (KOReader-native and real-db sections
-# self-skip; this is what CI runs):
+# Anywhere with a stock LuaJIT (a part that needs KOReader's libraries or
+# the book repository's data prints a skip line; this is what CI runs):
 luajit dev/check_plugin_helpers.lua
 ```
 
-Path resolution (all auto-detected, override via env):
+A failed check prints `FAIL <what>` and the run goes on; a part that
+cannot run prints `skip <what>`. At the end the run lists every skipped
+part and every failure, then prints `N ok, M skipped, F failed` with the
+floor for its kind of run, and `ALL HELPER TESTS PASS` only when nothing
+failed and N reaches that floor; else it exits with an error. An error
+that stops the run (a marker line missing from `main.lua`, a stand-in
+reached by mistake, a runtime error) is listed as a failure with the
+place where it stopped: the checks after it did not run.
+
+The floors are in `dev/harness_floor.lua`, one per kind of run:
+`with_data` (the book repository and KOReader's libraries found) and
+`without_data` (anything less). On 2026-12-09: 3560 ok and 0 skipped
+with both, on KOReader's LuaJIT; 3018 ok and 18 skipped on the LuaJIT of
+Ubuntu 26.04 without data, as CI runs it. A change that adds checks
+leaves the floors alone; one that takes checks away lowers its floor in
+the same commit and says why.
+
+Path resolution (all auto-detected, override via env), and the switches:
 
 | Env | Default | Provides |
 |-----|---------|----------|
 | `QURAN_PLUGIN_DIR` | `.` (repo root) | the plugin sources under test |
-| `QURAN_EBOOK_DIR` | `../quran-ebook` | `data/*.sqlite` + `output/` build artifacts for the real-db round trips (skip when absent) |
+| `QURAN_EBOOK_DIR` | `../quran-ebook` | `data/*.sqlite` + `output/` build artifacts for the real-db round trips (skip when absent; a folder named here that is not the book repository is a failure) |
 | `KOREADER_DIR` | `/Applications/KOReader.app/Contents/koreader` | sqlite binding + CREngine for the real-document tests (skip when absent) |
+| `QURAN_HARNESS_BOOKS` | `$QURAN_EBOOK_DIR/output` | the folder of the two real-data books (below) |
+| `QURAN_HARNESS_STRICT=1` | off | a skipped part counts as a failure too |
+| `QURAN_HARNESS_STOP=1` | off | stop at the first failure, as before (to debug) |
 
-Full run on the reference setup: 3166 checks (2026-12-02). Stock-luajit
-run without KOReader/data: about 2600 checks + skips, still authoritative
-for everything that ran.
+The real-document tests read two books that the book repository builds,
+named once at the head of the harness:
+`quran_hafs-uthmani_kfgqpc_ayah-inline_ar-en-sahih.epub` and
+`quran_hafs-uthmani_kfgqpc_flow_ar.epub`. One command in the book
+repository builds both into its `output/`:
+`quran-ebook build configs/bilingual/en_sahih.yaml configs/arabic/hafs_inline.yaml`.
+Books built by the builder of 2026-12-09 fail four checks of the CREngine
+part: at the top of page 1 the engine's xpointer is `.0`, with no element
+path (the books of 2026-09-29 start with a table there). Until that is
+looked into, leave the two books in the book repository's `output/` as
+they are; to try other books, name their folder with `QURAN_HARNESS_BOOKS`.
 
-CI (`.github/workflows/check.yml`) parse-checks every Lua file and runs
-the harness on the LuaJIT of the runner's Ubuntu.
+Each run keeps its temporary files in a folder of its own (made from
+`os.tmpname()`) and removes it at the end, so two runs at once do not meet;
+no run reads a KOReader profile.
+
+CI (`.github/workflows/check.yml`) runs on GitHub's `ubuntu-26.04` image,
+pinned: a newer image is taken on purpose, by changing `runs-on`. It
+parse-checks every Lua file, runs luacheck (below), and runs the harness on
+that Ubuntu's LuaJIT, where the floor for a run without data applies.
 
 **Not every LuaJIT answers alike.** KOReader's LuaJIT, and Homebrew's,
 follow Lua 5.1: on the main thread `coroutine.running()` is nil. The
@@ -42,12 +76,32 @@ LuaJIT that Ubuntu 26.04 installs is built with the habits of Lua 5.2:
 there it names the main thread and adds `true`. A check that passed here
 failed in CI for that (2026-12-01). Code that asks "am I in a coroutine"
 goes through `inCoroutine()` in `quran_assets.lua`, which reads both
-forms. To run the harness on CI's LuaJIT before a push:
+forms. To run the harness on CI's LuaJIT before a push (it shows the
+failures, the skipped parts and the summary, without the passed checks):
 
 ```zsh
 docker run --rm -v "$PWD":/w:ro -w /w ubuntu:26.04 sh -c \
-  'apt-get update -qq && apt-get install -y -qq luajit >/dev/null && luajit dev/check_plugin_helpers.lua | tail -1'
+  'apt-get update -qq && apt-get install -y -qq luajit >/dev/null && luajit dev/check_plugin_helpers.lua | grep -v -E "^(ok|skip) "'
 ```
+
+## luacheck
+
+The settings are in `.luacheckrc`: KOReader's own, then the warnings the
+code had when luacheck first ran on it (2026-12-09), file by file, so that
+only a new warning fails. Run it from the repo root before a push; CI runs
+the same line, with luacheck 1.2.0 (the `lua-check` package of Ubuntu 26.04):
+
+```zsh
+luacheck -- *.lua dev/*.lua dev/patches/*.lua
+
+# without a luacheck of your own:
+docker run --rm -v "$PWD":/w:ro -w /w ubuntu:26.04 sh -c \
+  'apt-get update -qq && apt-get install -y -qq lua-check >/dev/null && luacheck -- *.lua dev/*.lua dev/patches/*.lua'
+```
+
+The lists name a warning by its code and its variable, never by its line:
+a new warning with a code and a name already listed for its file is not
+reported.
 
 ## Headless screenshots (macOS)
 
@@ -120,7 +174,10 @@ case; one uses the desktop order.
 ## Release / packaging
 
 None yet (beta). Asset packages (dicts, data) are built by quran-ebook's
-`tools/` and published to this repo's asset bucket. When the first
+`tools/`. Their official home is this repo's rolling `assets` release,
+which is filled at the first packaged release; until then they are
+published on quran-ebook's rolling `test-build` pre-release, the plugin's
+default source (`quran_assets.lua`). When the first
 packaged release is cut: add the updates-manager fields (`update_url` +
 version) to `_meta.lua`, and only then add the `koreader-plugin` GitHub
 topic (it makes the repo discoverable/installable via appstore.koplugin;

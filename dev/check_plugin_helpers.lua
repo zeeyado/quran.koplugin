@@ -5,7 +5,8 @@
 --   quran-ebook monorepo   — run from repo root; plugin at tools/quran.koplugin/
 --   quran.koplugin repo    — run from repo root (= the plugin); harness in dev/
 -- Overrides: QURAN_PLUGIN_DIR, QURAN_EBOOK_DIR (data/ + output/ artifacts;
--- sections needing them skip when absent), KOREADER_DIR (sqlite/cre libs).
+-- sections needing them skip when absent), KOREADER_DIR (sqlite/cre libs),
+-- and the harness's own three below.
 local function exists(p)
     local f = io.open(p)
     if f then f:close() return true end
@@ -24,6 +25,102 @@ local KO_DIR = os.getenv("KOREADER_DIR")
 local DATA_DIR = DATA_ROOT .. "/data"
 local HARNESS_DIR = (arg and arg[0] and arg[0]:match("(.*)/")) or "."
 
+-- What a run did. Every check goes through eq (harness.fail records a
+-- failure that compares nothing), and every part that cannot run here
+-- says so through harness.skip, in a line that starts with "skip". A failed
+-- check does not stop the run: at the end it lists what it skipped and what
+-- failed, prints "N ok, M skipped, F failed", and passes only with nothing
+-- failed and at least as many checks as harness_floor.lua names for its
+-- kind of run. An error that is not a check (a marker line missing from
+-- main.lua, a stand-in reached by mistake, any other error) still stops the
+-- run; the summary lists it as a failure, and the checks after it did not
+-- run. For that the file runs itself once more inside xpcall, with the
+-- run's record as its argument: `harness`, a table, because the main chunk
+-- is at LuaJIT's limit of 200 locals (add none at this level).
+--   QURAN_HARNESS_STRICT=1   a skipped part counts as a failure too
+--   QURAN_HARNESS_STOP=1     stop at the first failure, as before (to debug)
+--   QURAN_HARNESS_BOOKS=dir  the folder of the two real-data books below
+--                            (default: the book repository's output/)
+local harness = ...
+if type(harness) ~= "table" then
+    local run = { ok = 0, failed = {}, skipped = {},
+        strict = os.getenv("QURAN_HARNESS_STRICT") == "1",
+        stop = os.getenv("QURAN_HARNESS_STOP") == "1" }
+    function run.fail(what)
+        if run.stop then error("FAIL " .. what, 2) end
+        run.failed[#run.failed + 1] = what
+        print("FAIL " .. what)
+    end
+    function run.skip(why)
+        run.skipped[#run.skipped + 1] = why
+        print("skip " .. why)
+        if run.strict then run.fail("skipped, and QURAN_HARNESS_STRICT is on: " .. why) end
+    end
+    -- a path in a temporary folder of this run's own: made at its first use
+    -- (the name from os.tmpname, so two runs at once never share one) and
+    -- removed with everything in it when the run ends
+    function run.tmp(name)
+        if not run.tmp_dir then
+            run.tmp_file = os.tmpname()
+            run.tmp_dir = run.tmp_file .. ".d"
+            os.execute("mkdir '" .. run.tmp_dir .. "'")
+        end
+        return run.tmp_dir .. "/" .. name
+    end
+    -- The two real-data books the engine sections open. ONE command in the
+    -- book repository makes both in its output/ (read dev/README.md first):
+    --   quran-ebook build configs/bilingual/en_sahih.yaml configs/arabic/hafs_inline.yaml
+    local books = os.getenv("QURAN_HARNESS_BOOKS") or (DATA_ROOT .. "/output")
+    run.books = {
+        cre = books .. "/quran_hafs-uthmani_kfgqpc_ayah-inline_ar-en-sahih.epub",
+        flow = books .. "/quran_hafs-uthmani_kfgqpc_flow_ar.epub",
+    }
+    local me = debug.getinfo(1, "S").source:gsub("^@", "")
+    local ran, err = xpcall(function() return assert(loadfile(me))(run) end, debug.traceback)
+    if run.tmp_dir then os.execute("rm -rf '" .. run.tmp_dir .. "'") end
+    if run.tmp_file then os.remove(run.tmp_file) end
+    local trace = {}
+    if not ran then
+        err = tostring(err)
+        local msg = err:match("^(.-)\nstack traceback:") or err
+        run.failed[#run.failed + 1] = "the run stopped here, so the checks after it did not run: " .. msg
+        for line in (err:match("\nstack traceback:\n(.*)$") or ""):gmatch("[^\n]+") do
+            if line:find("in function 'xpcall'", 1, true) or #trace >= 12 then break end
+            trace[#trace + 1] = line
+        end
+    end
+    -- The kind of run, for the floor: "with_data" when the book repository
+    -- (QURAN_EBOOK_DIR) and KOReader's libraries (KOREADER_DIR) are both
+    -- there, so that every part can run; "without_data" otherwise.
+    local with_data = exists(DATA_ROOT .. "/pyproject.toml")
+        and exists(KO_DIR .. "/common/lua-ljsqlite3/init.lua")
+    if os.getenv("QURAN_EBOOK_DIR") and not exists(DATA_ROOT .. "/pyproject.toml") then
+        run.failed[#run.failed + 1] = "QURAN_EBOOK_DIR names no book repository: " .. DATA_ROOT
+    end
+    local kind = with_data and "with_data" or "without_data"
+    local read, floors = pcall(dofile, HARNESS_DIR .. "/harness_floor.lua")
+    local floor = read and type(floors) == "table" and tonumber(floors[kind]) or nil
+    if not floor then
+        run.failed[#run.failed + 1] = "no floor for a run " .. kind .. " in " .. HARNESS_DIR .. "/harness_floor.lua"
+    end
+    print("")
+    for _i, why in ipairs(run.skipped) do print("  skipped: " .. why) end
+    for _i, what in ipairs(run.failed) do print("  failed: " .. what) end
+    for _i, line in ipairs(trace) do print("    " .. line) end
+    print(string.format("%d ok, %d skipped, %d failed (the floor for a run %s is %s)",
+        run.ok, #run.skipped, #run.failed,
+        with_data and "with the book repository's data and KOReader's libraries"
+            or "without the book repository's data or KOReader's libraries",
+        floor and (floor .. " ok") or "missing"))
+    if #run.failed == 0 and run.ok >= floor then
+        print("ALL HELPER TESTS PASS")
+        os.exit(0)
+    end
+    print(#run.failed > 0 and "HELPER TESTS FAILED"
+        or "HELPER TESTS FAILED: fewer checks ran than the floor in harness_floor.lua")
+    os.exit(1)
+end
+
 local src = io.open(PLUGIN_DIR .. "/main.lua"):read("*a")
 
 local function extract(from_pat, to_pat)
@@ -35,19 +132,17 @@ local function extract(from_pat, to_pat)
 end
 
 -- SURAH_NAMES_ARABIC table + name map + helpers
-local chunk = extract("local SURAH_NAMES_ARABIC = {", "-- Ayah counts per surah")
+local M = assert(loadstring(extract("local SURAH_NAMES_ARABIC = {", "-- Ayah counts per surah")
     .. extract("--- Normalize Arabic for surah-name matching",
                "-- ---------------------------------------------------------------------------")
     .. extract("local function markerPuaCodepoint(s)", "--- Read QCF word info")
-    .. "\nreturn { norm = normalizeArabicName, map = SURAH_AR_NAME_TO_NUM, marker = markerPuaCodepoint }\n"
-
-local f = assert(loadstring(chunk))
-local M = f()
+    .. "\nreturn { norm = normalizeArabicName, map = SURAH_AR_NAME_TO_NUM, marker = markerPuaCodepoint }\n"))()
 
 local function eq(got, want, label)
     if got ~= want then
-        error(string.format("FAIL %s: got %s want %s", label, tostring(got), tostring(want)))
+        return harness.fail(string.format("%s: got %s want %s", label, tostring(got), tostring(want)))
     end
+    harness.ok = harness.ok + 1
     print("ok  " .. label)
 end
 
@@ -91,14 +186,14 @@ for s, row in pairs(real) do
         local last_h = (w < #row) and (row[w + 1] - 1) or row[w]
         for h = row[w], last_h do
             if inst:_hafsToWarsh(s, h) ~= w then
-                error(string.format("FAIL real map: surah %d hafs %d -> %d want %d",
+                harness.fail(string.format("real map: surah %d hafs %d -> %d want %d",
                     s, h, inst:_hafsToWarsh(s, h), w))
             end
             pairs_checked = pairs_checked + 1
         end
     end
 end
-print("ok  real warshalign roundtrip (" .. pairs_checked .. " ayah mappings)")
+eq(pairs_checked > 0, true, "real warshalign roundtrip (" .. pairs_checked .. " ayah mappings)")
 
 -- _hafsToWarshStart: jumps land on the FIRST covering Warsh ayah
 inst._hafsToWarshStart = W._hafsToWarshStart
@@ -2538,7 +2633,7 @@ end
 -- folder. The harness's default lfs is a fake_fs stub, so drive these
 -- against a real scratch dir with a scoped real-FS lfs shim.
 do
-    local base = "/tmp/quran_da6_test_" .. tostring(os.time())
+    local base = harness.tmp("da6")
     os.execute("rm -rf '" .. base .. "'")
     local real_lfs = {
         attributes = function(path, what)
@@ -3944,17 +4039,22 @@ if fidx then
     -- 2026-07-18 Warsh synonym layer (+25,642 headwords in the KFGQPC Warsh
     -- EPUB encoding; was 71399 after the L2 lemma rebuild).
     eq(#IDX.parse(blob), 111544, "idx: real word-dict idx fully parsed")
+else
+    harness.skip("idx: the word dictionary's count (no output/stardict/quran_qpc_en.idx in the book repository)")
 end
-local aidx = io.open((os.getenv("HOME") or "")
-    .. "/Library/Application Support/koreader/data/dict/stardict/"
-    .. "quran_asbab_wahidi.idx", "rb")
+-- the asbab dictionary as the book repository builds it (never the copy a
+-- reader has installed: the result must not depend on a KOReader profile)
+local aidx = io.open(DATA_ROOT
+    .. "/output/tafseer_dictionary/asbab-wahidi/quran_asbab_wahidi.idx", "rb")
 if aidx then
     local blob = aidx:read("*a"); aidx:close()
     local arecs = IDX.parse(blob)
     local aitems = IDX.group(arecs)
-    eq(#arecs, 398, "idx-asbab: all 398 keys parsed (installed dict)")
+    eq(#arecs, 398, "idx-asbab: all 398 keys parsed (built dict)")
     eq(#aitems, 329, "idx-asbab: 329 occasion groups")
     eq(aitems[1].surah, 1, "idx-asbab: first occasion in Al-Fatihah")
+else
+    harness.skip("idx-asbab tests (no output/tafseer_dictionary/asbab-wahidi/quran_asbab_wahidi.idx in the book repository)")
 end
 end
 
@@ -4831,10 +4931,10 @@ if have_db and sq3_ok then
             "morph-pair: occurrences stay (no lane ids involved)")
         QR._pair_ok = true
     else
-        print("skip morphology tests (extract not in data/)")
+        harness.skip("morphology tests (extract not in data/)")
     end
 else
-    print("skip roots-db tests (extract or sqlite binding unavailable)")
+    harness.skip("roots-db tests (extract or sqlite binding unavailable)")
 end
 
 -- quran_qul: pure helpers
@@ -5054,7 +5154,7 @@ if have_qul and sq3_ok then
             "sr-evidence: no shared roots -> nil (108:2 vs 111:4)")
         mc2:close()
     else
-        print("skip sr-evidence tests (morphology extract not staged)")
+        harness.skip("sr-evidence tests (morphology extract not staged)")
     end
 
     -- R3-F22: the phrase itself from the Hafs text (word-slice by the
@@ -5334,7 +5434,7 @@ if have_qul and sq3_ok then
     eq(cb_i[2].mandatory:find("^1:") ~= nil, true,
         "themes-collapse: theme row carries its S:range")
 else
-    print("skip qul-db tests (build output or sqlite binding unavailable)")
+    harness.skip("qul-db tests (build output or sqlite binding unavailable)")
 end
 
 -- quran_connections (DA-7): pure helpers, then a real-DB round trip
@@ -5600,7 +5700,7 @@ if have_cx and sq3_ok then
     eq(n_meaning >= 10, true,
         "cx-similar: semantic rows labeled 'meaning' (strict floor = 10 strong)")
 else
-    print("skip cx-db tests (staged extract or sqlite binding unavailable)")
+    harness.skip("cx-db tests (staged extract or sqlite binding unavailable)")
 end
 end
 
@@ -5717,6 +5817,8 @@ if have_mq and sq3_ok then
         -- بِسۡمِ carries kasra (D9 90); the bare MASAQ concatenation has none
         eq(mnav_i[1].text:find("\217\144") ~= nil, true,
             "masaq-screens: rows vocalized via morphology form_text (ND-3)")
+    else
+        harness.skip("masaq-screens: the vocalized rows (morphology extract not staged)")
     end
     QMQ.showSurah(mqb, 1)
     eq(#mnav_i, 7, "masaq-screens: surah screen lists covered ayahs")
@@ -5749,7 +5851,7 @@ if have_mq and sq3_ok then
     eq(mspec.title:find("حيث", 1, true) ~= nil, true,
         "masaq-open: merged-unit surface recovered from grouped tokens")
 else
-    print("skip masaq-db tests (staged extract or sqlite binding unavailable)")
+    harness.skip("masaq-db tests (staged extract or sqlite binding unavailable)")
 end
 end
 
@@ -5820,7 +5922,7 @@ if have_text and sq3_ok then
     -- ND-28: the multi-db roster merge against a live aux fixture
     -- (created here) and, when the ebook repo has built them, a real
     -- per-translation package
-    local aux_path = os.tmpname() .. "-nd28.sqlite"
+    local aux_path = harness.tmp("nd28.sqlite")
     local ac = SQ3.open(aux_path)
     ac:exec([[
         CREATE TABLE translation (trans_id TEXT, surah INT, ayah INT, text TEXT);
@@ -5863,7 +5965,7 @@ if have_text and sq3_ok then
     end
     eq(zzhit, true, "nd28-db: translation search spans installed packages")
     -- a package failing the schema gate is skipped, never fatal
-    local bad_path = os.tmpname() .. "-nd28bad.sqlite"
+    local bad_path = harness.tmp("nd28bad.sqlite")
     local bc = SQ3.open(bad_path)
     bc:exec("CREATE TABLE meta (key TEXT, value TEXT);"
         .. "INSERT INTO meta VALUES ('schema_version', '99');")
@@ -5892,13 +5994,13 @@ if have_text and sq3_ok then
         eq(#QTX.allTranslationsMerged(mq28, bconn), 7,
             "nd28-pkg: duplicate package collapses in the live roster")
     else
-        print("skip nd28-pkg tests (no built package in the ebook repo)")
+        harness.skip("nd28-pkg tests (no built package in the ebook repo)")
     end
     QTX.invalidate()
     os.remove(aux_path)
     os.remove(bad_path)
 else
-    print("skip text-db tests (staged extract or sqlite binding unavailable)")
+    harness.skip("text-db tests (staged extract or sqlite binding unavailable)")
 end
 
 -- quran_reader: pure helpers (shared Reader surface, design D2)
@@ -6451,7 +6553,7 @@ if have_text and sq3_ok then
         "hop-flow: translation view back = stack bottom (Book)")
     _shown.buttons_table[1][1].callback()  -- close
 else
-    print("skip reader-ayah tests (staged extract or sqlite binding unavailable)")
+    harness.skip("reader-ayah tests (staged extract or sqlite binding unavailable)")
 end
 
 -- quran_reader.showTafsir: headless fetch + group-aware nav (fetch faked).
@@ -6958,10 +7060,10 @@ if have_qul and sq3_ok then
         dq._readerModule = nil
         fb.connectionsModule = nil
     else
-        print("skip dense-sim tests (data/ text or connections db missing)")
+        harness.skip("dense-sim tests (data/ text or connections db missing)")
     end
 else
-    print("skip uap-route tests (qul build or sqlite binding unavailable)")
+    harness.skip("uap-route tests (qul build or sqlite binding unavailable)")
 end
 
 -- Global search (Wave S): FTS queries + the browser flow (text db real)
@@ -7034,7 +7136,7 @@ if have_text and sq3_ok then
     first_hit.callback()
     eq(menu_obj.title, "Surah1 1:1", "search: hit routes to the unified ayah page")
 else
-    print("skip search tests (staged extract or sqlite binding unavailable)")
+    harness.skip("search tests (staged extract or sqlite binding unavailable)")
 end
 
 -- quran_marks (D-R2-5): layer queries against the real qul build,
@@ -7138,7 +7240,7 @@ if have_qul and sq3_ok then
     QM.setStyle(msq, "similar", "gutter")
     eq(QM.styleFor(msq, "similar"), "gutter", "marks: style override saved")
 else
-    print("skip marks db tests (qul build or sqlite binding unavailable)")
+    harness.skip("marks db tests (qul build or sqlite binding unavailable)")
 end
 
 -- painters are pure over fake boxes (two words on one line, one below)
@@ -7474,7 +7576,7 @@ if have_qul and sq3_ok then
         "card19: organizer tap toggles a card item off")
     cset.quran_card_show_irab = nil
 else
-    print("skip ayah-card tests (qul build or sqlite binding unavailable)")
+    harness.skip("ayah-card tests (qul build or sqlite binding unavailable)")
 end
 end
 
@@ -7661,6 +7763,8 @@ do
             "r3-about: About opens in the Reader idiom (hop-stack surface)")
         eq(rd_specs[1].back_label, "←",
             "r3-about: browser-launched About shows the bare arrow (D-R3-8)")
+    else
+        harness.skip("r3-about tests (qul build or sqlite binding unavailable)")
     end
 
     -- F9: the ayah card gains a Grammar row (Reader route, tafsir pattern)
@@ -8360,6 +8464,8 @@ do
             "bands-db: ~1k content rules generated")
         eq(real_css, QBN.generateCss(QBN.allThemes(bconn)),
             "bands-db: full stylesheet deterministic")
+    else
+        harness.skip("bands-db tests (qul build or sqlite binding unavailable)")
     end
 
     -- toggle wiring over a fake ReaderStyleTweak
@@ -8405,14 +8511,13 @@ end
 -- root cause was only visible here — every pure-Lua fake had encoded the
 -- wrong assumption that "#ayah-S-A" resolves).
 local APP = KO_DIR
-local CRE_BOOK = DATA_ROOT
-    .. "/output/quran_hafs-uthmani_kfgqpc_ayah-inline_ar-en-sahih.epub"
+local CRE_BOOK = harness.books.cre
 local book_f = io.open(CRE_BOOK)
 if book_f then book_f:close() end
 package.cpath = APP .. "/?.so;" .. APP .. "/libs/?.so;" .. package.cpath
 local cre_ok, cre = pcall(require, "libs/libkoreader-cre")
 if book_f and cre_ok then
-    cre.initCache("/tmp/quran_check_cr3cache", 1024 * 1024 * 32, true, 40)
+    cre.initCache(harness.tmp("cr3cache"), 1024 * 1024 * 32, true, 40)
     pcall(cre.initHyphDict, APP .. "/data/hyph/")
     pcall(cre.registerFont, APP .. "/fonts/noto/NotoSans-Regular.ttf")
     pcall(cre.registerFont, APP .. "/fonts/noto/NotoNaskhArabic-Regular.ttf")
@@ -8544,10 +8649,10 @@ if book_f and cre_ok then
         "cre: compareXPointers sign — later first arg = -1")
     doc:close()
     end -- for DOMS
-    -- flow layout (end-anchored), when the eyeball cell exists: the
+    -- flow layout (end-anchored), when the flowing book is built: the
     -- convention probe must say "end" (inline-block end markers fooled
     -- it before 2026-10-01) and detection must stay exact
-    local FLOW_BOOK = DATA_ROOT .. "/output/eyeball/quran_hafs-uthmani_kfgqpc_flow_ar.epub"
+    local FLOW_BOOK = harness.books.flow
     local ff = io.open(FLOW_BOOK)
     if ff then
         ff:close()
@@ -8585,10 +8690,10 @@ if book_f and cre_ok then
             fdoc:close()
         end
     else
-        print("skip cre flow-layout checks (output/eyeball flow cell unavailable)")
+        harness.skip("cre flow-layout checks (no " .. FLOW_BOOK .. ")")
     end
 else
-    print("skip cre integration tests (app bundle or built EPUB unavailable)")
+    harness.skip("cre integration tests (KOReader's engine or " .. CRE_BOOK .. " unavailable)")
 end
 
 -- Stray-dialog teardown (exit-linger fix): the quick panel, tafsir picker
@@ -8824,6 +8929,8 @@ do
         local csrc = css:read("*a") css:close()
         eq(csrc:find("-cr-hint: noteref-ignore", 1, true) ~= nil, true,
             "nd26-pin: EPUB CSS carries -cr-hint noteref-ignore")
+    else
+        harness.skip("nd26-pin: the EPUB CSS check (no src/quran_ebook/templates/styles/base.css.j2 in the book repository)")
     end
     eq(msrc:find("function Quran:_markerModule", 1, true) ~= nil, true,
         "nd26-pin: lazy marker module loader")
@@ -9909,13 +10016,13 @@ do
                 eq(load(fakeSettings(), doc(tmp)).copt_embedded_css, 1,
                     "guard-real: a package file stored before the container is found by the real reader")
             else
-                print("skip guard-real odd-order test (no archive writer here)")
+                harness.skip("guard-real odd-order test (no archive writer here)")
             end
             os.remove(tmp)
             os.remove(tmp_base)
             defaults(nil, nil)
         else
-            print("skip guard-real tests (KOReader's archive reader or the sample books unavailable)")
+            harness.skip("guard-real tests (KOReader's archive reader or the sample books unavailable)")
         end
     end
     package.loaded["ffi/archiver"] = saved_arch
@@ -12184,11 +12291,11 @@ do
         eq(type(section.label) == "string" and section.label ~= "", true,
             "gestures: section " .. section.key .. " has a label")
         for _j, slot in ipairs(section.slots) do
-            if ids[slot.id] then error("FAIL gestures: duplicate slot id " .. slot.id) end
+            if ids[slot.id] then harness.fail("gestures: duplicate slot id " .. slot.id) end
             ids[slot.id] = section.key
             n_slots = n_slots + 1
             if type(slot.label) ~= "string" or slot.label == "" then
-                error("FAIL gestures: slot without a label " .. slot.id)
+                harness.fail("gestures: slot without a label " .. slot.id)
             end
             if slot.reader_only then reader_only[#reader_only + 1] = slot.id end
         end
@@ -12244,7 +12351,7 @@ do
             eq(gsrc:find('G_reader_settings:isTrue("ignore_hold_corners")', 1, true) ~= nil, true,
                 "gestures-copy: corner long-presses still hang on KOReader's ignore_hold_corners switch")
         else
-            print("skip gestures-copy tests (no KOReader here; the copy is taken as read)")
+            harness.skip("gestures-copy tests (no KOReader here; the copy is taken as read)")
         end
     end
 
@@ -12485,7 +12592,7 @@ do
         for _i, row in ipairs(dialog.buttons) do
             if row[1].text:find(pattern, 1, true) then return row[1].callback() end
         end
-        error("FAIL gestures-screen: no row with " .. pattern)
+        harness.fail("gestures-screen: no row with " .. pattern)
     end
     local saved_grs = G_reader_settings
     G_reader_settings = { isTrue = function() return false end, nilOrTrue = function() return true end }
@@ -13149,4 +13256,5 @@ do
     end
 end
 
-print("ALL HELPER TESTS PASS")
+-- The end of the checks. The summary, and the pass line when the run has
+-- earned it, come from the head of this file once this point is reached.

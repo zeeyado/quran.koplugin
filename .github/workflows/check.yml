@@ -4,25 +4,39 @@ on: [push, pull_request]
 
 jobs:
   parse-and-harness:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to a new image once and changed the LuaJIT
+    # under the harness (2026-12-01). A newer image is taken on purpose, by
+    # changing this line; the install step prints the versions it got.
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install LuaJIT
-        run: sudo apt-get update && sudo apt-get install -y luajit
+      - name: Install LuaJIT and luacheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y luajit lua-check
+          dpkg-query -W luajit lua-check
+          luacheck --version
 
       - name: Parse all Lua sources
         run: |
           status=0
-          for f in *.lua dev/*.lua; do
+          for f in *.lua dev/*.lua dev/patches/*.lua; do
             luajit -e "assert(loadfile('$f'))" || { echo "parse FAIL: $f"; status=1; }
           done
           exit $status
 
-      # Runs the full helper harness on stock LuaJIT. KOReader-native
-      # sections (sqlite binding, CREngine) and real-db round trips
-      # self-skip when their prerequisites are absent; the pass line is
-      # still authoritative for everything that ran.
+      # The settings are in .luacheckrc, with the warnings the code had when
+      # luacheck first ran on it: only a new warning fails.
+      - name: luacheck
+        run: luacheck -- *.lua dev/*.lua dev/patches/*.lua
+
+      # The whole helper harness on the runner's LuaJIT. A part that needs the
+      # book repository's data or KOReader's libraries prints a "skip" line;
+      # a failed check is listed and the run goes on. The harness ends with
+      # "N ok, M skipped, F failed" and prints ALL HELPER TESTS PASS only when
+      # nothing failed and N reaches the floor for a run without data
+      # (dev/harness_floor.lua); else it exits with an error.
       - name: Helper harness
         run: |
           set -o pipefail
