@@ -20,6 +20,9 @@ All rows research-status candidate. Plugin code GPL-3.0.
 
 local logger = require("logger")
 local _ = require("gettext")
+-- the one finder and opener of the data packages (quran_data.lua)
+local Data = dofile((debug.getinfo(1, "S").source:match("^@(.*)[/\\][^/\\]+$") or ".")
+    .. "/quran_data.lua")
 
 local M = {}
 
@@ -182,48 +185,18 @@ end
 -- ---------------------------------------------------------------------
 
 function M.findDb(quran)
-    local lfs = require("libs/libkoreader-lfs")
-    local dirs = {}
-    local ok, DataStorage = pcall(require, "datastorage")
-    if ok then
-        table.insert(dirs, DataStorage:getDataDir() .. "/data/quran")
-    end
-    if quran and quran.path then
-        table.insert(dirs, quran.path)
-    end
-    for _i, dir in ipairs(dirs) do
-        if lfs.attributes(dir, "mode") == "directory" then
-            for entry in lfs.dir(dir) do
-                if entry:match("^masaq%-v%d+%.sqlite$") then
-                    return dir .. "/" .. entry
-                end
-            end
-        end
-    end
+    return Data.find(quran, "masaq")
 end
 
 function M.openPath(path)
     if M._conn and M._db_path == path then
         return M._conn
     end
-    local ok, SQ3 = pcall(require, "lua-ljsqlite3/init")
-    if not ok then
-        return nil, _("SQLite support not available in this KOReader build.")
-    end
-    local open_ok, conn = pcall(SQ3.open, path, "ro")
-    if not open_ok or not conn then
-        return nil, _("Could not open the MASAQ database.")
-    end
-    local ver_ok, ver = pcall(function()
-        local stmt = conn:prepare("SELECT value FROM meta WHERE key='schema_version'")
-        local row = stmt:step()
-        stmt:close()
-        return row and tostring(row[1])
-    end)
-    if not ver_ok or ver ~= M.SCHEMA_VERSION then
-        pcall(function() conn:close() end)
-        return nil, _("MASAQ database has an unsupported format. Update the plugin or the data package.")
-    end
+    local conn, err = Data.open(path, M.SCHEMA_VERSION, {
+        cannot = _("Could not open the MASAQ database."),
+        unsupported = _("MASAQ database has an unsupported format. Update the plugin or the data package."),
+    })
+    if not conn then return nil, err end
     M._conn = conn
     M._db_path = path
     logger.info("quran.koplugin: opened masaq db", path)
@@ -237,6 +210,17 @@ function M.ensureDb(quran)
     end
     return M.openPath(path)
 end
+
+-- Forget the connections, the paths found, a remembered absence of the
+-- morphology package and what was read through them (the data layer
+-- calls this after a package is installed, updated or removed, and closes
+-- the connections itself).
+function M.forgetData()
+    M._conn, M._db_path = nil, nil
+    M._morph_conn = nil
+    M._legend, M._legend_conn = nil, nil
+end
+Data.watch(M)
 
 -- ---------------------------------------------------------------------
 -- ND-3 (owner 2026-07-26): vocalized surfaces. MASAQ's own segment
@@ -254,37 +238,18 @@ end
 -- ---------------------------------------------------------------------
 
 function M.findMorphDb(quran)
-    local lfs = require("libs/libkoreader-lfs")
-    local dirs = {}
-    local ok, DataStorage = pcall(require, "datastorage")
-    if ok then
-        table.insert(dirs, DataStorage:getDataDir() .. "/data/quran")
-    end
-    if quran and quran.path then
-        table.insert(dirs, quran.path)
-    end
-    for _i, dir in ipairs(dirs) do
-        if lfs.attributes(dir, "mode") == "directory" then
-            for entry in lfs.dir(dir) do
-                if entry:match("^morphology%-v%d+%.sqlite$") then
-                    return dir .. "/" .. entry
-                end
-            end
-        end
-    end
+    return Data.find(quran, "morphology")
 end
 
--- Cached read-only morphology connection; false = probed and absent.
+-- Cached read-only morphology connection; false = probed and absent
+-- (until the data layer says a package changed: forgetData above). The
+-- schema is the one quran_roots reads the package with.
 local function morphConn(quran)
     if M._morph_conn ~= nil then return M._morph_conn or nil end
     local conn
     local path = M.findMorphDb(quran)
     if path then
-        local ok, SQ3 = pcall(require, "lua-ljsqlite3/init")
-        if ok then
-            local okc, c = pcall(SQ3.open, path, "ro")
-            conn = okc and c or nil
-        end
+        conn = Data.open(path, "1")
     end
     M._morph_conn = conn or false
     return conn

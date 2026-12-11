@@ -30,6 +30,10 @@ M.resolveUrl. GPL-3.0.
 
 local logger = require("logger")
 local _ = require("gettext")
+-- the data layer: one state for the session, shared with the modules that
+-- read the packages (an install tells them, see quran_data.lua)
+local Data = dofile((debug.getinfo(1, "S").source:match("^@(.*)[/\\][^/\\]+$") or ".")
+    .. "/quran_data.lua")
 
 -- Post-split homes (2026-07): books release from quran-ebook; dict/data
 -- packages and the plugin itself release from THIS repo's rolling
@@ -46,16 +50,70 @@ local M = {}
 -- Pure helpers (unit-tested in dev/check_plugin_helpers.lua)
 -- ---------------------------------------------------------------------
 
--- Release versions are "MAJOR.MINOR" (package_release.py grammar); numeric
--- part-wise compare so "1.10" > "1.9".
+-- ONE compare for every version the plugin reads: the plugin's own, a
+-- package's, a book's. A version is numbers with dots between them, as
+-- many as it has ("1.10" after "1.9", "0.1.1" after "0.1.0", "1.0" the same
+-- as "1.0.0"), then a stage (a, b, rc) and a ".devN" where it has them, as
+-- books carry them: 1.0.0.dev3 < 1.0.0a1 < 1.0.0b1 < 1.0.0b2.dev3 < 1.0.0b2
+-- < 1.0.0rc1 < 1.0.0 < 1.0.1.dev1. The part after "+" is not compared (the
+-- commit and the day of a build between two releases). The test channel's
+-- stamps are two numbers, 9.MMDDN before 2026-12-09 and 9.YYMMDDNN since,
+-- and sort in that order: 9.12033 < 9.26120900 < 9.26120901.
+-- versionKey: such a version as a key; nil for a text that is none.
+local STAGE_RANK = { a = 1, b = 2, rc = 3 }
+local function versionKey(v)
+    v = M.shownVersion(v)
+    if not v then return nil end
+    local nums = {}
+    local first, rest = v:match("^(%d+)(.*)$")
+    if not first then return nil end
+    nums[1] = tonumber(first)
+    while true do
+        local n, tail = rest:match("^%.(%d+)(.*)$")
+        if not n then break end
+        nums[#nums + 1] = tonumber(n)
+        rest = tail
+    end
+    local stage, stage_n, after = rest:match("^(%a+)(%d+)(.*)$")
+    if stage then
+        if not STAGE_RANK[stage] then return nil end
+        rest = after
+    end
+    local dev, after_dev = rest:match("^%.dev(%d+)(.*)$")
+    if dev then rest = after_dev end
+    if rest ~= "" then return nil end
+    return {
+        nums = nums,
+        -- a stage sorts before the release; a .devN alone before a stage
+        stage = stage and STAGE_RANK[stage] or (dev and 0 or 4),
+        stage_n = tonumber(stage_n) or 0,
+        -- a .devN sorts before what it leads to
+        final = dev and 0 or 1,
+        dev = tonumber(dev) or 0,
+    }
+end
+
+-- -1, 0 or 1: a before, the same as, or after b. Missing numbers are 0.
+local function compareKeys(a, b)
+    for i = 1, math.max(#a.nums, #b.nums) do
+        local x, y = a.nums[i] or 0, b.nums[i] or 0
+        if x ~= y then return x < y and -1 or 1 end
+    end
+    for _i, field in ipairs({ "stage", "stage_n", "final", "dev" }) do
+        if a[field] ~= b[field] then return a[field] < b[field] and -1 or 1 end
+    end
+    return 0
+end
+
+--- Pure: is the version `candidate` newer than `current`? A candidate that
+--- is no version is never newer; any version is newer than a missing or
+--- unreadable one (a package without a record of its version).
 function M.versionNewer(candidate, current)
-    local c1, c2 = tostring(candidate or ""):match("^(%d+)%.(%d+)")
-    local u1, u2 = tostring(current or ""):match("^(%d+)%.(%d+)")
-    if not c1 then return false end
-    if not u1 then return true end
-    c1, c2, u1, u2 = tonumber(c1), tonumber(c2), tonumber(u1), tonumber(u2)
-    if c1 ~= u1 then return c1 > u1 end
-    return c2 > u2
+    local a = versionKey(candidate)
+    if not a then return false end
+    local b = versionKey(current)
+    if not b then return true end
+    return compareKeys(a, b) > 0
 end
 
 -- ---------------------------------------------------------------------
@@ -82,44 +140,22 @@ function M.shownVersion(v)
     return (shown ~= "") and shown or nil
 end
 
--- A book version as a list of numbers that sorts the way versions do:
--- 1.0.0.dev3 < 1.0.0a1 < 1.0.0b1 < 1.0.0b2.dev3 < 1.0.0b2 < 1.0.0rc1
--- < 1.0.0 < 1.0.1.dev1. nil for a text that is no such version.
-local STAGE_RANK = { a = 1, b = 2, rc = 3 }
-local function versionKey(v)
-    v = M.shownVersion(v)
-    if not v then return nil end
-    local base, rest = v:match("^(%d+%.%d+%.?%d*)(.*)$")
-    if not base then return nil end
-    local key = {}
-    for n in base:gmatch("%d+") do key[#key + 1] = tonumber(n) end
-    while #key < 3 do key[#key + 1] = 0 end
-    local stage, stage_n = rest:match("^(%a+)(%d+)")
-    local dev = rest:match("%.dev(%d+)$")
-    local tail = rest
-    if stage then
-        if not STAGE_RANK[stage] then return nil end
-        tail = tail:gsub("^%a+%d+", "", 1)
-    end
-    if dev then tail = tail:gsub("%.dev%d+$", "", 1) end
-    if tail ~= "" then return nil end
-    key[4] = stage and STAGE_RANK[stage] or (dev and 0 or 4)
-    key[5] = tonumber(stage_n) or 0
-    key[6] = dev and 0 or 1
-    key[7] = tonumber(dev) or 0
-    return key
-end
-
 --- Pure: is the book version `candidate` newer than `current`? true or
 --- false; nil when one of them is missing or cannot be read as a version
---- (then nothing is concluded from the versions).
+--- (then nothing is concluded from the versions). The same compare as
+--- versionNewer.
 function M.bookVersionNewer(candidate, current)
     local a, b = versionKey(candidate), versionKey(current)
     if not a or not b then return nil end
-    for i = 1, 7 do
-        if a[i] ~= b[i] then return a[i] > b[i] end
-    end
-    return false
+    return compareKeys(a, b) > 0
+end
+
+-- Pure: the two versions of an update for the right-hand end of a row,
+-- or the new one alone where both would not fit (24 bytes; the arrow is
+-- three of them).
+local function bothVersions(have, want)
+    local both = "v" .. have .. " \226\134\146 v" .. want      -- →
+    return (#both <= 24) and both or ("\226\134\146 v" .. want)
 end
 
 --- Pure: the right-hand text of a book's row in My books. Its version;
@@ -130,8 +166,7 @@ function M.bookVersionLabel(installed, server, flagged)
     local have, want = M.shownVersion(installed), M.shownVersion(server)
     if flagged then
         if have and want and have ~= want then
-            local both = "v" .. have .. " \226\134\146 v" .. want      -- →
-            return (#both <= 24) and both or ("\226\134\146 v" .. want)
+            return bothVersions(have, want)
         end
         return "\226\154\160"   -- ⚠
     end
@@ -209,11 +244,12 @@ function M.packageAction(it)
 end
 
 -- The right-hand text of a package's row, by its state. absent_text is
--- what a package that is not installed shows (its version and size).
+-- what a package that is not installed shows (its version and size). An
+-- update shows both versions where they fit, as a book's row does.
 function M.stateLabel(it, absent_text)
     local e = it.entry
     if it.state == "update" then
-        return "v" .. (it.installed_version or "?") .. " → v" .. e.version
+        return bothVersions(it.installed_version or "?", e.version)
     elseif it.state == "unknown" then
         return _("installed")
     elseif it.state == "differs" then
@@ -801,22 +837,21 @@ local function verifiedDownload(entry, dest)
 end
 
 -- ---------------------------------------------------------------------
--- Archive extraction: Device:unpackArchive with a plugin-local fallback
+-- Archive extraction: Device:unpackArchive where KOReader has it, else
+-- the same algorithm here
 -- ---------------------------------------------------------------------
--- Device:unpackArchive has no API-stability guarantee and has been
--- reshaped repeatedly upstream; on some device builds (an older/stale or
--- forked KOReader) the method is simply absent — the symptom that
--- motivated this helper was "attempt to call method 'unpackArchive' (a
--- nil value)" on Android and Kobo while macOS worked. When the Device
--- method is missing we fall back to a faithful port of its algorithm
--- driving ffi/archiver's Archiver.Reader directly — the same primitive
--- Device:unpackArchive itself wraps, present on every platform that
--- boots KOReader at all (generic/device.lua does an unconditional
--- top-level require("ffi/archiver"); libarchive is statically linked
--- into the Android/Kobo monolibtic builds). Contract mirrors the Device
--- method, including removing `archive` on success (each call site's own
--- os.remove(tmp) afterward is then a harmless no-op on a gone file).
-local function unpackArchive(archive, extract_to, with_stripped_root)
+-- Device:unpackArchive has no API-stability guarantee: some builds never
+-- had it ("attempt to call method 'unpackArchive' (a nil value)" on
+-- Android and Kobo), and KOReader's nightly builds no longer have it (a
+-- nightly of 2026-11-18). Where it is missing, this runs a faithful port
+-- of its algorithm on ffi/archiver's Archiver.Reader, the primitive the
+-- Device method itself wraps, present wherever KOReader runs (libarchive
+-- is linked into every build). Where KOReader has the method, the method
+-- runs (older KOReader keeps working). The contract is the Device
+-- method's: true, or false and the reason; the archive is removed on
+-- success. Every install unpacks into a folder of its own (installPackage
+-- below), never into the folder a package is read from.
+function M.unpackArchive(archive, extract_to, with_stripped_root)
     local Device = require("device")
     if type(Device.unpackArchive) == "function" then
         return Device:unpackArchive(archive, extract_to, with_stripped_root)
@@ -973,11 +1008,15 @@ local function dictsBase()
     return M.assetSource() == "test" and TEST_BASE or OFFICIAL_DICTS_BASE
 end
 
--- kind: "dicts" | "data" | "translations"
-local function recordInstall(kind, name, version)
+-- kind: "dicts" | "data" | "translations". An install by the plugin also
+-- records the folder and the files it put there ({ name, size } each):
+-- they are the only files a later install of the package may remove. A
+-- package found to be the current build by the check of files put there
+-- by hand is recorded with its version alone: its files stay the reader's.
+local function recordInstall(kind, name, version, dir, files)
     local s = assetSettings()
     local rec = s:readSetting(kind) or {}
-    rec[name] = { version = version }
+    rec[name] = { version = version, dir = dir, files = files }
     s:saveSetting(kind, rec)
     s:flush()
 end
@@ -1262,40 +1301,212 @@ local function ensureCatalog(cb, force, quiet)
 end
 
 -- ---------------------------------------------------------------------
+-- Installing a package (a dictionary, a data package, a translation)
+-- ---------------------------------------------------------------------
+-- A package is downloaded and unpacked into a folder of its own,
+-- data/.quran-install/<name> (outside the folders KOReader and the plugin
+-- read), its files are checked against its list, and only then are they
+-- moved into place: first each beside its place under a name of its own
+-- ("<file>.quran-new"), then each into its place by a rename. Nothing
+-- half-written ever stands under a package's name, and a file in use is
+-- not written over: whoever has it open reads the old one until they close
+-- it, and the data layer is told first (quran_data.lua), so the modules
+-- close their connections and open the new files at their next query.
+-- An install that fails leaves the files in place as they were.
+
+local NEW_SUFFIX = ".quran-new"
+
+local function stagingRoot()
+    local DataStorage = require("datastorage")
+    return DataStorage:getDataDir() .. "/data/.quran-install"
+end
+
+-- Make a folder and the folders above it. true, or nil.
+local function makeDirs(path)
+    local lfs = require("libs/libkoreader-lfs")
+    if lfs.attributes(path, "mode") == "directory" then return true end
+    local parent = path:match("^(.+)/[^/]+$")
+    if parent and parent ~= path then makeDirs(parent) end
+    lfs.mkdir(path)
+    return lfs.attributes(path, "mode") == "directory" or nil
+end
+
+-- Remove a folder and everything in it. A link is removed, never followed.
+local function removeTree(path)
+    local lfs = require("libs/libkoreader-lfs")
+    local mode = (lfs.symlinkattributes or lfs.attributes)(path, "mode")
+    if mode == "directory" then
+        local names = {}
+        pcall(function()
+            for name in lfs.dir(path) do
+                if name ~= "." and name ~= ".." then names[#names + 1] = name end
+            end
+        end)
+        for _i, name in ipairs(names) do removeTree(path .. "/" .. name) end
+        lfs.rmdir(path)
+    elseif mode then
+        os.remove(path)
+    end
+end
+
+-- Move a file: a rename, or where the two folders are on different file
+-- systems, a copy and then the removal. true, or false.
+local function moveFile(from, to)
+    if os.rename(from, to) then return true end
+    local src = io.open(from, "rb")
+    if not src then return false end
+    local dst = io.open(to, "wb")
+    if not dst then
+        src:close()
+        return false
+    end
+    local ok = true
+    while true do
+        local chunk = src:read(256 * 1024)
+        if not chunk then break end
+        if not dst:write(chunk) then
+            ok = false
+            break
+        end
+    end
+    src:close()
+    if not dst:close() then ok = false end
+    if not ok then
+        os.remove(to)
+        return false
+    end
+    os.remove(from)
+    return true
+end
+
+--- Pure: what is wrong with the files a package unpacked (`names`, each
+--- one's size by size_of(name)), measured against its list entry's files
+--- ({ {name, size}, ... }; an older list has none). nil when nothing is.
+function M.unpackedFault(files, names, size_of)
+    if #names == 0 then return _("The package holds no file.") end
+    if type(files) ~= "table" or #files == 0 then return nil end
+    local have = {}
+    for _i, n in ipairs(names) do have[n] = true end
+    for _i, f in ipairs(files) do
+        if not have[f.name] or (f.size and size_of(f.name) ~= f.size) then
+            return _("The package is not whole.") .. "\n" .. tostring(f.name)
+        end
+    end
+    return nil
+end
+
+--- Put the unpacked files of a package (the folder `from`) into the folder
+--- `target`: checked against the list, then moved into place (see above),
+--- then recorded with the folder and the files. After that, the files an
+--- older install of the package put there that this one does not have are
+--- removed: only those its record names, and only at the size it names
+--- (never a file put there by hand). kind: "dicts", "data" or
+--- "translations". Returns true, or nil and the reason.
+function M.placePackage(kind, entry, from, target)
+    local lfs = require("libs/libkoreader-lfs")
+    local function size_of(path) return lfs.attributes(path, "size") end
+    local names = {}
+    for _i, name in ipairs(Data.list(from) or {}) do
+        if name ~= "." and name ~= ".." then
+            if lfs.attributes(from .. "/" .. name, "mode") ~= "file" then
+                return nil, _("The package holds a folder:") .. "\n" .. name
+            end
+            names[#names + 1] = name
+        end
+    end
+    table.sort(names)
+    local fault = M.unpackedFault(entry.files, names,
+        function(name) return size_of(from .. "/" .. name) end)
+    if fault then return nil, fault end
+    if not makeDirs(target) then
+        return nil, _("Cannot write to:") .. " " .. target
+    end
+    -- what the package's last install by the plugin put here
+    local old = assetSettings():readSetting(kind)
+    old = old and old[entry.name]
+    local old_files = (old and old.dir == target and type(old.files) == "table") and old.files or {}
+    -- 1: each new file beside its place, under a name of its own
+    for i, name in ipairs(names) do
+        local tmp = target .. "/" .. name .. NEW_SUFFIX
+        os.remove(tmp)
+        if not moveFile(from .. "/" .. name, tmp) then
+            for j = 1, i - 1 do os.remove(target .. "/" .. names[j] .. NEW_SUFFIX) end
+            return nil, _("Cannot write to:") .. " " .. target
+        end
+    end
+    -- the modules that read the data close what they have open and forget
+    -- what they found (a dictionary is read anew by KOReader at its start)
+    if kind ~= "dicts" then Data.changed() end
+    -- 2: each into its place, by a rename in its own folder
+    for i, name in ipairs(names) do
+        local ok, err = os.rename(target .. "/" .. name .. NEW_SUFFIX, target .. "/" .. name)
+        if not ok then
+            for j = i, #names do os.remove(target .. "/" .. names[j] .. NEW_SUFFIX) end
+            logger.info("quran.koplugin: a package file could not be put in place:", name, err)
+            return nil, _("Cannot write to:") .. " " .. target
+        end
+        if kind == "dicts" then
+            -- the offset cache KOReader built beside the old index
+            os.remove(target .. "/" .. name .. ".oft")
+        end
+    end
+    local files, placed = {}, {}
+    for _i, name in ipairs(names) do
+        files[#files + 1] = { name = name, size = size_of(target .. "/" .. name) }
+        placed[name] = true
+    end
+    recordInstall(kind, entry.name, entry.version, target, files)
+    for _i, f in ipairs(old_files) do
+        local path = target .. "/" .. tostring(f.name)
+        if not placed[f.name] and type(f.name) == "string" and not f.name:find("/", 1, true)
+                and f.size and size_of(path) == f.size then
+            os.remove(path)
+            logger.info("quran.koplugin: removed the older file", path)
+        end
+    end
+    return true
+end
+
+--- One package from its list entry into the folder `target`: downloaded
+--- and checked against the list's checksum, unpacked in a folder of its
+--- own, then put in place (placePackage). fetch(entry, dest): the download
+--- (the network's by default; another for the checks). Returns true, or
+--- nil and the reason. The folder of its own is gone afterwards.
+function M.installPackage(kind, entry, target, fetch)
+    local stage = stagingRoot() .. "/" .. entry.name
+    removeTree(stage)     -- what an install that was cut off left
+    if not makeDirs(stage .. "/unpacked") then
+        return nil, _("Cannot write to:") .. " " .. stage
+    end
+    local zip = stage .. "/" .. entry.filename
+    local ok, err = (fetch or verifiedDownload)(entry, zip)
+    if ok then
+        ok, err = M.unpackArchive(zip, stage .. "/unpacked", true)
+        if ok then
+            ok, err = M.placePackage(kind, entry, stage .. "/unpacked", target)
+        else
+            err = tostring(err)
+        end
+    end
+    removeTree(stage)
+    pcall(function() require("libs/libkoreader-lfs").rmdir(stagingRoot()) end)   -- when empty
+    if not ok then return nil, err end
+    logger.info("quran.koplugin: installed", kind, entry.name, "v" .. tostring(entry.version), "->", target)
+    return true
+end
+
+-- ---------------------------------------------------------------------
 -- Dictionaries: install / update
 -- ---------------------------------------------------------------------
 
--- One dictionary: download, verify, unpack, record. No window of its own
--- (a single install and "update all" both run it). Returns true, or nil
--- and the reason.
+-- One dictionary: installPackage into the folder it already lives in, or
+-- for a new one a folder of its own (the zip carries a "<name>/" root that
+-- the unpacking strips). No window of its own (a single install and
+-- "update all" both run it). Returns true, or nil and the reason.
 local function installDictCore(item)
-    local util = require("util")
-    local lfs = require("libs/libkoreader-lfs")
     local entry = item.entry
-    -- Update in place wherever the dict already lives; new installs
-    -- get their own folder. The ZIP carries a "<name>/" root that
-    -- unpackArchive strips.
     local target = item.dir or (dictDataDir() .. "/" .. entry.name)
-    util.makePath(dictDataDir())
-    local tmp = dictDataDir() .. "/" .. entry.filename
-    local dok, derr = verifiedDownload(entry, tmp)
-    if not dok then
-        os.remove(tmp)
-        return nil, derr
-    end
-    util.makePath(target)
-    local uok, uerr = unpackArchive(tmp, target, true)
-    os.remove(tmp)
-    if not uok then return nil, tostring(uerr) end
-    -- the offset cache KOReader built beside the old index
-    pcall(function()
-        for name in lfs.dir(target) do
-            if name:match("%.oft$") then os.remove(target .. "/" .. name) end
-        end
-    end)
-    recordInstall("dicts", entry.name, entry.version)
-    logger.info("quran.koplugin: installed dict", entry.name, "v" .. entry.version, "->", target)
-    return true
+    return M.installPackage("dicts", entry, target)
 end
 
 local function installDict(item, after)
@@ -1410,24 +1621,11 @@ end
 -- ---------------------------------------------------------------------
 
 -- One data package or one translation package (same shape: a zip whose
--- files go flat into the data folder): download, verify, unpack, record.
--- No window of its own. kind: "data" | "translations".
+-- files go flat into the data folder): installPackage into that folder,
+-- which tells the modules that read them (no restart). No window of its
+-- own. kind: "data" | "translations".
 local function installFlatCore(kind, entry)
-    local util = require("util")
-    local target = dataInstallDir()
-    local tmp = target .. "/" .. entry.filename
-    util.makePath(target)
-    local dok, derr = verifiedDownload(entry, tmp)
-    if not dok then
-        os.remove(tmp)
-        return nil, derr
-    end
-    local uok, uerr = unpackArchive(tmp, target, true)
-    os.remove(tmp)
-    if not uok then return nil, tostring(uerr) end
-    recordInstall(kind, entry.name, entry.version)
-    logger.info("quran.koplugin: installed", kind, "package", entry.name, "v" .. entry.version)
-    return true
+    return M.installPackage(kind, entry, dataInstallDir())
 end
 
 local function installData(item, after)
@@ -1556,13 +1754,14 @@ end
 
 local function uninstallData(browser, it)
     local e = it.entry
+    -- the modules close the files first, and find them gone at once
+    Data.changed()
     local removed = M.removeDataFiles(e.name, it.dir)
     forgetInstall("data", e.name)
     logger.info("quran.koplugin: uninstalled data package", e.name,
         "(" .. removed .. " files)", "from", tostring(it.dir))
     rerenderData(browser)
-    notify(_("Removed:") .. " " .. (DATA_LABELS[e.name] or e.name)
-        .. "\n" .. _("The feature stops using it after a restart."))
+    notify(_("Removed:") .. " " .. (DATA_LABELS[e.name] or e.name))
 end
 
 function M.showDataDialog(browser, it)
@@ -1682,13 +1881,9 @@ function M.groupTranslationsByLang(entries)
     return out
 end
 
--- Retire quran_text's cached connections so the next roster query
--- re-scans the install dir (the no-restart contract).
-local function textInvalidate(browser)
-    local quran = browser and browser.quran
-    local qt = quran and quran._textModule and quran:_textModule()
-    if qt and qt.invalidate then qt.invalidate() end
-end
+-- (The no-restart contract: an install tells the data layer, which makes
+-- quran_text drop its connections, so the next roster query finds the new
+-- package; see installPackage.)
 
 local function installTranslation(browser, item, after)
     online(function()
@@ -1701,7 +1896,6 @@ local function installTranslation(browser, item, after)
             notifyFailure(err or _("Install failed."))
             return
         end
-        textInvalidate(browser)
         if after then after() end
         notify(_("Installed:") .. " " .. (entry.bookname or entry.name)
             .. "\n" .. _("Ready to use. No restart needed."))
@@ -1710,9 +1904,9 @@ end
 
 local function uninstallTranslation(browser, it, rerender)
     local e = it.entry
+    Data.changed()
     local removed = M.removeTranslationFiles(e.name, it.dir)
     forgetInstall("translations", e.name)
-    textInvalidate(browser)
     logger.info("quran.koplugin: uninstalled translation package", e.name,
         "(" .. removed .. " files)", "from", tostring(it.dir))
     if rerender then rerender() end
@@ -2338,7 +2532,7 @@ local function installPluginCore(quran, p)
         return nil, derr
     end
     pcall(ffiutil.purgeDir, staging)
-    local uok, uerr = unpackArchive(tmp, staging, true)
+    local uok, uerr = M.unpackArchive(tmp, staging, true)
     os.remove(tmp)
     if not uok then
         pcall(ffiutil.purgeDir, staging)
@@ -2879,7 +3073,6 @@ function M.updateAllContent(browser)
     end
     online(function()
         local done, failed, left = runJobs(jobs, _("Updating"))
-        textInvalidate(browser)
         rerender(browser)
         local report = M.batchReport(done, failed, left)
         if has_dict and done > 0 then
@@ -2995,8 +3188,16 @@ end
 --             unknown, differs }
 --   books   = { total = n, update = n, no_catalog = bool }
 --   bytes   = what the button would download, all kinds together
-function M.updateReport(plugin, content, books, bytes)
+--   no_list = why the package list did not load (nil: it did); then there
+--             is no plugin and no content to report, and the window says so
+function M.updateReport(plugin, content, books, bytes, no_list)
     local lines, n = {}, 0
+    if no_list then
+        lines[#lines + 1] = _("The package list did not load.")
+        for line in (tostring(no_list) .. "\n"):gmatch("(.-)\n") do
+            if line ~= "" then lines[#lines + 1] = line end
+        end
+    end
     if plugin then
         local head = _("Plugin") .. " v" .. tostring(plugin.cur or "?") .. ": "
         if not plugin.newer then
@@ -3046,20 +3247,24 @@ function M.updateReport(plugin, content, books, bytes)
 end
 
 --- One tap for the whole state: both lists asked afresh, every book of
--- the books folder checked, one window that says what was found.
+-- the books folder checked, one window that says what was found. The two
+-- lists are asked apart: one that does not load leaves the other, and the
+-- window says which did not (only the reader's stop ends both).
 function M.checkForUpdates(browser)
     online(function()
         local man, cat, err, cat_err
         withInfo(_("Checking for updates…"), function()
             man, err = M.fetchJSON(dictsBase() .. "/dicts.json")
-            if man then cat, cat_err = M.fetchJSON(booksBase() .. "/catalog.json") end
+            if err ~= M.CANCELLED then
+                cat, cat_err = M.fetchJSON(booksBase() .. "/catalog.json")
+            end
             return true
         end, true)
-        if not man or cat_err == M.CANCELLED then
+        if err == M.CANCELLED or cat_err == M.CANCELLED or (not man and not cat) then
             notifyFailure(err or cat_err, _("Could not fetch the catalog:"))
             return
         end
-        holdList("_manifest", man)
+        if man then holdList("_manifest", man) end
         if cat then holdList("_catalog", cat) end
         cat = cat or M.cachedCatalog()
 
@@ -3077,14 +3282,18 @@ function M.checkForUpdates(browser)
             end
         end
         local book_jobs = bookJobs(recs)
-        local content_jobs, has_dict = contentJobs(man)
-
-        local content = { installed = 0, update = 0, bytes = 0, unknown = 0, differs = 0 }
-        for _i, merged in ipairs({ mergedDicts(man), mergedData(man), mergedTranslations(man) }) do
-            local c = M.countStates(merged)
-            for key in pairs(content) do content[key] = content[key] + c[key] end
+        -- without the package list: no plugin, no packages (nothing of an
+        -- older list is passed off as the state of now)
+        local content_jobs, has_dict, content = {}, false, nil
+        if man then
+            content_jobs, has_dict = contentJobs(man)
+            content = { installed = 0, update = 0, bytes = 0, unknown = 0, differs = 0 }
+            for _i, merged in ipairs({ mergedDicts(man), mergedData(man), mergedTranslations(man) }) do
+                local c = M.countStates(merged)
+                for key in pairs(content) do content[key] = content[key] + c[key] end
+            end
         end
-        local p = man.plugin
+        local p = man and man.plugin
         local cur = M.pluginVersion(quran.path)
         local plugin = p and {
             cur = cur, new = p.version,
@@ -3093,12 +3302,13 @@ function M.checkForUpdates(browser)
         } or nil
         local plugin_due = plugin and plugin.newer and not plugin.dev
 
-        local bytes = content.bytes + (plugin_due and (tonumber(p.size) or 0) or 0)
+        local bytes = (content and content.bytes or 0) + (plugin_due and (tonumber(p.size) or 0) or 0)
         for _i, r in ipairs(recs) do
             if isFlaggedBook(r) then bytes = bytes + (tonumber(r.variant.size) or 0) end
         end
         local lines, n = M.updateReport(plugin, content,
-            { total = #recs, update = #book_jobs, no_catalog = cat == nil }, bytes)
+            { total = #recs, update = #book_jobs, no_catalog = cat == nil }, bytes,
+            (not man) and (err or "?") or nil)
 
         local UIManager = require("ui/uimanager")
         local ButtonDialog = require("ui/widget/buttondialog")
@@ -3123,7 +3333,6 @@ function M.checkForUpdates(browser)
                             end }
                     end
                     local done, failed, left = runJobs(jobs, _("Updating"))
-                    textInvalidate(browser)
                     local report = M.batchReport(done, failed, left)
                     if #book_jobs > 0 and left == 0 then report = report .. "\n" .. REOPEN_BOOK end
                     if plugin_done or (has_dict and done > 0) then
@@ -3155,24 +3364,31 @@ end
 
 --- "Refresh catalogs": both lists asked of the server now. A list in hand
 -- stays until its new one is here, so nothing is lost when the server
--- does not answer, and My books keeps its titles. (Nobody needs this row
--- for an update: every check asks the server, and a list a screen shows
--- renews itself.)
+-- does not answer, and My books keeps its titles. The two lists are asked
+-- apart: one that does not load leaves the other, and the note says which
+-- did not. (Nobody needs this row for an update: every check asks the
+-- server, and a list a screen shows renews itself.)
 function M.refreshLists()
     online(function()
         local man, cat, err, cat_err
         withInfo(_("Fetching the catalogs…"), function()
             man, err = M.fetchJSON(dictsBase() .. "/dicts.json")
-            if man then cat, cat_err = M.fetchJSON(booksBase() .. "/catalog.json") end
+            if err ~= M.CANCELLED then
+                cat, cat_err = M.fetchJSON(booksBase() .. "/catalog.json")
+            end
             return true
         end, true)
         if man then holdList("_manifest", man) end
         if cat then holdList("_catalog", cat) end
-        if not man or not cat then
+        if err == M.CANCELLED or cat_err == M.CANCELLED or (not man and not cat) then
             notifyFailure(err or cat_err, _("Could not fetch the catalog:"))
-            return
+        elseif not man then
+            notifyFailure(err, _("The package list did not load:"))
+        elseif not cat then
+            notifyFailure(cat_err, _("The book list did not load:"))
+        else
+            notify(_("Catalogs refreshed."))
         end
-        notify(_("Catalogs refreshed."))
     end)
 end
 

@@ -22,6 +22,9 @@ score 2 only, "all" shows 1–2. GPL-3.0.
 
 local logger = require("logger")
 local _ = require("gettext")
+-- the one finder and opener of the data packages (quran_data.lua)
+local Data = dofile((debug.getinfo(1, "S").source:match("^@(.*)[/\\][^/\\]+$") or ".")
+    .. "/quran_data.lua")
 
 local M = {}
 
@@ -231,48 +234,18 @@ end
 -- ---------------------------------------------------------------------
 
 function M.findDb(quran)
-    local lfs = require("libs/libkoreader-lfs")
-    local dirs = {}
-    local ok, DataStorage = pcall(require, "datastorage")
-    if ok then
-        table.insert(dirs, DataStorage:getDataDir() .. "/data/quran")
-    end
-    if quran and quran.path then
-        table.insert(dirs, quran.path)
-    end
-    for _i, dir in ipairs(dirs) do
-        if lfs.attributes(dir, "mode") == "directory" then
-            for entry in lfs.dir(dir) do
-                if entry:match("^connections%-v%d+%.sqlite$") then
-                    return dir .. "/" .. entry
-                end
-            end
-        end
-    end
+    return Data.find(quran, "connections")
 end
 
 function M.openPath(path)
     if M._conn and M._db_path == path then
         return M._conn
     end
-    local ok, SQ3 = pcall(require, "lua-ljsqlite3/init")
-    if not ok then
-        return nil, _("SQLite support not available in this KOReader build.")
-    end
-    local open_ok, conn = pcall(SQ3.open, path, "ro")
-    if not open_ok or not conn then
-        return nil, _("Could not open the connections database.")
-    end
-    local ver_ok, ver = pcall(function()
-        local stmt = conn:prepare("SELECT value FROM meta WHERE key='schema_version'")
-        local row = stmt:step()
-        stmt:close()
-        return row and tostring(row[1])
-    end)
-    if not ver_ok or ver ~= M.SCHEMA_VERSION then
-        pcall(function() conn:close() end)
-        return nil, _("Connections database has an unsupported format. Update the plugin or the data package.")
-    end
+    local conn, err = Data.open(path, M.SCHEMA_VERSION, {
+        cannot = _("Could not open the connections database."),
+        unsupported = _("Connections database has an unsupported format. Update the plugin or the data package."),
+    })
+    if not conn then return nil, err end
     M._conn = conn
     M._db_path = path
     logger.info("quran.koplugin: opened connections db", path)
@@ -286,6 +259,15 @@ function M.ensureDb(quran)
     end
     return M.openPath(path)
 end
+
+-- Forget the connection, the path found and what was read through it
+-- (the data layer calls this after a package is installed, updated or
+-- removed, and closes the connection itself).
+function M.forgetData()
+    M._conn, M._db_path = nil, nil
+    M._ref_cache, M._ref_cache_conn = nil, nil
+end
+Data.watch(M)
 
 local function rows(conn, sql, bind)
     local out = {}

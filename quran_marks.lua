@@ -20,6 +20,9 @@ extract can replace the qul `similar` table when it lands.
 --]]
 
 local logger = require("logger")
+-- the data layer (quran_data.lua): it says when a package changed
+local Data = dofile((debug.getinfo(1, "S").source:match("^@(.*)[/\\][^/\\]+$") or ".")
+    .. "/quran_data.lua")
 local _ = require("gettext")
 
 local M = {}
@@ -80,6 +83,14 @@ function M.setStyle(quran, layer_key, style_key)
 end
 
 M._gen = 0
+
+--- A package was installed, updated or removed (quran_data.lua): the marks
+-- found for a page and a remembered absence of the qul package are
+-- forgotten, as a change of a layer forgets them (the next paint asks).
+function M.forgetData()
+    M._gen = M._gen + 1
+end
+Data.watch(M)
 
 --- Drop the page cache and repaint (layer/style change).
 function M.invalidate(quran)

@@ -18,6 +18,9 @@ only (no ayah tables) — the BASE package stays required for Arabic text.
 
 local logger = require("logger")
 local _ = require("gettext")
+-- the one finder and opener of the data packages (quran_data.lua)
+local Data = dofile((debug.getinfo(1, "S").source:match("^@(.*)[/\\][^/\\]+$") or ".")
+    .. "/quran_data.lua")
 
 local M = {}
 
@@ -27,33 +30,11 @@ M.SCHEMA_VERSION = "1"
 -- Database access (same discovery/gate idiom as quran_roots/quran_qul)
 -- ---------------------------------------------------------------------
 
--- Search dirs for text packages: asset-manager install dir first, then
--- the plugin dir (dev convenience; gitignored there).
-local function searchDirs(quran)
-    local dirs = {}
-    local ok, DataStorage = pcall(require, "datastorage")
-    if ok then
-        table.insert(dirs, DataStorage:getDataDir() .. "/data/quran")
-    end
-    if quran and quran.path then
-        table.insert(dirs, quran.path)
-    end
-    return dirs
-end
-
 -- Locate text-vN.sqlite (the BASE package: Arabic text + bundled
--- translations).
+-- translations): its highest version, in the asset-manager install dir
+-- first, then the plugin dir (dev convenience; gitignored there).
 function M.findDb(quran)
-    local lfs = require("libs/libkoreader-lfs")
-    for _i, dir in ipairs(searchDirs(quran)) do
-        if lfs.attributes(dir, "mode") == "directory" then
-            for entry in lfs.dir(dir) do
-                if entry:match("^text%-v%d+%.sqlite$") then
-                    return dir .. "/" .. entry
-                end
-            end
-        end
-    end
+    return Data.find(quran, "text")
 end
 
 -- ND-28 per-translation packages: text_<slug>-vN.sqlite next to the base
@@ -63,7 +44,7 @@ end
 function M.findTranslationDbs(quran)
     local lfs = require("libs/libkoreader-lfs")
     local best = {}
-    for _i, dir in ipairs(searchDirs(quran)) do
+    for _i, dir in ipairs(Data.dirs(quran)) do
         if lfs.attributes(dir, "mode") == "directory" then
             for entry in lfs.dir(dir) do
                 local name, ver = entry:match("^(text_[%w_]+)%-v(%d+)%.sqlite$")
@@ -81,25 +62,10 @@ end
 
 -- Open one package read-only, gated on meta.schema_version (no caching).
 local function openGated(path)
-    local ok, SQ3 = pcall(require, "lua-ljsqlite3/init")
-    if not ok then
-        return nil, _("SQLite support not available in this KOReader build.")
-    end
-    local open_ok, conn = pcall(SQ3.open, path, "ro")
-    if not open_ok or not conn then
-        return nil, _("Could not open the Quran text database.")
-    end
-    local ver_ok, ver = pcall(function()
-        local stmt = conn:prepare("SELECT value FROM meta WHERE key='schema_version'")
-        local row = stmt:step()
-        stmt:close()
-        return row and tostring(row[1])
-    end)
-    if not ver_ok or ver ~= M.SCHEMA_VERSION then
-        pcall(function() conn:close() end)
-        return nil, _("Quran text database has an unsupported format. Update the plugin or the data package.")
-    end
-    return conn
+    return Data.open(path, M.SCHEMA_VERSION, {
+        cannot = _("Could not open the Quran text database."),
+        unsupported = _("Quran text database has an unsupported format. Update the plugin or the data package."),
+    })
 end
 
 -- Open (and cache) the base package. Returns conn or nil, err.
@@ -149,16 +115,22 @@ function M.auxConns(quran)
     return conns
 end
 
--- Drop every cached connection (called by the asset manager after a
--- translation/text package install or uninstall, so the next query
--- re-scans without a restart).
+-- Forget every connection and path found (the data layer calls this
+-- after a package is installed, updated or removed, and closes the
+-- connections itself), so the next query finds the files anew.
+function M.forgetData()
+    M._conn, M._db_path = nil, nil
+    M._aux = nil
+end
+Data.watch(M)
+
+-- Close and forget this module's connections.
 function M.invalidate()
     if M._conn then pcall(function() M._conn:close() end) end
-    M._conn, M._db_path = nil, nil
     if M._aux then
         for _i, c in ipairs(M._aux.conns) do pcall(function() c:close() end) end
     end
-    M._aux = nil
+    M.forgetData()
 end
 
 local function rows(conn, sql, bind)
@@ -338,6 +310,23 @@ function M.applyRoster(all, off, order)
     return out
 end
 
+-- Off for a reader who never saved a roster: the English Al-Mukhtasar,
+-- until its text is whole (the owner, 2026-12-08). A roster the reader
+-- saved is theirs and is kept as it is. Read, never stored: when an entry
+-- goes from here, the translation is on for everyone who never chose.
+M.DEFAULT_OFF = { ["en-mukhtasar"] = true }
+
+--- The set of translations that are off (the translations_off setting):
+--- the reader's saved set, else a copy of the default one (a caller may
+--- change it and save it as the reader's own).
+function M.translationsOff(settings)
+    local off = settings and settings:readSetting("translations_off")
+    if type(off) == "table" then return off end
+    local copy = {}
+    for id, v in pairs(M.DEFAULT_OFF) do copy[id] = v end
+    return copy
+end
+
 --- The user's translation roster for an ayah: base + installed
 -- packages (translationsAll), filtered by the translations_off set and
 -- ordered by translations_order (both plugin settings; owner
@@ -348,7 +337,7 @@ function M.enabledTranslations(quran, conn, surah, ayah)
     -- original sole translation — plain ORDER BY trans_id would
     -- promote en-asad), everything else keeps db order
     return M.applyRoster(M.translationsAll(quran, conn, surah, ayah),
-        s and s:readSetting("translations_off") or nil,
+        M.translationsOff(s),
         s and s:readSetting("translations_order") or { "en-sahih" })
 end
 

@@ -1589,15 +1589,19 @@ do
     eq(asrc28:find('installFlatCore("translations", entry)', 1, true) ~= nil, true,
         "nd28: a translation installs through the shared routine, under its own kind")
     local flat = asrc28:match("local function installFlatCore.-\nend")
-    eq(flat ~= nil and flat:find("recordInstall(kind, entry.name, entry.version)", 1, true) ~= nil, true,
+    local place = asrc28:match("\nfunction M%.placePackage%(kind, entry, from, target%).-\nend\n") or ""
+    eq(flat ~= nil and flat:find("M.installPackage(kind, entry, dataInstallDir())", 1, true) ~= nil
+        and place:find("recordInstall(kind, entry.name, entry.version, target, files)", 1, true) ~= nil, true,
         "nd28: installs recorded under their own kind")
-    local n_inv = 0
-    for _ in asrc28:gmatch("textInvalidate%(browser%)") do
-        n_inv = n_inv + 1
-    end
-    -- 5 = the helper definition + the install call + the uninstall call
-    -- + the two "update all" runs (Content & features, Check for updates)
-    eq(n_inv, 5, "nd28: install, uninstall and both update-all runs drop the text conn cache")
+    -- since 2026-12-11 an install tells the data layer (quran_data.lua),
+    -- which makes every module drop its connections: the routine that puts
+    -- a package in place (each install and both "update all" runs go
+    -- through it) and the two uninstalls of a data or translation package
+    local n_changed = 0
+    for _ in asrc28:gmatch("Data%.changed%(%)") do n_changed = n_changed + 1 end
+    eq(n_changed == 3 and asrc28:find("textInvalidate", 1, true) == nil
+        and place:find("if kind ~= \"dicts\" then Data.changed() end", 1, true) ~= nil, true,
+        "nd28: install, uninstall and both update-all runs drop the text conn cache")
     eq(asrc28:find('_("Ready to use. No restart needed.")', 1, true) ~= nil,
         true, "nd28: no-restart contract on install")
     eq(asrc28:find('text = _("Translations"),\n            mandatory = M.doorLabel(ct),', 1, true) ~= nil, true,
@@ -2733,6 +2737,623 @@ do
         dir = nil, state = "absent" })
     eq(btn_texts(_shown):find("Uninstall", 1, true) ~= nil, false,
         "da6: absent data dialog has no Uninstall")
+end
+
+-- 2026-12-11 (plugin-delivery-safe): package updates made safe. One compare
+-- for every version; one data layer (quran_data.lua) that opens the highest
+-- version of a package and is told after an install; an install unpacked
+-- in a folder of its own, checked, then renamed into place; the two lists
+-- asked apart; the English Al-Mukhtasar off until its text is whole.
+-- First the compare. The old one read two numbers (0.1.1 was not newer
+-- than 0.1.0) and no stage.
+do
+    local cases = {
+        { "0.1.1", "0.1.0", true, "a third number counts" },
+        { "0.1.0", "0.1.1", false },
+        { "1.0", "1.0.0", false, "a missing number is 0" },
+        { "1.0.0", "1.0", false, "a missing number is 0" },
+        { "1.0.1", "1.0", true },
+        { "1.2.3.4", "1.2.3", true, "any count of numbers" },
+        { "1.10", "1.9", true, "numbers, not letters" },
+        -- the test stamps of both forms (9.MMDDN until 2026-12-09)
+        { "9.26120900", "9.12033", true },
+        { "9.26120900", "9.120310", true },
+        { "9.27010100", "9.26123199", true },
+        { "9.26121000", "9.26120999", true },
+        { "9.26120901", "9.26120900", true },
+        { "9.12033", "9.26120900", false },
+        { "1.5", "9.26120900", false },
+        { "9.12320", "9.12319", true },
+        -- stages, as books carry them
+        { "1.0.0b2", "1.0.0b1", true, "a stage counts" },
+        { "1.0.0rc1", "1.0.0b9", true },
+        { "1.0.0", "1.0.0rc1", true, "a release after its stages" },
+        { "1.0.0rc1", "1.0.0", false },
+        { "1.0.0a1", "1.0.0.dev3", true, "a .devN before a stage" },
+        { "1.0.0b2", "1.0.0b2.dev3", true, "a .devN before what it leads to" },
+        { "1.0.1.dev1", "1.0.0", true },
+        { "1.0.0+gabc", "1.0.0", false, "the part after + is not compared" },
+        { "1.0.0b1+g1", "1.0.0a2+g2", true },
+        { "x", "1.0", false, "what is no version is never newer" },
+        { "1.0.0beta1", "1.0.0", false, "an unknown stage is no version" },
+        { "1.0", "x", true, "any version is newer than an unreadable one" },
+        { "1.0", nil, true },
+        { nil, "1.0", false },
+    }
+    for _i, c in ipairs(cases) do
+        eq(QAS.versionNewer(c[1], c[2]), c[3], "compare: " .. tostring(c[1]) .. " over "
+            .. tostring(c[2]) .. (c[4] and (": " .. c[4]) or ""))
+    end
+    eq(QAS.bookVersionNewer("0.1.1", "0.1.0"), true, "compare: a book's version, the same compare")
+    eq(QAS.bookVersionNewer("1.0.0b2", "x"), nil, "compare: for books an unreadable version concludes nothing")
+    local pk = QAS.mergeDictState({ { name = "p", version = "0.1.1" } }, { p = "/d" },
+        { p = { version = "0.1.0" } })
+    eq(pk[1].state, "update", "compare: a package at 0.1.0 has an update to 0.1.1")
+    -- a package's row: both versions where they fit, as a book's row
+    local function row(have, want)
+        return QAS.stateLabel({ state = "update", installed_version = have, entry = { version = want } })
+    end
+    eq(row("9.07261", "9.12033"), "v9.07261 \226\134\146 v9.12033", "row: both versions where they fit")
+    eq(row("9.12033", "9.26120900"), "v9.12033 \226\134\146 v9.26120900", "row: 24 bytes still fit")
+    eq(row("9.26120900", "9.26121000"), "\226\134\146 v9.26121000",
+        "row: the new version alone where both would not fit")
+    eq(QAS.bookVersionLabel("9.26120900", "9.26121000", true), row("9.26120900", "9.26121000"),
+        "row: a package's row says it as a book's row does")
+end
+
+-- The data layer: the highest version of a package, opened through one
+-- door, and every module told when a package changed.
+do
+    local okd, D = pcall(dofile, PLUGIN_DIR .. "/quran_data.lua")
+    eq(okd and type(D) == "table", true, "data: one data layer for the packages")
+    if okd and type(D) == "table" then
+        eq(dofile(PLUGIN_DIR .. "/quran_data.lua") == D, true,
+            "data: one state for the session, however often a module loads it")
+        local best, n = D.highest({ "lane-v1.sqlite", "lane-v3.sqlite", "lane-v2.sqlite",
+            "lane-v10.sqlite.quran-new", "lane-vx.sqlite", "text-v9.sqlite" }, "lane")
+        eq(best, "lane-v3.sqlite", "data: the highest version of a package")
+        eq(n, 3, "data: and its number")
+        eq(D.highest({ "lane-v2.sqlite", "lane-v10.sqlite" }, "lane"), "lane-v10.sqlite",
+            "data: numbers, not letters")
+        eq(D.highest({ "text-v1.sqlite", "text_en_sahih-v5.sqlite" }, "text"), "text-v1.sqlite",
+            "data: a translation package is not the text package")
+        eq(D.highest({}, "lane"), nil, "data: none there")
+    end
+    -- the seven finders: each took the first file its folder listed, so an
+    -- older file left beside a newer one could be the one opened
+    local saved_fs = fake_fs
+    fake_fs = { ["/q7"] = "directory" }
+    for _i, pkg in ipairs({ "text", "lane", "morphology", "connections", "qul", "masaq" }) do
+        fake_fs["/q7/" .. pkg .. "-v1.sqlite"] = "file"
+        fake_fs["/q7/" .. pkg .. "-v2.sqlite"] = "file"
+    end
+    for _i, f in ipairs({
+            { "quran_text.lua", "findDb", "text" },
+            { "quran_roots.lua", "findDb", "lane" },
+            { "quran_roots.lua", "findMorphDb", "morphology" },
+            { "quran_connections.lua", "findDb", "connections" },
+            { "quran_qul.lua", "findDb", "qul" },
+            { "quran_masaq.lua", "findDb", "masaq" },
+            { "quran_masaq.lua", "findMorphDb", "morphology" } }) do
+        eq(dofile(PLUGIN_DIR .. "/" .. f[1])[f[2]]({ path = "/q7" }), "/q7/" .. f[3] .. "-v2.sqlite",
+            "data: " .. f[1] .. " " .. f[2] .. " opens the highest version")
+    end
+    fake_fs = saved_fs
+end
+
+-- Told of a change, every module forgets its connections, its paths and a
+-- remembered absence, and every connection the layer opened is closed.
+-- (A data layer of this block's own: the modules loaded before keep theirs.)
+do
+    local DATA_KEY = "quran.koplugin/quran_data"
+    local keep_data, keep_sq3 = package.loaded[DATA_KEY], package.loaded["lua-ljsqlite3/init"]
+    package.loaded[DATA_KEY] = nil
+    local okd, D = pcall(dofile, PLUGIN_DIR .. "/quran_data.lua")
+    if not (okd and type(D) == "table") then
+        harness.fail("data: the modules are told of a change (no data layer)")
+    else
+        local closed = {}
+        package.loaded["lua-ljsqlite3/init"] = { open = function(path, mode)
+            if path:find("broken", 1, true) then error("cannot open") end
+            local conn = { path = path, mode = mode }
+            function conn.prepare()
+                return { step = function() return { path:find("v99", 1, true) and "99" or "1" } end,
+                         close = function() end }
+            end
+            function conn.close() closed[#closed + 1] = path end
+            return conn
+        end }
+        local words = { cannot = "CANNOT", unsupported = "UNSUPPORTED" }
+        local c1 = D.open("/d/x-v1.sqlite", "1", words)
+        eq(c1 ~= nil and c1.mode, "ro", "data: a package is opened read-only")
+        local c2, e2 = D.open("/d/x-v99.sqlite", "1", words)
+        eq(c2 == nil and e2, "UNSUPPORTED", "data: another schema is refused, in the caller's words")
+        eq(closed[#closed], "/d/x-v99.sqlite", "data: and the refused file is closed")
+        local c3, e3 = D.open("/d/broken-v1.sqlite", "1", words)
+        eq(c3 == nil and e3, "CANNOT", "data: a file that does not open, in the caller's words")
+        local mods = {}
+        for _i, f in ipairs({ "text", "roots", "connections", "qul", "masaq", "marks" }) do
+            mods[f] = dofile(PLUGIN_DIR .. "/quran_" .. f .. ".lua")
+        end
+        mods.text._conn, mods.text._db_path, mods.text._aux = c1, "/d/x-v1.sqlite", { sig = "", conns = {} }
+        mods.roots._conn, mods.roots._morph_conn, mods.roots._pair_ok, mods.roots._totals = c1, c1, true, {}
+        mods.connections._conn, mods.connections._ref_cache = c1, {}
+        mods.qul._conn, mods.qul._db_path = c1, "/d/x-v1.sqlite"
+        mods.masaq._conn, mods.masaq._morph_conn = c1, false     -- false: probed and absent
+        local gen, n_closed = mods.marks._gen, #closed
+        D.changed()
+        eq(#closed > n_closed and closed[#closed] == "/d/x-v1.sqlite", true,
+            "data: told of a change, it closes what it opened")
+        eq(mods.text._conn == nil and mods.text._db_path == nil and mods.text._aux == nil, true,
+            "data: the text module forgets its connections and paths")
+        eq(mods.roots._conn == nil and mods.roots._morph_conn == nil and mods.roots._pair_ok == nil
+            and mods.roots._totals == nil, true, "data: the roots module forgets both and what it learnt from them")
+        eq(mods.connections._conn == nil and mods.connections._ref_cache == nil, true,
+            "data: the connections module forgets its connection and what it read")
+        eq(mods.qul._conn == nil and mods.qul._db_path == nil, true, "data: the qul module forgets its connection")
+        eq(mods.masaq._conn == nil and mods.masaq._morph_conn == nil, true,
+            "data: the MASAQ module forgets that the morphology package was not there")
+        eq(mods.marks._gen, gen + 1, "data: the page marks forget what they found, and an absence of the qul package")
+    end
+    package.loaded[DATA_KEY], package.loaded["lua-ljsqlite3/init"] = keep_data, keep_sq3
+end
+
+-- The unpacking, and an install: downloaded and unpacked in a folder of its
+-- own, checked against its list, then renamed into place; the older files
+-- of a package removed only where the plugin's own record names them.
+-- Driven on a real folder of this run, with a stand-in for KOReader's
+-- archive library (the real one: the block after the text database's),
+-- through a copy of quran_assets.lua with a data layer of its own.
+do
+    if not harness.real_lfs then
+        -- the file system as the shell sees it (the harness's own lfs is a
+        -- stand-in that knows only the paths a check gives it)
+        local function q(p) return "'" .. tostring(p):gsub("'", "'\\''") .. "'" end
+        local function modeOf(p, follow)
+            local h = io.popen((follow and "" or ("test -L " .. q(p) .. " && echo link || "))
+                .. "(test -d " .. q(p) .. " && echo directory || (test -e " .. q(p) .. " && echo file))"
+                .. " 2>/dev/null")
+            local r = h:read("*a"):match("^(%a+)")
+            h:close()
+            return r
+        end
+        local function attributes(follow)
+            return function(p, what)
+                local m = modeOf(p, follow)
+                if not m then return nil end
+                local size = 0
+                if m == "file" then
+                    local f = io.open(p, "rb")
+                    if f then
+                        size = f:seek("end")
+                        f:close()
+                    end
+                end
+                local attr = { mode = m, size = size }
+                if what then return attr[what] end
+                return attr
+            end
+        end
+        harness.real_lfs = {
+            attributes = attributes(true),
+            symlinkattributes = attributes(false),
+            dir = function(p)
+                local names, h = { ".", ".." }, io.popen("ls -1A " .. q(p) .. " 2>/dev/null")
+                for l in h:lines() do names[#names + 1] = l end
+                h:close()
+                local i = 0
+                return function() i = i + 1 return names[i] end
+            end,
+            mkdir = function(p) return os.execute("mkdir " .. q(p) .. " 2>/dev/null") end,
+            rmdir = function(p) return os.execute("rmdir " .. q(p) .. " 2>/dev/null") end,
+        }
+    end
+    local RL = harness.real_lfs
+    local T = harness.tmp("delivery")
+    os.execute("rm -rf '" .. T .. "'; mkdir -p '" .. T .. "'")
+    local DATA_KEY = "quran.koplugin/quran_data"
+    local keep = {
+        lfs_l = package.loaded["libs/libkoreader-lfs"], lfs_p = package.preload["libs/libkoreader-lfs"],
+        ds = package.loaded["datastorage"], arch = package.loaded["ffi/archiver"],
+        dev = package.loaded["device"], sq3 = package.loaded["lua-ljsqlite3/init"],
+        data = package.loaded[DATA_KEY],
+    }
+    package.loaded["libs/libkoreader-lfs"] = RL
+    package.preload["libs/libkoreader-lfs"] = function() return RL end
+    package.loaded["datastorage"] = { getDataDir = function() return T end,
+        getSettingsDir = function() return T .. "/settings" end }
+    package.loaded[DATA_KEY] = nil
+    local QAX = dofile(PLUGIN_DIR .. "/quran_assets.lua")
+    local function write(path, text)
+        local f = assert(io.open(path, "wb"))
+        f:write(text)
+        f:close()
+    end
+    local function read(path)
+        local f = io.open(path, "rb")
+        if not f then return nil end
+        local s = f:read("*a")
+        f:close()
+        return s
+    end
+    local function why(err) return err and (" (" .. tostring(err) .. ")") or "" end
+    -- the stand-in's archive: one "path<TAB>content" a line; a path with
+    -- "!fail" in it cannot be extracted (a damaged entry)
+    local function archive(path, entries)
+        local lines = {}
+        for _i, e in ipairs(entries) do lines[#lines + 1] = e[1] .. "\t" .. (e[2] or "") end
+        write(path, table.concat(lines, "\n") .. "\n")
+    end
+    local log = {}
+    local Reader = {}
+    Reader.__index = Reader
+    function Reader.new() return setmetatable({ entries = {} }, Reader) end
+    function Reader:open(path)
+        local f = io.open(path, "rb")
+        if not f then
+            self.err = "cannot open"
+            return false
+        end
+        for line in f:lines() do
+            local p, c = line:match("^([^\t]*)\t(.*)$")
+            if p then
+                self.entries[#self.entries + 1] = { path = p, content = c,
+                    mode = p:sub(-1) == "/" and "directory" or "file" }
+            end
+        end
+        f:close()
+        return true
+    end
+    function Reader:iterate()
+        local i = 0
+        return function() i = i + 1 return self.entries[i] end
+    end
+    function Reader:extractToPath(path, dest)
+        log[#log + 1] = path
+        if path:find("!fail", 1, true) then
+            self.err = "damaged entry"
+            return false
+        end
+        for _i, e in ipairs(self.entries) do
+            if e.path == path then
+                if e.mode == "directory" then
+                    os.execute("mkdir -p '" .. dest .. "'")
+                else
+                    os.execute("mkdir -p '" .. dest:match("^(.*)/[^/]*$") .. "'")
+                    write(dest, e.content)
+                end
+                return true
+            end
+        end
+        self.err = "no such entry"
+        return false
+    end
+    function Reader.close() end
+    local standIn = { Reader = Reader }
+    package.loaded["ffi/archiver"] = standIn
+    package.loaded["device"] = { screen = {} }      -- a KOReader without Device:unpackArchive
+
+    if type(QAX.unpackArchive) ~= "function" then
+        harness.fail("unpack: the unpacking can be reached by the checks (M.unpackArchive)")
+    else
+        archive(T .. "/a1.arc", { { "pkg/", "" }, { "pkg/a.txt", "AAA" }, { "pkg/b.txt", "BB" } })
+        local ok1, err1 = QAX.unpackArchive(T .. "/a1.arc", T .. "/u1", true)
+        eq(ok1, true, "unpack: without Device:unpackArchive the plugin unpacks itself" .. why(err1))
+        eq(read(T .. "/u1/a.txt") == "AAA" and read(T .. "/u1/b.txt") == "BB", true,
+            "unpack: the files land without the archive's root folder")
+        eq(read(T .. "/a1.arc"), nil, "unpack: the archive is removed after a good unpacking")
+        archive(T .. "/a2.arc", { { "pkg/c.txt", "C" }, { "pkg/!fail", "x" } })
+        local ok2, err2 = QAX.unpackArchive(T .. "/a2.arc", T .. "/u2", true)
+        eq(ok2 == false and tostring(err2):find("Extracting the archive failed", 1, true) ~= nil
+            and tostring(err2):find("damaged entry", 1, true) ~= nil, true,
+            "unpack: a damaged archive is said, with the library's reason")
+        eq(read(T .. "/a2.arc") ~= nil, true, "unpack: and it is left for the install to remove")
+        package.loaded["ffi/archiver"] = {}
+        local ok3, err3 = QAX.unpackArchive(T .. "/a2.arc", T .. "/u3", true)
+        eq(ok3 == false and tostring(err3):find("no archive support", 1, true) ~= nil, true,
+            "unpack: a KOReader without the archive library says so")
+        package.loaded["ffi/archiver"] = standIn
+        -- a KOReader that has Device:unpackArchive (an older one): it is used
+        local called
+        package.loaded["device"] = { unpackArchive = function(_self, a, b, c)
+            called = { a, b, c }
+            return true
+        end }
+        local n_log = #log
+        eq(QAX.unpackArchive(T .. "/a2.arc", T .. "/u4", true), true,
+            "unpack: where KOReader has its own unpacking, the plugin uses it")
+        eq(called and called[1] == T .. "/a2.arc" and called[2] == T .. "/u4" and called[3] == true, true,
+            "unpack: with the archive, the folder and the root to strip")
+        eq(#log, n_log, "unpack: and does not unpack itself")
+        package.loaded["device"] = { screen = {} }
+    end
+
+    if type(QAX.installPackage) ~= "function" then
+        harness.fail("install: a package goes in through one routine (M.installPackage)")
+    else
+        local OD = dofile(PLUGIN_DIR .. "/quran_data.lua")
+        local Q = T .. "/data/quran"
+        local store = require("luasettings"):open(T .. "/settings/quran_assets.lua")
+        local function rec() return (store:readSetting("data") or {}).quran_test end
+        local function from(path)     -- a download: a copy of a file of this run
+            return function(_entry, dest)
+                local s = read(path)
+                if not s then return nil, "not there" end
+                write(dest, s)
+                return true
+            end
+        end
+        local function entry(version, file, size)
+            return { name = "quran_test", version = version, filename = "quran_test_v.zip",
+                files = { { name = file, size = size } } }
+        end
+        archive(T .. "/p1.arc", { { "quran_test/test-v1.sqlite", "ONE" } })
+        local g0 = OD.generation
+        local ok, err = QAX.installPackage("data", entry("1.0", "test-v1.sqlite", 3), Q, from(T .. "/p1.arc"))
+        eq(ok, true, "install: a package goes in" .. why(err))
+        eq(read(Q .. "/test-v1.sqlite"), "ONE", "install: its file is in its place")
+        eq(OD.generation, g0 + 1, "install: and the modules that read the data are told")
+        eq(RL.attributes(T .. "/data/.quran-install", "mode"), nil, "install: the folder it was unpacked in is gone")
+        local r = rec()
+        eq(r and r.version == "1.0" and r.dir == Q and r.files and r.files[1].name == "test-v1.sqlite"
+            and r.files[1].size == 3, true, "install: recorded with its version, its folder and its files")
+        archive(T .. "/p2.arc", { { "quran_test/test-v2.sqlite", "TWO!" } })
+        ok = QAX.installPackage("data", entry("2.0", "test-v2.sqlite", 4), Q, from(T .. "/p2.arc"))
+        eq(ok and read(Q .. "/test-v2.sqlite"), "TWO!", "install: an update goes in")
+        eq(read(Q .. "/test-v1.sqlite"), nil, "install: the older file the plugin put there is removed")
+        write(Q .. "/test-v0.sqlite", "HAND")
+        archive(T .. "/p3.arc", { { "quran_test/test-v3.sqlite", "THREE" } })
+        ok = QAX.installPackage("data", entry("3.0", "test-v3.sqlite", 5), Q, from(T .. "/p3.arc"))
+        eq(ok and read(Q .. "/test-v0.sqlite") == "HAND" and read(Q .. "/test-v2.sqlite") == nil, true,
+            "install: a file put there by hand is never removed; the recorded one is")
+        write(Q .. "/test-v3.sqlite", "CHANGED BY HAND")
+        archive(T .. "/p4.arc", { { "quran_test/test-v4.sqlite", "FOUR" } })
+        ok = QAX.installPackage("data", entry("4.0", "test-v4.sqlite", 4), Q, from(T .. "/p4.arc"))
+        eq(ok and read(Q .. "/test-v3.sqlite"), "CHANGED BY HAND",
+            "install: a recorded file put over by hand since is no longer the plugin's, and stays")
+        archive(T .. "/p5.arc", { { "quran_test/test-v4.sqlite", "FOUR, NEW" } })
+        ok = QAX.installPackage("data", entry("4.1", "test-v4.sqlite", 9), Q, from(T .. "/p5.arc"))
+        eq(ok and read(Q .. "/test-v4.sqlite"), "FOUR, NEW", "install: a file of the same name is replaced")
+        eq(RL.attributes(Q .. "/test-v4.sqlite.quran-new", "mode"), nil, "install: no file stays under its passing name")
+        -- what fails leaves everything as it was
+        archive(T .. "/p6.arc", { { "quran_test/test-v5.sqlite", "SHORT" } })
+        ok, err = QAX.installPackage("data", entry("5.0", "test-v5.sqlite", 99), Q, from(T .. "/p6.arc"))
+        eq(ok == nil and err, "The package is not whole.\ntest-v5.sqlite",
+            "install: a file of another size than its list says is refused")
+        eq(read(Q .. "/test-v5.sqlite") == nil and read(Q .. "/test-v4.sqlite") == "FOUR, NEW"
+            and rec().version == "4.1", true, "install: and nothing changes, its record neither")
+        ok, err = QAX.installPackage("data", entry("5.0", "test-v5.sqlite", 5), Q, from(T .. "/none.arc"))
+        eq(ok == nil and err, "not there", "install: a download that fails is said")
+        archive(T .. "/p7.arc", { { "quran_test/test-v5.sqlite", "x" }, { "quran_test/!fail", "x" } })
+        ok, err = QAX.installPackage("data", entry("5.0", "test-v5.sqlite", 1), Q, from(T .. "/p7.arc"))
+        eq(ok == nil and tostring(err):find("Extracting the archive failed", 1, true) ~= nil
+            and read(Q .. "/test-v5.sqlite") == nil, true, "install: an archive that does not unpack changes nothing")
+        archive(T .. "/p8.arc", { { "quran_test/sub/x.sqlite", "x" } })
+        ok, err = QAX.installPackage("data", entry("5.0", "x.sqlite", 1), Q, from(T .. "/p8.arc"))
+        eq(ok == nil and err, "The package holds a folder:\nsub", "install: a package with a folder in it is refused")
+        eq(RL.attributes(T .. "/data/.quran-install", "mode"), nil, "install: after a failure too, its folder is gone")
+        write(T .. "/not-a-folder", "x")
+        archive(T .. "/p9.arc", { { "quran_test/test-v5.sqlite", "x" } })
+        ok, err = QAX.installPackage("data", entry("5.0", "test-v5.sqlite", 1), T .. "/not-a-folder",
+            from(T .. "/p9.arc"))
+        eq(ok == nil and tostring(err):find("Cannot write to:", 1, true) == 1, true,
+            "install: a place that cannot be written is said")
+        -- a dictionary: KOReader's offset cache of its old index goes; the
+        -- data modules are not told (KOReader reads dictionaries at its start)
+        local Dd = T .. "/data/dict/quran_d"
+        os.execute("mkdir -p '" .. Dd .. "'")
+        write(Dd .. "/quran_d.idx.oft", "old cache")
+        write(Dd .. "/other.idx.oft", "another dictionary's cache")
+        archive(T .. "/d1.arc", { { "quran_d/quran_d.ifo", "I" }, { "quran_d/quran_d.idx", "X" } })
+        local g1 = OD.generation
+        ok = QAX.installPackage("dicts", { name = "quran_d", version = "1.0", filename = "quran_d.zip",
+            files = { { name = "quran_d.ifo", size = 1 }, { name = "quran_d.idx", size = 1 } } }, Dd,
+            from(T .. "/d1.arc"))
+        eq(ok and read(Dd .. "/quran_d.ifo") == "I" and read(Dd .. "/quran_d.idx") == "X", true,
+            "install: a dictionary goes in")
+        eq(read(Dd .. "/quran_d.idx.oft"), nil, "install: the offset cache of its old index is removed")
+        eq(read(Dd .. "/other.idx.oft"), "another dictionary's cache", "install: another dictionary's cache stays")
+        eq(OD.generation, g1, "install: a dictionary does not touch the data modules")
+        local drec = (store:readSetting("dicts") or {}).quran_d
+        eq(drec and drec.dir == Dd and #drec.files == 2, true, "install: recorded under its kind, with its folder")
+        local by_hand = read(PLUGIN_DIR .. "/quran_assets.lua")
+            :match("\nfunction M%.checkByHand%(browser%).-\nend\n") or ""
+        eq(by_hand:find("recordInstall(k.key, it.entry.name, it.entry.version)", 1, true) ~= nil, true,
+            "install: a package found to be the current build by hand is recorded without its files (they stay the reader's)")
+
+        -- a package in use is updated: the module reads the new one at its
+        -- next query, without a restart (a stand-in for sqlite: a connection
+        -- reads the file's text; the real one in the block after the text
+        -- database's)
+        package.loaded["lua-ljsqlite3/init"] = { open = function(path)
+            local conn = { body = read(path), closed = false }
+            function conn:prepare()
+                if self.closed then error("misuse: object is closed") end
+                return { step = function() return { "1" } end, close = function() end }
+            end
+            function conn:close() self.closed = true end
+            return conn
+        end }
+        local qx = { path = T .. "/plugin" }
+        local QCx = dofile(PLUGIN_DIR .. "/quran_connections.lua")
+        local function centry(v, size)
+            return { name = "quran_connections", version = v, filename = "quran_connections_test.zip",
+                files = { { name = "connections-v1.sqlite", size = size } } }
+        end
+        archive(T .. "/c1.arc", { { "quran_connections/connections-v1.sqlite", "first" } })
+        ok = QAX.installPackage("data", centry("1", 5), Q, from(T .. "/c1.arc"))
+        local cx1 = QCx.ensureDb(qx)
+        eq(ok and cx1 and cx1.body, "first", "in use: the module reads the package")
+        archive(T .. "/c2.arc", { { "quran_connections/connections-v1.sqlite", "second" } })
+        ok = QAX.installPackage("data", centry("2", 6), Q, from(T .. "/c2.arc"))
+        local cx2 = QCx.ensureDb(qx)
+        eq(ok and cx2 and cx2.body, "second",
+            "in use: updated under the same name, the module reads the new one without a restart")
+        eq(cx1 and cx1.closed, true, "in use: the connection to the old one is closed")
+        local QMx = dofile(PLUGIN_DIR .. "/quran_masaq.lua")
+        eq(QMx.morphConn(qx), nil, "absent: without the morphology package the MASAQ view goes without it")
+        archive(T .. "/m1.arc", { { "quran_morphology/morphology-v1.sqlite", "morph" } })
+        ok = QAX.installPackage("data", { name = "quran_morphology", version = "1", filename = "m.zip",
+            files = { { name = "morphology-v1.sqlite", size = 5 } } }, Q, from(T .. "/m1.arc"))
+        local mc = QMx.morphConn(qx)
+        eq(ok and mc and mc.body, "morph", "absent: installed, it is found without a restart")
+    end
+    package.loaded["libs/libkoreader-lfs"] = keep.lfs_l
+    package.preload["libs/libkoreader-lfs"] = keep.lfs_p
+    package.loaded["datastorage"] = keep.ds
+    package.loaded["ffi/archiver"] = keep.arch
+    package.loaded["device"] = keep.dev
+    package.loaded["lua-ljsqlite3/init"] = keep.sq3
+    package.loaded[DATA_KEY] = keep.data
+    os.execute("rm -rf '" .. T .. "'")
+end
+
+-- The two lists are asked apart: one that does not load leaves the other
+-- (the package list failed, and the check did not ask for the book list).
+-- A settings folder of its own (the kept lists stay as they were) and a
+-- file system with nothing on it.
+do
+    local keep = { fetch = QAS.fetchJSON, inv = QAS.bookInventory, rp = UIM.forceRePaint,
+        nm = package.loaded["ui/network/manager"], tr = package.loaded["ui/trapper"],
+        bd = package.loaded["ui/widget/buttondialog"], im = package.loaded["ui/widget/infomessage"],
+        ds = package.loaded["datastorage"], lfs = package.loaded["libs/libkoreader-lfs"], lists = {} }
+    local LIST_FIELDS = { "_manifest", "_manifest_at", "_manifest_tried", "_catalog", "_catalog_at",
+        "_catalog_tried", "_content_updates" }
+    for _i, k in ipairs(LIST_FIELDS) do keep.lists[k] = QAS[k] end
+    local settings_dir = harness.tmp("lists-settings")
+    package.loaded["datastorage"] = { getDataDir = function() return settings_dir .. "/data" end,
+        getSettingsDir = function() return settings_dir end }
+    package.loaded["libs/libkoreader-lfs"] = { attributes = function() return nil end,
+        dir = function() return function() return nil end end }
+    package.loaded["ui/network/manager"] = { runWhenConnected = function(_, cb) cb() end,
+        isConnected = function() return true end }
+    package.loaded["ui/trapper"] = { wrap = function(_, fn) return fn() end }
+    package.loaded["ui/widget/buttondialog"] = { new = function(_, o) return o end }
+    package.loaded["ui/widget/infomessage"] = { new = function(_, o) return o end }
+    UIM.forceRePaint = function() end
+    QAS.bookInventory = function() return {} end
+    local asked, answer = {}, {}
+    QAS.fetchJSON = function(url)
+        local name = url:match("[^/]+$")
+        asked[#asked + 1] = name
+        local a = answer[name]
+        if a.err then return nil, a.err end
+        return a.data
+    end
+    local function ask(what, fn, dicts, catalog)
+        asked, answer = {}, { ["dicts.json"] = dicts, ["catalog.json"] = catalog }
+        _shown = nil
+        local ok, err = pcall(fn, { quran = { path = PLUGIN_DIR } })
+        if not ok then harness.fail(what .. ": raised " .. tostring(err)) end
+        return _shown or {}
+    end
+    local CAT, MAN = { variants = {} }, { dicts = {}, data = {}, translations = {} }
+    local NO_NET = QAS.netError("connection refused")
+    QAS.forgetLists()
+    local w = ask("lists", QAS.checkForUpdates, { err = NO_NET }, { data = CAT })
+    eq(table.concat(asked, ","), "dicts.json,catalog.json",
+        "lists: the book list is asked when the package list did not load")
+    eq(QAS._catalog, CAT, "lists: and kept")
+    eq((w.title or ""):find("The package list did not load.\nNo connection to the server.", 1, true) ~= nil
+        and (w.title or ""):find("Books: none in your books folder.", 1, true) ~= nil, true,
+        "lists: the window says which list did not load, and what the other one says")
+    for line in ((w.title or "") .. "\n"):gmatch("(.-)\n") do
+        eq(#line <= 41, true, "lists: a line keeps its line in the window (" .. #line .. ": " .. line .. ")")
+    end
+    QAS.forgetLists()
+    w = ask("lists", QAS.checkForUpdates, { data = MAN }, { err = NO_NET })
+    eq(QAS._manifest == MAN and (w.title or ""):find("Dictionaries and data: none installed.", 1, true) ~= nil, true,
+        "lists: a package list that loads is used when the book list does not")
+    w = ask("lists", QAS.checkForUpdates, { err = QAS.CANCELLED }, { data = CAT })
+    eq(table.concat(asked, ",") .. "|" .. tostring(w.text), "dicts.json|Stopped.",
+        "lists: the reader's stop ends both, and says so")
+    w = ask("lists", QAS.checkForUpdates, { err = NO_NET }, { err = NO_NET })
+    eq((w.text or ""):find("Could not fetch the catalog:", 1, true), 1, "lists: when neither loads, a note says so")
+    QAS.forgetLists()
+    local CAT2, MAN2 = { variants = { { filename = "x.epub" } } }, { dicts = {} }
+    w = ask("refresh", QAS.refreshLists, { err = NO_NET }, { data = CAT2 })
+    eq(QAS._catalog, CAT2, "refresh: the book list is renewed when the package list does not load")
+    eq(w.text, "The package list did not load:\n" .. NO_NET, "refresh: the note says which list did not load")
+    for line in ((w.text or "") .. "\n"):gmatch("(.-)\n") do
+        eq(#line <= 31, true, "refresh: a line keeps its line in a notice (" .. #line .. ": " .. line .. ")")
+    end
+    w = ask("refresh", QAS.refreshLists, { data = MAN2 }, { err = NO_NET })
+    eq(QAS._manifest == MAN2 and w.text == "The book list did not load:\n" .. NO_NET, true,
+        "refresh: and the other way round")
+    w = ask("refresh", QAS.refreshLists, { data = MAN }, { data = CAT })
+    eq(w.text, "Catalogs refreshed.", "refresh: both loaded")
+    QAS.fetchJSON, QAS.bookInventory, UIM.forceRePaint = keep.fetch, keep.inv, keep.rp
+    for _i, k in ipairs(LIST_FIELDS) do QAS[k] = keep.lists[k] end
+    package.loaded["ui/network/manager"], package.loaded["ui/trapper"] = keep.nm, keep.tr
+    package.loaded["ui/widget/buttondialog"], package.loaded["ui/widget/infomessage"] = keep.bd, keep.im
+    package.loaded["datastorage"], package.loaded["libs/libkoreader-lfs"] = keep.ds, keep.lfs
+end
+
+-- The English Al-Mukhtasar is off for a reader who never saved a roster,
+-- until its text is whole (the owner, 2026-12-08); a saved roster stays as
+-- it is. Read, never stored, until the reader changes a row.
+do
+    local QTm = dofile(PLUGIN_DIR .. "/quran_text.lua")
+    local function settings(saved)
+        local s = { _d = { translations_off = saved } }
+        function s:readSetting(k) return self._d[k] end
+        function s:saveSetting(k, v) self._d[k] = v end
+        function s.flush() end
+        return s
+    end
+    local all = { { trans_id = "en-sahih", name = "Saheeh International" },
+        { trans_id = "en-mukhtasar", name = "Al-Mukhtasar (tafsir)" },
+        { trans_id = "en-khattab", name = "Dr. Mustafa Khattab (The Clear Quran)" } }
+    if type(QTm.translationsOff) ~= "function" then
+        harness.fail("mukhtasar: the roster has a default (quran_text.translationsOff)")
+    else
+        local off = QTm.translationsOff(nil)
+        local n = 0
+        for _k in pairs(off) do n = n + 1 end
+        eq(off["en-mukhtasar"] == true and n == 1, true, "mukhtasar: off by default, and nothing else")
+        off["en-sahih"] = true
+        eq(QTm.translationsOff(settings(nil))["en-sahih"], nil, "mukhtasar: the default is handed out as a copy")
+        eq(next(QTm.translationsOff(settings({}))), nil, "mukhtasar: a saved roster stays as it is (here: all on)")
+        local saved = { ["en-sahih"] = true }
+        eq(QTm.translationsOff(settings(saved)), saved, "mukhtasar: a reader's saved set is theirs")
+        local shown = QTm.applyRoster(all, QTm.translationsOff(settings(nil)), nil)
+        eq(#shown == 2 and shown[1].trans_id == "en-sahih" and shown[2].trans_id == "en-khattab", true,
+            "mukhtasar: the reading windows go without it")
+    end
+    -- the settings screen shows it off and stores nothing until a row changes
+    local QM7 = assert(loadstring("local _ = function(s) return s end\nlocal Quran = {}\n"
+        .. extract("function Quran:_translationMenuItems()", "--- Fetch one dictionary definition headlessly")
+        .. "\nreturn Quran"))()
+    QTm.ensureDb = function() return {} end
+    QTm.allTranslationsMerged = function() return all end
+    local st = settings(nil)
+    local items = QM7._translationMenuItems({ settings = st, _textModule = function() return QTm end })
+    local function row(name)
+        for _i, it in ipairs(items) do
+            if it.text == name then return it end
+        end
+    end
+    eq(row("Al-Mukhtasar (tafsir)").checked_func(), false, "mukhtasar: the settings screen shows it off")
+    eq(row("Saheeh International").checked_func(), true, "mukhtasar: and the others on")
+    eq(st._d.translations_off, nil, "mukhtasar: showing it stores nothing")
+    row("Al-Mukhtasar (tafsir)").callback()
+    eq(row("Al-Mukhtasar (tafsir)").checked_func() and next(st._d.translations_off) == nil, true,
+        "mukhtasar: a reader who turns it on has it on, saved as theirs")
+    row("Saheeh International").callback()
+    eq(st._d.translations_off["en-sahih"] == true and row("Al-Mukhtasar (tafsir)").checked_func(), true,
+        "mukhtasar: and it stays on when they change another row")
+    local sorted
+    local keep_sw = package.loaded["ui/widget/sortwidget"]
+    package.loaded["ui/widget/sortwidget"] = { new = function(_, spec)
+        sorted = spec
+        return spec
+    end }
+    QM7._showTranslationOrder({ settings = settings(nil), _textModule = function() return QTm end }, all)
+    package.loaded["ui/widget/sortwidget"] = keep_sw
+    local names = {}
+    for _i, it in ipairs(sorted and sorted.item_table or {}) do names[#names + 1] = it.text end
+    eq(table.concat(names, "|"), "Saheeh International|Dr. Mustafa Khattab (The Clear Quran)",
+        "mukhtasar: the order screen lists the translations that are on")
 end
 
 -- D-R3-6 plumbing: a screen can opt into two-line rows; navigateBack
@@ -5958,7 +6579,12 @@ if have_text and sq3_ok then
     local en28 = QTX.enabledTranslations(mq28, bconn, 1, 6)
     eq(en28[1].trans_id, "en-sahih",
         "nd28-db: default order still leads with Saheeh")
-    eq(#en28, 8, "nd28-db: enabled roster spans installed packages")
+    -- 8 less the English Al-Mukhtasar, off by default since 2026-12-11
+    local zz_in = false
+    for _i, t in ipairs(en28) do
+        if t.trans_id == "zz-qultest" then zz_in = true end
+    end
+    eq(#en28 == 7 and zz_in, true, "nd28-db: enabled roster spans installed packages")
     local zzhit = false
     for _i, h in ipairs(QTX.searchTranslationAll(mq28, bconn, "zanzibar", 20)) do
         if h.trans_id == "zz-qultest" then zzhit = true end
@@ -6001,6 +6627,160 @@ if have_text and sq3_ok then
     os.remove(bad_path)
 else
     harness.skip("text-db tests (staged extract or sqlite binding unavailable)")
+end
+
+-- 2026-12-11 (plugin-delivery-safe): an update while a package is in use,
+-- with KOReader's own archive library and real sqlite files: zips made
+-- here as the packages are (their files under "<name>/"), unpacked by the
+-- plugin's own unpacking (as on a KOReader without Device:unpackArchive),
+-- the package files opened by sqlite through the modules. Skipped without
+-- KOReader's libraries (the runner's LuaJIT has none); the same with
+-- stand-ins runs everywhere (the block after DA-6's). The zips are not
+-- made with the library's own writer: it gives each file the mode 644
+-- read as a decimal number (no octal numbers in Lua), and the unpacked
+-- file cannot be read.
+do
+    local lib
+    for _i, name in ipairs({ "/libs/libarchive.13.dylib", "/libs/libarchive.so.13" }) do
+        if not lib and exists(KO_DIR .. name) then lib = KO_DIR .. name end
+    end
+    local keep_arch = package.loaded["ffi/archiver"]
+    local Arc
+    if lib and sq3_ok then
+        local keep_loadlib = ffi.loadlib
+        ffi.loadlib = function(name, ...)
+            if name == "archive" then return ffi.load(lib) end
+            return keep_loadlib(name, ...)
+        end
+        package.loaded["ffi/archiver"] = nil
+        local okA, A = pcall(require, "ffi/archiver")
+        ffi.loadlib = keep_loadlib
+        Arc = okA and type(A) == "table" and A.Reader and A or nil
+        -- held for the whole run: the library must stay loaded until the
+        -- last of its objects is collected
+        harness.archiver = Arc
+        if not Arc then
+            harness.skip("delivery-real: KOReader's archive library did not load (" .. tostring(A) .. ")")
+        end
+    else
+        harness.skip("delivery-real: an update in use with real files (KOReader's archive library or sqlite missing)")
+    end
+    if Arc then
+        local T = harness.tmp("delivery-real")
+        os.execute("rm -rf '" .. T .. "'; mkdir -p '" .. T .. "'")
+        local SQ3 = require("lua-ljsqlite3/init")
+        local bit = require("bit")
+        local DATA_KEY = "quran.koplugin/quran_data"
+        local keep = { data = package.loaded[DATA_KEY], dev = package.loaded["device"],
+            lfs_l = package.loaded["libs/libkoreader-lfs"], lfs_p = package.preload["libs/libkoreader-lfs"],
+            ds = package.loaded["datastorage"] }
+        package.loaded[DATA_KEY] = nil       -- a data layer of this block's own
+        package.loaded["ffi/archiver"] = Arc
+        package.loaded["device"] = { screen = {} }
+        package.loaded["libs/libkoreader-lfs"] = harness.real_lfs
+        package.preload["libs/libkoreader-lfs"] = function() return harness.real_lfs end
+        package.loaded["datastorage"] = { getDataDir = function() return T end,
+            getSettingsDir = function() return T .. "/settings" end }
+        local QAX = dofile(PLUGIN_DIR .. "/quran_assets.lua")
+        -- a package file: the schema, and `rows` rows; its bytes
+        local function db(name, rows)
+            local path = T .. "/" .. name
+            local c = SQ3.open(path)
+            c:exec("CREATE TABLE meta (key TEXT, value TEXT); INSERT INTO meta VALUES ('schema_version', '1');"
+                .. " CREATE TABLE item (n INTEGER);")
+            for i = 1, rows do c:exec("INSERT INTO item VALUES (" .. i .. ");") end
+            c:close()
+            local f = io.open(path, "rb")
+            local bytes = f:read("*a")
+            f:close()
+            os.remove(path)
+            return bytes
+        end
+        -- a package as the channel has it: a zip (stored, mode 0644), its
+        -- one file under "<name>/"
+        local function le(v, n)
+            local b = {}
+            for i = 0, n - 1 do b[#b + 1] = string.char(bit.band(bit.rshift(v, 8 * i), 0xFF)) end
+            return table.concat(b)
+        end
+        local function crc32(s)
+            local c = 0xFFFFFFFF
+            for i = 1, #s do
+                c = bit.bxor(c, s:byte(i))
+                for _k = 1, 8 do
+                    c = bit.band(c, 1) ~= 0 and bit.bxor(bit.rshift(c, 1), 0xEDB88320) or bit.rshift(c, 1)
+                end
+            end
+            return bit.bxor(c, 0xFFFFFFFF)
+        end
+        local function pkg(name, file, bytes)
+            local path, crc = name .. "/" .. file, crc32(bytes)
+            local sizes = le(crc, 4) .. le(#bytes, 4) .. le(#bytes, 4) .. le(#path, 2)
+            local head = le(0x04034b50, 4) .. le(20, 2) .. le(0, 4) .. le(0, 2) .. le(0x21, 2) .. sizes
+                .. le(0, 2) .. path
+            local central = le(0x02014b50, 4) .. le(0x0314, 2) .. le(20, 2) .. le(0, 4) .. le(0, 2)
+                .. le(0x21, 2) .. sizes .. le(0, 6) .. le(0, 2) .. le(0x81A40000, 4) .. le(0, 4) .. path
+            local f = io.open(T .. "/" .. name .. ".zip", "wb")
+            f:write(head, bytes, central, le(0x06054b50, 4), le(0, 4), le(1, 2), le(1, 2),
+                le(#central, 4), le(#head + #bytes, 4), le(0, 2))
+            f:close()
+            return { name = name, version = tostring(#bytes), filename = name .. ".zip",
+                files = { { name = file, size = #bytes } } }
+        end
+        local function from(e)     -- the download: the zip moved into place
+            return function(_entry, dest)
+                if os.rename(T .. "/" .. e.filename, dest) then return true end
+                return nil, "not there"
+            end
+        end
+        local function rows(conn)
+            local stmt = conn:prepare("SELECT count(*) FROM item")
+            local r = stmt:step()
+            stmt:close()
+            return r and tonumber(r[1])
+        end
+        local function why(err) return err and (" (" .. tostring(err) .. ")") or "" end
+        local Q, qx = T .. "/data/quran", { path = T .. "/plugin" }
+        if type(QAX.installPackage) ~= "function" then
+            harness.fail("delivery-real: a package goes in through one routine (M.installPackage)")
+        else
+            local QCX = dofile(PLUGIN_DIR .. "/quran_connections.lua")
+            local e1 = pkg("quran_connections", "connections-v1.sqlite", db("c1.sqlite", 1))
+            local ok, err = QAX.installPackage("data", e1, Q, from(e1))
+            eq(ok, true, "delivery-real: a package zip goes in" .. why(err))
+            local c1 = QCX.ensureDb(qx)
+            eq(c1 and rows(c1), 1, "delivery-real: the connections module reads it (1 row)")
+            local e2 = pkg("quran_connections", "connections-v1.sqlite", db("c2.sqlite", 2))
+            ok, err = QAX.installPackage("data", e2, Q, from(e2))
+            local c2 = QCX.ensureDb(qx)
+            eq(ok and c2 and rows(c2), 2,
+                "delivery-real: updated in use, under the same name: the module reads the new one, no restart"
+                    .. why(err))
+            eq(c1 and (pcall(rows, c1)), false, "delivery-real: the connection to the old file is closed")
+            local f = io.open(T .. "/broken.zip", "wb")
+            f:write("not an archive")
+            f:close()
+            ok, err = QAX.installPackage("data", { name = "quran_connections", version = "9",
+                filename = "broken.zip", files = e2.files }, Q, from({ filename = "broken.zip" }))
+            eq(ok == nil and tostring(err):find("Extracting the archive failed", 1, true) ~= nil, true,
+                "delivery-real: what the library cannot unpack is refused")
+            local c3 = QCX.ensureDb(qx)
+            eq(c3 and rows(c3), 2, "delivery-real: and the installed package stays as it was")
+            local QMX = dofile(PLUGIN_DIR .. "/quran_masaq.lua")
+            eq(QMX.morphConn(qx), nil, "delivery-real: without the morphology package the MASAQ view goes without it")
+            local e3 = pkg("quran_morphology", "morphology-v1.sqlite", db("m.sqlite", 3))
+            ok, err = QAX.installPackage("data", e3, Q, from(e3))
+            local mc = QMX.morphConn(qx)
+            eq(ok and mc and rows(mc), 3, "delivery-real: installed, it is found with no restart" .. why(err))
+            dofile(PLUGIN_DIR .. "/quran_data.lua").changed()      -- closes what this block opened
+        end
+        package.loaded[DATA_KEY], package.loaded["device"] = keep.data, keep.dev
+        package.loaded["libs/libkoreader-lfs"] = keep.lfs_l
+        package.preload["libs/libkoreader-lfs"] = keep.lfs_p
+        package.loaded["datastorage"] = keep.ds
+        os.execute("rm -rf '" .. T .. "'")
+    end
+    package.loaded["ffi/archiver"] = keep_arch
 end
 
 -- quran_reader: pure helpers (shared Reader surface, design D2)
@@ -7032,7 +7812,14 @@ if have_qul and sq3_ok then
         local en1 = QT3.enabledTranslations(dq, tc3, 1, 6)
         eq(en1[1].trans_id, "en-sahih",
             "roster: default order leads with Saheeh International")
-        eq(#en1, #all_t, "roster: nothing disabled by default")
+        -- one off by default since 2026-12-11: the English Al-Mukhtasar,
+        -- until its text is whole
+        local mukh_in = false
+        for _i, t2 in ipairs(en1) do
+            if t2.trans_id == "en-mukhtasar" then mukh_in = true end
+        end
+        eq(#en1 == #all_t - 1 and not mukh_in, true,
+            "roster: by default only the English Al-Mukhtasar is off")
         local ros = QT3.applyRoster(
             { { trans_id = "a" }, { trans_id = "b" }, { trans_id = "c" } },
             { b = true }, { "c" })

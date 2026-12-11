@@ -3645,14 +3645,14 @@ function Quran:_translationMenuItems()
         local id = t.trans_id
         table.insert(items, {
             text = t.name,
+            -- the reader's saved set, else the default one (quran_text:
+            -- read, not stored, until the reader changes a row)
             checked_func = function()
-                local off = self.settings:readSetting("translations_off")
-                return not (off and off[id])
+                return not qt.translationsOff(self.settings)[id]
             end,
             keep_menu_open = true,
             callback = function()
-                local off = self.settings:readSetting("translations_off")
-                    or {}
+                local off = qt.translationsOff(self.settings)
                 if off[id] then off[id] = nil else off[id] = true end
                 self.settings:saveSetting("translations_off", off)
                 self.settings:flush()
@@ -3666,7 +3666,7 @@ function Quran:_showTranslationOrder(all)
     local UIManager = require("ui/uimanager")
     local qt = self._textModule and self:_textModule()
     local ordered = qt.applyRoster(all,
-        self.settings:readSetting("translations_off"),
+        qt.translationsOff(self.settings),
         self.settings:readSetting("translations_order"))
     if #ordered < 2 then
         local InfoMessage = require("ui/widget/infomessage")
