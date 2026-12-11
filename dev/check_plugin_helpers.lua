@@ -7432,8 +7432,10 @@ if have_text and sq3_ok then
     _shown.buttons_table[1][4].callback()  -- the real Tafsir button
     eq(_shown.title:find("TDict", 1, true) ~= nil, true,
         "hop-flow: tafsir opened in place over the translation view")
-    eq(_shown.buttons_table[1][1].text:find("Surah2 2:255", 1, true) ~= nil,
-        true, "hop-flow: tafsir back button NAMES the translation view")
+    eq(_shown.buttons_table[1][1].text, "\226\134\144 2:255",
+        "hop-flow: tafsir back button names the translation view by its number (PK-191)")
+    eq(QRD._spec and QRD._spec.back_name, "TDict · 2:255",
+        "hop-flow: a way back to the tafsir names its dictionary and number, no surah name")
     _shown.buttons_table[1][1].callback()  -- ← back
     eq(_shown.title, "Surah2 2:255", "hop-flow: back returns to translation")
     eq(_shown.buttons_table[1][1].text:find("Book", 1, true) ~= nil, true,
@@ -7573,8 +7575,8 @@ do (function()
     eq(tv ~= w1 and type(tv.text), "string", "window: the tafsir opens in a text view")
     eq(QRD._viewer == tv and w1._qr_active == nil, true, "window: the window gave way to it")
     eq(#QRD._stack, 1, "window: the way back holds the ayah screen")
-    eq(tv.buttons_table[1][1].text:find("Surah1 1:2", 1, true) ~= nil, true,
-        "window: the text view's back button names the ayah screen")
+    eq(tv.buttons_table[1][1].text, "\226\134\144 1:2",
+        "window: the text view's back button names the ayah screen by its number (PK-191)")
     tv.buttons_table[1][1].callback()   -- ← back
     local w2 = _shown
     eq(w2 ~= tv and made[#made] == w2 and QRD._viewer == w2, true,
@@ -8089,6 +8091,44 @@ do (function()
     eq(P.findPage(pages, { "In", "the", "name", "of", "Allah" }, 5), 5, "window: the copy nearest where the reader was")
     eq(P.findPage(pages, { "In", "the", "name", "of", "Allah" }, 3), 3, "window: either way")
     eq(P.findPage(pages, { "absent", "words", "here" }, 4), nil, "window: words on no page: no page")
+end)() end
+
+-- PK-187, PK-188 (2026-12-11): one alignment for every block, the Quran
+-- text too, from the reader's layout choice ("left" is each block's own
+-- side in MuPDF: the Arabic to the right, the Latin to the left); the
+-- Quran text at the books' line height
+do (function()
+    local P = dofile(PLUGIN_DIR .. "/quran_page.lua")
+    local faces = { hafs_v22 = { regular = "UthmanicHafs_V22-3.ttf" } }
+    local blocks = {
+        { kind = "ayah", riwayah = "hafs", script = "uthmani", surah = 1, ayah = 1, text = "بِسۡمِ ٱللَّهِ" },
+        { kind = "translation", name = "E", lang = "en", text = "In the name of Allah" },
+        { kind = "translation", name = "U", lang = "ur", text = "اللہ کے نام سے" },
+    }
+    local function ayahRule(css) return css:match("p%.ayah {[^}]*}") or "" end
+    local auto = P.build(blocks, { faces = faces })
+    eq(ayahRule(auto.css) ~= "" and ayahRule(auto.css):find("text-align", 1, true) == nil, true,
+        "page PK-187: the Quran text has no alignment of its own")
+    eq(auto.css:find("justify", 1, true), nil, "page PK-187: automatic justifies no block, the Quran text neither")
+    eq(auto.css:find("div.line { margin: 0 0 0.45em 0; text-align: left; }", 1, true) ~= nil, true,
+        "page PK-187: automatic: each block on its own side")
+    eq(auto.body:find('<p class="ayah qh" dir="rtl" lang="ar">', 1, true) ~= nil
+        and auto.body:find('<p class="trans" dir="ltr" lang="en">', 1, true) ~= nil
+        and auto.body:find('<p class="trans" dir="rtl" lang="ur">', 1, true) ~= nil, true,
+        "page PK-187: the Quran text and the Urdu marked right to left (on the right), the English left to right")
+    local just = P.build(blocks, { faces = faces, layout = "justify" })
+    eq(just.css:find("div.line { margin: 0 0 0.45em 0; text-align: justify; }", 1, true) ~= nil
+        and ayahRule(just.css):find("text-align", 1, true) == nil, true,
+        "page PK-187: justified: every block, the Quran text too")
+    for _i, layout in ipairs({ "rtl", "ltr" }) do
+        local forced = P.build(blocks, { faces = faces, layout = layout })
+        eq(forced.css:find("text-align: left; }", 1, true) ~= nil and forced.css:find("justify", 1, true) == nil, true,
+            "page PK-187: " .. layout .. ": no block justified")
+        eq(forced.body:find('<p class="ayah qh" dir="rtl" lang="ar">', 1, true) ~= nil, true,
+            "page PK-187: " .. layout .. ": the Quran text stays right to left")
+    end
+    eq(ayahRule(auto.css):find("line-height: 1.7;", 1, true) ~= nil, true,
+        "page PK-188: the Quran text at the books' line height, 1.7")
 end)() end
 
 -- openTafsirReader (extracted live): preferred-tafsir resolution

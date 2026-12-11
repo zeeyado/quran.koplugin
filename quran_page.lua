@@ -998,6 +998,11 @@ local function fontRules(key, faces, used, rules)
 end
 
 local function stylesheet(ctx)
+    -- One alignment for every block, the Quran text too: the reader's
+    -- layout choice. MuPDF turns left and right round in a block marked
+    -- right to left (html-layout.c, 1.27 and 1.28), so "left" puts each
+    -- block on its own side, the Arabic to the right and the Latin to the
+    -- left; "justify" justifies both, a block's last line on its own side.
     local align = ctx.layout == "justify" and "justify" or "left"
     local rules = {
         "@page { margin: 0; }",
@@ -1006,7 +1011,8 @@ local function stylesheet(ctx)
         "p, li, h1, h2, h3, h4, h5, h6, div.line { margin: 0 0 0.45em 0; text-align: " .. align .. "; }",
         "p.label { font-weight: bold; font-size: 0.9em; margin: 0.9em 0 0.2em 0; }",
         "p.meta { font-size: 0.85em; margin: 0 0 0.6em 0; }",
-        "p.ayah { font-size: 1.6em; line-height: 1.9; margin: 0.2em 0 0.5em 0; text-align: justify; }",
+        -- the books' line height for the Quran text (1.7)
+        "p.ayah { font-size: 1.6em; line-height: 1.7; margin: 0.2em 0 0.5em 0; }",
         "a.w, a.n { color: #000000; text-decoration: none; }",
         "table { table-layout: fixed; width: 100%; border-collapse: collapse; margin: 0.4em 0; }",
         "td, th { padding: 0.1em 0.3em; vertical-align: top; }",

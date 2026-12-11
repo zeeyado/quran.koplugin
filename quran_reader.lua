@@ -123,10 +123,11 @@ local function activeViewer()
     if v and v._qr_active then return v end
 end
 
---- Back-button label for a stacked surface: its title, clipped at a
+--- Back-button label for a stacked surface: its short name for the way
+-- back (an ayah by its number, 2:255), else its title, clipped at a
 -- codepoint boundary so mixed Arabic titles never split mid-character.
 local function backLabel(sp)
-    local t = (sp and sp.title) or _("Back")
+    local t = (sp and (sp.back_name or sp.title)) or _("Back")
     if #t > 30 then
         local cut = 28
         while cut > 1 and t:byte(cut)
@@ -1138,6 +1139,8 @@ function M.showAyah(quran, surah, ayah, opts)
     M.show{
         kind = "ayah",  -- hop-stack surface identity (D-R2-8)
         title = string.format("%s %d:%d", name, surah, ayah),
+        -- the way back names the ayah by its number alone: ← 2:255
+        back_name = string.format("%d:%d", surah, ayah),
         text = M.renderAyahText(meta, arabic, translations),
         blocks = blocks,
         plugin_dir = quran.path,
@@ -1306,6 +1309,7 @@ function M.showTafsir(quran, surah, ayah, opts)
             -- dict by name
             kind = "dict:" .. dict,
             title = string.format("%s · %s %s", dict, name, span),
+            back_name = string.format("%s · %s", dict, span),
             text = body,
             back_label = opts.back_label,
             prev = step(-1),
