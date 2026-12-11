@@ -94,7 +94,9 @@ end
 
 function Browser:navigateBack()
     if not self.menu then return end
-    if #self.nav_stack == 0 then
+    -- the first screen of the way in: the Explorer's start, or the screen a
+    -- door of the Quran home opened (the home shows again under it)
+    if #self.nav_stack <= (self.floor or 0) then
         UIManager:close(self.menu)
         return
     end
@@ -123,6 +125,33 @@ function Browser:navigateBack()
     self.menu:switchItemTable(prev.title, items, first or -1)
 end
 
+--- A long press on the back arrow, and "Back to the start" in the ☰: the
+-- first screen of the way in, at once. The Quran home when the Explorer
+-- came from it (the Explorer closes, the home shows), else the Explorer's
+-- start, as ← would leave it.
+function Browser:backToStart()
+    if not self.menu then return end
+    if self.close_home then
+        UIManager:close(self.menu)
+        return
+    end
+    if #self.nav_stack == 0 then return end
+    local start = self.nav_stack[1]
+    self.nav_stack = {}
+    self.current_title = start.title
+    self.current_rebuild = start.rebuild
+    self.menu.single_line = start.single_line
+    self.menu.items_max_lines = start.items_max_lines
+    local paths = self.menu.paths
+    while #paths > 0 do table.remove(paths) end
+    self.menu:switchItemTable(start.title, start.items, start.first_visible or -1)
+end
+
+--- Whether a way back to the start exists from where the Explorer is
+function Browser:canGoToStart()
+    return self.close_home ~= nil or #self.nav_stack > 0
+end
+
 -- The Reader back label for surfaces launched from the LIVE browser
 -- screen: a BARE arrow (D-R3-8 hybrid, owner 2026-07-17) — the browser
 -- screen sits visually right beneath, and live-title labels kept
@@ -139,10 +168,13 @@ function Browser:close()
 end
 
 -- Close the browser, then run an action (dict popups must sit over the
--- book, not over the browser).
+-- book, not over the browser). A Quran home under the Explorer closes
+-- too: the action belongs to the book.
 function Browser:closeThen(fn)
     return function()
+        local close_home = self.close_home
         self:close()
+        if close_home then close_home() end
         fn()
     end
 end
@@ -237,9 +269,13 @@ function Browser:gotoPage(page, ref)
         return
     end
     local Event = require("ui/event")
-    -- closing the window lets go of the actions module: take it first
+    -- closing the window lets go of the actions module and of the Quran
+    -- home under it: take them first; the home closes too, so that the
+    -- book shows the place
     local actions = self.actions
+    local close_home = self.close_home
     self:close()
+    if close_home then close_home() end
     if ref and actions and actions.landOnAnchor and actions.landOnAnchor(quran, ref, page) then
         return
     end
@@ -1518,7 +1554,17 @@ local M = {}
 -- module; land = optional callback(Browser) run after the menu is shown,
 -- to navigate straight to an inner screen (e.g. the popup's Root button
 -- lands on that root, with back returning to the browser's main menu).
-function M.show(quran, actions, land)
+-- opts = optional; from the Quran home (quran_home.lua), which stays
+-- under the Explorer:
+--   opts.close_home  the home's close: the Explorer came from the home.
+--     The screen `land` opens (a door of the home opens one) is the first
+--     screen of the way in, and so is the start without `land`: ← there
+--     closes the Explorer and the home shows again. A jump to a page, or
+--     anything else the Explorer closes itself for to act on the book,
+--     closes the home too.
+--   opts.on_close    called when the Explorer has closed, whichever way
+--     (the home draws itself again with what changed meanwhile)
+function M.show(quran, actions, land, opts)
     if Browser.menu then
         UIManager:close(Browser.menu)
     end
@@ -1527,6 +1573,9 @@ function M.show(quran, actions, land)
     Browser.nav_stack = {}
     Browser.current_title = _("Quran")
     Browser.current_rebuild = nil
+    Browser.close_home = opts and opts.close_home or nil
+    Browser.on_close = opts and opts.on_close or nil
+    Browser.floor = (Browser.close_home and land) and 1 or 0
 
     Browser.menu = Menu:new{
         title = Browser.current_title,
@@ -1588,6 +1637,18 @@ function M.show(quran, actions, land)
                     end,
                 }}
             end
+            -- the long press on ← as a row: shown when there is a start
+            -- to go back to
+            if Browser:canGoToStart() then
+                rows[#rows + 1] = {{
+                    text = _("Back to the start"),
+                    align = "left",
+                    callback = function()
+                        UIManager:close(dialog)
+                        Browser:backToStart()
+                    end,
+                }}
+            end
             if #rows == 0 then return end
             dialog = ButtonDialog:new{
                 shrink_unneeded_width = true,
@@ -1598,6 +1659,10 @@ function M.show(quran, actions, land)
         end,
         onReturn = function()
             Browser:navigateBack()
+        end,
+        -- a long press on ← (KOReader's list calls it on the arrow's hold)
+        onHoldReturn = function()
+            Browser:backToStart()
         end,
         -- NOTE: no close_callback — Menu:onMenuSelect fires it after every
         -- item tap (X-ray browser lesson); cleanup lives in onCloseWidget.
@@ -1628,18 +1693,42 @@ function M.show(quran, actions, land)
                 menu_self.page_info_left_chev:enableDisable(true)
                 menu_self.page_info_right_chev:enableDisable(true)
             end
+            -- KOReader's list turns ← on or off only for a list with rows:
+            -- on a screen with none ("No items": Reading with no reading
+            -- package installed) ← stayed as the screen before had it, off
+            -- below the start, and the screen had no way back but ✕
+            local arrow = menu_self.page_return_arrow
+            if arrow and arrow.enableDisable and menu_self.paths then
+                arrow:enableDisable(#menu_self.paths > 0)
+            end
         end
+    end
+    -- from the Quran home: ← is on at the first screen too (it leads back
+    -- to the home)
+    if Browser.close_home then
+        table.insert(Browser.menu.paths, true)
+        -- the list set ← off when it was made (no path yet then): on now,
+        -- for the start opened from the home's ☰
+        local arrow = Browser.menu.page_return_arrow
+        if arrow and arrow.enableDisable then arrow:enableDisable(true) end
     end
     local orig_onCloseWidget = Browser.menu.onCloseWidget
     Browser.menu.onCloseWidget = function(menu_self)
+        local on_close = Browser.on_close
         Browser.menu = nil
         Browser.nav_stack = {}
         Browser.current_rebuild = nil
         Browser.quran = nil
         Browser.actions = nil
+        Browser.close_home = nil
+        Browser.on_close = nil
+        Browser.floor = 0
+        local ret
         if orig_onCloseWidget then
-            return orig_onCloseWidget(menu_self)
+            ret = orig_onCloseWidget(menu_self)
         end
+        if on_close then on_close() end
+        return ret
     end
     -- Direction unification (design D-R2-7): browser page-swipes follow
     -- the same paging policy as the Reader (the F3 setting, "match

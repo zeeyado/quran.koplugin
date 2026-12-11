@@ -147,6 +147,7 @@ M.SECTIONS = {
 --- reader/file-browser reach mirror quran_actions.lua's registrations
 --- (a "general" action works in both); the harness keeps the two in step.
 M.ACTIONS = {
+    { id = "quran_home", title = _("Quran home"), reader = true, fm = true },
     { id = "quran_quick_panel", title = _("Quick panel"), reader = true, fm = true },
     { id = "quran_goto_ayah", title = _("Go to ayah"), reader = true, fm = true },
     { id = "quran_browser", title = _("Explorer"), reader = true, fm = true },

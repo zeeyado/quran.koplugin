@@ -1345,6 +1345,9 @@ function Quran:init()
     self._qul_mod = nil          -- lazy: quran_qul.lua (themes/topics/similar)
     self._text_mod = nil         -- lazy: quran_text.lua (text package access)
     self._reader_mod = nil       -- lazy: quran_reader.lua (shared Reader)
+    self._home_mod = nil         -- lazy: quran_home.lua (the Quran home)
+    self._home_data_mod = nil    -- lazy: quran_home_data.lua (what the home shows, the kept place)
+    self._home_window = nil      -- the Quran home while it shows (closed with the book)
     self._text_hint_shown = nil  -- once-per-session install hint (Reader)
     self._frag_offset = nil      -- spine offset cache (actions.resolveAnchorPage)
     self._anchor_conv = nil      -- per-book anchor convention (actions.anchorConvention)
@@ -1546,6 +1549,31 @@ function Quran:_actionsModule()
         end
     end
     return self._actions_mod or nil
+end
+
+--- Lazy-load the Quran home's window (quran_home.lua).
+function Quran:_homeModule()
+    if self._home_mod == nil then
+        local ok, mod = pcall(dofile, (self.path or "") .. "/quran_home.lua")
+        self._home_mod = (ok and type(mod) == "table") and mod or false
+        if not self._home_mod then
+            logger.info("quran.koplugin: quran_home.lua unavailable:", tostring(mod))
+        end
+    end
+    return self._home_mod or nil
+end
+
+--- Lazy-load what the Quran home shows (quran_home_data.lua): also the
+-- keeping of the place when a Quran book closes.
+function Quran:_homeDataModule()
+    if self._home_data_mod == nil then
+        local ok, mod = pcall(dofile, (self.path or "") .. "/quran_home_data.lua")
+        self._home_data_mod = (ok and type(mod) == "table") and mod or false
+        if not self._home_data_mod then
+            logger.info("quran.koplugin: quran_home_data.lua unavailable:", tostring(mod))
+        end
+    end
+    return self._home_data_mod or nil
 end
 
 --- Lazy-load the setup module (book style guard, Setup menu, gestures).
@@ -4670,6 +4698,20 @@ function Quran:onQuranBrowser()
     return true
 end
 
+--- The Quran home (quran_home.lua), the plugin's one way in: the Quran
+-- menu's row "Quran home", the gesture "Quran: home", and a launcher of
+-- another plugin or a patch (ui.quran:launch()). It shows over the book
+-- or the file browser.
+function Quran:launch()
+    local mod = self:_homeModule()
+    if mod then mod.show(self) end
+    return true
+end
+
+function Quran:onQuranHome()
+    return self:launch()
+end
+
 function Quran:onQuranGotoAyah()
     local mod = self:_actionsModule()
     if mod then mod.showGotoAyah(self) end
@@ -4685,7 +4727,7 @@ end
 -- teardown; onCloseDocument on the document swap — cover both.)
 function Quran:_closeStrayDialogs()
     for _, key in ipairs({ "_quick_panel_dialog", "_tafsir_picker",
-            "_ayah_card", "_goto_dialog", "_marker_popup" }) do
+            "_ayah_card", "_goto_dialog", "_marker_popup", "_home_window" }) do
         local dlg = self[key]
         if dlg then
             pcall(function() UIManager:close(dlg) end)
@@ -4704,6 +4746,27 @@ function Quran:onCloseDocument()
     -- locus so bookless (FileManager) lookups can't ref-pick against a
     -- stale in-book ayah.
     self._last_word_ayah = nil
+    -- the Quran home's kept place: KOReader sends CloseDocument while the
+    -- document still answers
+    self:_keepQuranPlace()
+end
+
+--- KOReader saves the book's settings (when the book closes, before
+-- sleep, when the app is paused, on its own timer): the Quran home's kept
+-- place is kept with them (quran_home_data.lua). Returns nothing, so that
+-- the event goes on to KOReader's own modules.
+function Quran:onSaveSettings()
+    self:_keepQuranPlace()
+end
+
+function Quran:_keepQuranPlace()
+    if not (self._is_quran_book and self.ui and self.ui.document) then return end
+    local data = self:_homeDataModule()
+    if not data then return end
+    local ok, err = pcall(data.keepPlace, self)
+    if not ok then
+        logger.info("quran.koplugin: the place was not kept:", tostring(err))
+    end
 end
 
 function Quran:onPageUpdate()
@@ -5239,7 +5302,13 @@ function Quran:addToMainMenu(menu_items)
         sorting_hint = "tools",
         sub_item_table = {
             -- Launchers (also gesture-assignable; the quick-panel row drops
-            -- when bookless — see the post-build pass below)
+            -- when bookless — see the post-build pass below). The Quran home
+            -- first: the plugin's one way in, in a book and in the file browser
+            {
+                text = _("Quran home"),
+                help_text = _("Where you stopped reading, your Quran books, the surahs and juz, study and the library, in one window.\nAlso assignable to a gesture (Taps and gestures → Quran: home)."),
+                callback = function() self:launch() end,
+            },
             {
                 text = _("Open quick panel"),
                 help_text = _("The surah/Quran launcher: this surah, overview, search, Explorer, display and marking toggles. Also assignable to a gesture (Taps and gestures → Quran: quick panel)."),

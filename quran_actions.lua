@@ -31,6 +31,13 @@ function M.registerDispatcherActions()
     -- Dispatcher state is process-global; plugin init runs per document.
     if registered then return end
     registered = true
+    -- The Quran home (quran_home.lua): GENERAL like the Explorer, so it is
+    -- assignable in the file browser and in a book; first of the plugin's
+    -- actions, as its row is first in the Quran menu
+    Dispatcher:registerAction("quran_home", {
+        category = "none", event = "QuranHome",
+        title = _("Quran: home"), general = true,
+    })
     -- GENERAL like the browser (⑤C): the panel has a bookless launcher
     -- shape now, so it is assignable in the file manager too.
     Dispatcher:registerAction("quran_quick_panel", {
@@ -75,8 +82,9 @@ end
 
 --- Open the Quran browser window (lazy dofile, cached on the instance).
 -- land: optional callback(Browser) forwarded to the browser to open an
--- inner screen directly (e.g. the word popup's Root button).
-function M.showBrowser(quran, land)
+-- inner screen directly (e.g. the word popup's Root button). opts:
+-- optional, forwarded too (the Quran home's, quran_browser.lua's show).
+function M.showBrowser(quran, land, opts)
     -- D-R3-19: BOOKLESS (the FileManager instance — no document at
     -- all) is welcome: browse/search/Library work without a book and
     -- go-to routes through the preferred-book seam. Only a NON-Quran
@@ -98,7 +106,7 @@ function M.showBrowser(quran, land)
         end
     end
     if quran._browser_mod then
-        quran._browser_mod.show(quran, M, land)
+        quran._browser_mod.show(quran, M, land, opts)
     end
 end
 
@@ -564,7 +572,10 @@ function M._gotoDialogClass(quran)
     if ok and cls then return cls end
 end
 
-function M.showGotoAyah(quran)
+--- opts.before_go: optional, run when Go is pressed, before the jump (the
+-- Quran home closes itself there, so that the book shows the place)
+function M.showGotoAyah(quran, opts)
+    local before_go = opts and opts.before_go
     local counts = quran._hafsCounts and quran:_hafsCounts()
     if not counts then return end
     local s, a
@@ -587,7 +598,10 @@ function M.showGotoAyah(quran)
         counts = counts,
         surah = s or 1,
         ayah = a or 1,
-        callback = function(surah, ayah) M.gotoAyahGo(quran, surah, ayah) end,
+        callback = function(surah, ayah)
+            if before_go then before_go() end
+            M.gotoAyahGo(quran, surah, ayah)
+        end,
         close_callback = function() quran._goto_dialog = nil end,
     }
     quran._goto_dialog = dialog

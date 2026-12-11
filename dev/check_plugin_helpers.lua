@@ -12677,7 +12677,8 @@ do
             "gestures-screen: says that changes apply at once")
         eq(r[1], "Quick start: Tap bottom-right corner opens the quick panel",
             "gestures-screen: a fresh install gets the one-tap offer")
-        eq(r[2], "Quick panel: not set", "gestures-screen: an action without a gesture says so")
+        eq(r[2], "Quran home: not set", "gestures-screen: the Quran home first, as in the Quran menu")
+        eq(r[3], "Quick panel: not set", "gestures-screen: an action without a gesture says so")
         eq(#r, 1 + #QG.ACTIONS + 1, "gestures-screen: the offer, one row per action, Close")
         tapRow(top(), "Quick start")
         eq(d.gesture_reader.tap_right_bottom_corner.quran_quick_panel, true,
@@ -12685,7 +12686,7 @@ do
         eq(d.gesture_fm.tap_right_bottom_corner.quran_quick_panel, true,
             "gestures-screen: and in the file browser")
         r = rows(top())
-        eq(r[1], "Quick panel: Tap bottom-right corner (in books and in the file browser)",
+        eq(r[2], "Quick panel: Tap bottom-right corner (in books and in the file browser)",
             "gestures-screen: the screen comes back showing the new gesture, the offer gone")
         -- one action's own dialog
         tapRow(top(), "Go to ayah")
@@ -12722,7 +12723,7 @@ do
         eq(d.gesture_reader.tap_top_left_corner.quran_goto_ayah, true,
             "gestures-picker: a tap on a free slot assigns it")
         eq(stack[#stack - 1].text, "Gesture assigned: Tap top-left corner", "gestures-picker: and says so")
-        eq(rows(top())[2], "Go to ayah: Tap top-left corner (in books)",
+        eq(rows(top())[3], "Go to ayah: Tap top-left corner (in books)",
             "gestures-picker: the screen comes back with the new gesture")
         -- the same slot again: this action's own slot offers Remove
         tapRow(top(), "Go to ayah")
@@ -13325,6 +13326,436 @@ do
         if keep[k] == nil then package.loaded[k] = nil end
     end
 end
+
+-- plugin-home: what the Quran home shows (quran_home_data.lua), its pure
+-- part. A kept place names its book, its riwayah and its numbering, and is
+-- shown only while KOReader's own saved place is the one it was taken at.
+do (function()
+    local HD = dofile(PLUGIN_DIR .. "/quran_home_data.lua")
+    local DASH = "\226\128\147"
+    eq(HD.placeLabel("Al-Kahf", 18, 7, 10), "Al-Kahf 18:7" .. DASH .. "10", "home: a place of several ayahs")
+    eq(HD.placeLabel("Al-Kahf", 18, 10, 10), "Al-Kahf 18:10", "home: a place of one ayah")
+    eq(HD.placeLabel(nil, 18, 10), "18:10", "home: a place without the surah's name")
+    eq(HD.placeLabel(nil, 18), "Surah 18", "home: a surah without its name")
+    eq(HD.placeLabel("Al-Kahf", nil, 10), nil, "home: no surah, no place")
+    local XP = "/body/DocFragment[20]/body/div[3]/text().0"
+    local r = HD.placeRecord("/b/q.epub", "warsh", 18, 7, 10, XP, 100)
+    eq(r.numbering .. "|" .. r.riwayah .. "|" .. r.surah .. ":" .. r.first .. "-" .. r.last, "hafs|warsh|18:7-10",
+        "home: a kept place names its riwayah, and its numbers are Hafs numbers")
+    eq(HD.placeRecord("/b/q.epub", nil, 18, 7, 10, XP).riwayah, "hafs", "home: a book without a riwayah is Hafs")
+    eq(HD.placeRecord(nil, "hafs", 18, 7, 10, XP), nil, "home: no book, no record")
+    eq(HD.placeRecord("/b/q.epub", "hafs", 18, 7, 10, nil), nil, "home: no place of KOReader's, no record")
+    local later = HD.placeRecord("/b/q.epub", "warsh", 18, 7, 10, XP, 200)
+    eq(HD.samePlace(r, later), true, "home: the same place at another time is the same place")
+    later.last = 11
+    eq(HD.samePlace(r, later), false, "home: another last ayah is another place")
+    eq(HD.placeFor(r, "/b/q.epub", XP), r, "home: the kept place shows while KOReader keeps the book there")
+    eq(HD.placeFor(r, "/b/q.epub", XP .. "x"), nil, "home: a book read on since (the app was ended) shows no place")
+    eq(HD.placeFor(r, "/b/other.epub", XP), nil, "home: another book's place is not shown")
+    eq(HD.placeFor(r, "/b/q.epub", nil), nil, "home: a book with no saved place shows none")
+    eq(HD.placeFor({ file = "/b/q.epub", numbering = "warsh", surah = 18, xpointer = XP }, "/b/q.epub", XP), nil,
+        "home: a record in other numbers is not read as Hafs numbers")
+    local function name(s) return s == 18 and "Al-Kahf" or nil end
+    eq(HD.keptLabel(r, name), "Al-Kahf 18:10", "home: the card names the last ayah on the page")
+    eq(HD.keptLabel({ surah = 18, first = 7 }, name), "Al-Kahf 18:7", "home: or the first, when it is alone")
+    eq(HD.percentLabel(0.439), "43% read", "home: the progress, rounded down")
+    eq(HD.percentLabel(nil), nil, "home: no progress, no line")
+    local books = { { path = "/a" }, { path = "/b" }, { path = "/c" } }
+    local sh = HD.shelf(books, "/link/b", "/b", 6)
+    eq(#sh .. sh[1].path .. sh[2].path, "2/a/c", "home: the shelf leaves out the card's book, by its real path too")
+    eq(#HD.shelf(books, nil, nil, 2), 2, "home: the shelf holds at most n books")
+    eq(#HD.needsRows(0, 0), 0, "home: nothing needs a look")
+    local rows = HD.needsRows(2, 3)
+    eq(rows[1].kind .. rows[2].kind .. HD.needsTotal(rows), "bookspackages5",
+        "home: books, then packages, and the count on the tab is their sum")
+    eq(HD.coverSignature(10, 20) ~= HD.coverSignature(10, 20, "/c.png", 5, 6), true,
+        "home: a cover of the reader's own makes another kept copy")
+    eq(HD.coverSignature(10, 20) ~= HD.coverSignature(10, 21), true, "home: and so does a changed book")
+    local stem = HD.coverStem("abc", 120, 160)
+    eq(HD.coverName("abc", 120, 160, "s1"):sub(1, #stem), stem,
+        "home: every copy of one book at one size starts alike (an older one is found and removed)")
+    eq(table.concat({ HD.fitSize(1200, 1600, 150, 220) }, "x"), "150x200", "home: a cover fits, its shape kept")
+    eq(table.concat({ HD.tabPlaces(1072, 4) }, ","), "53,241",
+        "home: a twentieth of the width at each side stays free for KOReader's corner gestures")
+    eq(table.concat({ HD.shelfLayout(6, 1014, 760, 394, 25, 0.75) }, ","), "3,275,367",
+        "home: an upright screen: two rows of three covers")
+    eq(table.concat({ HD.shelfLayout(6, 768, 247, 220, 14, 0.75) }, ","), "6,116,154",
+        "home: a turned screen: one row of six, larger than in two rows, as wide as the place allows")
+    eq(table.concat({ HD.shelfLayout(2, 568, 250, 220, 14, 0.75) }, ","), "3,165,220",
+        "home: two books: one row of three places, as high as the room allows")
+    eq(table.concat({ HD.shelfLayout(6, 2000, 2000, 100, 10, 0.75) }, ","), "3,75,100",
+        "home: covers as large in one row as in two: two rows")
+end)() end
+
+-- plugin-home: the place is kept when a Quran book closes or KOReader saves
+-- its settings, once for each place, in Hafs numbers; with no book open the
+-- card reads it back while KOReader's own place is the one it was taken at
+do (function()
+    local HD = dofile(PLUGIN_DIR .. "/quran_home_data.lua")
+    local saved, flushed = {}, 0
+    local settings = {
+        readSetting = function(_, k) return saved[k] end,
+        saveSetting = function(_, k, v) saved[k] = v end,
+        flush = function() flushed = flushed + 1 end,
+    }
+    local actions = { visibleAyahRange = function() return 18, 7, 10 end }
+    local q = { _is_quran_book = true, _riwayah = "hafs", settings = settings,
+        ui = { document = { file = "/b/q.epub" }, rolling = { xpointer = "/x/1" },
+               view = { footer = { percent_finished = 0.5 } } },
+        _actionsModule = function() return actions end,
+        surahName = function(_, s) return s == 18 and "Al-Kahf" or ("S" .. s) end,
+        _assets_mod = {},
+    }
+    eq(HD.keepPlace(q), true, "home-place: kept when the book closes")
+    local k = saved[HD.PLACE_KEY]
+    eq(k.file .. "|" .. k.surah .. ":" .. k.first .. "-" .. k.last .. "|" .. k.xpointer, "/b/q.epub|18:7-10|/x/1",
+        "home-place: the book, the ayahs on the page, KOReader's own place")
+    eq(HD.keepPlace(q), false, "home-place: the same place is not written again")
+    eq(flushed, 1, "home-place: one write for one place")
+    local info = HD.cardInfo(q, {})
+    eq(tostring(info.in_book) .. "|" .. info.place .. "|" .. info.percent .. "|" .. info.title,
+        "true|Al-Kahf 18:7\226\128\14710|0.5|q", "home-place: in the book, the card shows the page now")
+    q._riwayah = "warsh"
+    q._warshToHafs = function(_, _s, a) return a + 1 end
+    q.ui.rolling.xpointer = "/x/2"
+    HD.keepPlace(q)
+    k = saved[HD.PLACE_KEY]
+    eq(k.riwayah .. "|" .. k.numbering .. "|" .. k.first .. "-" .. k.last, "warsh|hafs|8-11",
+        "home-place: a Warsh book's place is kept in Hafs numbers")
+    q._riwayah, q._warshToHafs = "hafs", nil
+    q._is_quran_book = false
+    q.ui.rolling.xpointer = "/x/3"
+    eq(HD.keepPlace(q), false, "home-place: another book's place is not kept")
+    q._is_quran_book = true
+    q.ui.rolling = nil
+    eq(HD.keepPlace(q), false, "home-place: no place of KOReader's, nothing kept")
+    eq(flushed, 2, "home-place: and nothing written for them")
+    local keep = { lfs = package.loaded["libs/libkoreader-lfs"], ds = package.loaded["docsettings"] }
+    local sidecar = { percent_finished = 0.43, last_xpointer = "/x/2" }
+    package.loaded["libs/libkoreader-lfs"] = { attributes = function(p, what)
+        if what == "mode" and p == "/b/q.epub" then return "file" end
+    end }
+    package.loaded["docsettings"] = {
+        hasSidecarFile = function() return true end,
+        open = function() return { readSetting = function(_, key) return sidecar[key] end } end,
+    }
+    q.ui = {}
+    saved.last_quran_book = "/b/q.epub"
+    info = HD.cardInfo(q, {})
+    eq(tostring(info.in_book) .. "|" .. tostring(info.place) .. "|" .. info.percent, "nil|Al-Kahf 18:11|0.43",
+        "home-place: no book open, the card says where the reader stopped, and the progress")
+    sidecar.last_xpointer = "/x/9"
+    info = HD.cardInfo(q, {})
+    eq(info.file .. "|" .. tostring(info.place), "/b/q.epub|nil",
+        "home-place: a book read on without the plugin seeing it: the book, with no place")
+    saved.last_quran_book = "/b/gone.epub"
+    eq(HD.cardInfo(q, {}), nil, "home-place: a book that is gone makes no card")
+    package.loaded["libs/libkoreader-lfs"], package.loaded["docsettings"] = keep.lfs, keep.ds
+end)() end
+
+-- plugin-home: the Explorer opened from the Quran home. ← at the door's
+-- screen shows the home again, one press for each screen; a long press on
+-- ← and the ☰'s "Back to the start" go to the first screen of the way in;
+-- a jump into the book closes the home with the Explorer. Alone, the
+-- Explorer's start is the first screen.
+do (function()
+    local MenuMod = require("ui/widget/menu")
+    local keep = { new = MenuMod.new, show = UIM.show, close = UIM.close,
+        bd = package.loaded["ui/widget/buttondialog"], handle = bq.ui.handleEvent }
+    local spec, menu, top
+    MenuMod.new = function(cls, s)
+        spec = s
+        menu = keep.new(cls, s)
+        return menu
+    end
+    local closed = {}
+    UIM.show = function(_, w) top = w end
+    UIM.close = function(_, w)
+        closed[#closed + 1] = w
+        if w and w.onCloseWidget then w:onCloseWidget() end
+    end
+    package.loaded["ui/widget/buttondialog"] = { new = function(_, s) return s end }
+    bq.ui.handleEvent = function() end
+    local homes, ons = 0, 0
+    local opts = { close_home = function() homes = homes + 1 end, on_close = function() ons = ons + 1 end }
+    local B
+    local function surahs(b) B = b; b:showSurahList() end
+    QB.show(bq, QA, surahs, opts)
+    eq(menu.switch_log[#menu.switch_log].n, 114, "home-explorer: the door opens the surah list")
+    eq(#menu.paths > 0, true, "home-explorer: ← is on at the door's screen")
+    spec.onReturn()
+    eq(closed[#closed] == menu and homes == 0 and ons == 1, true,
+        "home-explorer: ← there closes the Explorer, and the home shows again")
+    QB.show(bq, QA, surahs, opts)
+    local m = menu
+    m.item_table[10].callback()
+    local n_closed = #closed
+    spec.onReturn()
+    eq(#closed == n_closed and m.switch_log[#m.switch_log].n == 114, true,
+        "home-explorer: ← from the screen below goes back to the door's screen")
+    spec.onReturn()
+    eq(closed[#closed] == m and homes == 0, true, "home-explorer: the next ← to the home: one press for each screen")
+    QB.show(bq, QA, surahs, opts)
+    menu.item_table[10].callback()
+    eq(B:canGoToStart(), true, "home-explorer: from the home there is a start to go back to")
+    local before = ons
+    spec.onHoldReturn()
+    eq(closed[#closed] == menu and ons == before + 1 and homes == 0, true,
+        "home-explorer: a long press on ← shows the home at once")
+    bq.showSettingsMenu = function() end
+    QB.show(bq, QA, surahs, opts)
+    m = menu
+    spec.onLeftButtonTap()
+    local found
+    for _i, row in ipairs(top.buttons or {}) do
+        if row[1].text == "Back to the start" then found = row[1] end
+    end
+    eq(found ~= nil, true, "home-explorer: the ☰ has \"Back to the start\"")
+    if found then found.callback() end
+    eq(closed[#closed] == m, true, "home-explorer: and it shows the home")
+    QB.show(bq, QA, surahs, opts)
+    B:gotoPage(5)
+    eq(homes, 1, "home-explorer: a jump to a page closes the home too")
+    QB.show(bq, QA, function(b) B = b end, opts)
+    local ran
+    B:closeThen(function() ran = homes end)()
+    eq(ran, 2, "home-explorer: an action on the book closes the home before it runs")
+    QB.show(bq, QA)
+    m = menu
+    eq(#m.paths .. tostring(B:canGoToStart()), "0false", "home-explorer: alone, ← is off at the start, no start to go to")
+    m.item_table[3].callback()
+    m.item_table[10].callback()
+    n_closed = #closed
+    spec.onHoldReturn()
+    eq(m.title .. "|" .. #m.paths .. "|" .. #m.item_table, "Quran|0|8",
+        "home-explorer: alone, a long press on ← goes to the Explorer's start")
+    eq(#closed, n_closed, "home-explorer: and the Explorer stays")
+    spec.onLeftButtonTap()
+    local again
+    for _i, row in ipairs(top.buttons or {}) do
+        if row[1].text == "Back to the start" then again = true end
+    end
+    eq(again, nil, "home-explorer: at the start the ☰ offers no way back to it")
+    B:close()
+    bq.showSettingsMenu = nil
+    MenuMod.new, UIM.show, UIM.close = keep.new, keep.show, keep.close
+    package.loaded["ui/widget/buttondialog"], bq.ui.handleEvent = keep.bd, keep.handle
+end)() end
+
+-- plugin-home: ← where KOReader's list leaves it as it was. The list turns
+-- ← on or off only for a list with rows, and once when it is made; the
+-- Explorer sets it on every screen: at its start opened from the home's ☰,
+-- and on a screen with no rows (Reading with no reading package), alone too
+do (function()
+    local MenuMod = require("ui/widget/menu")
+    local keep = { new = MenuMod.new, show = UIM.show, close = UIM.close, handle = bq.ui.handleEvent }
+    local spec, menu
+    MenuMod.new = function(cls, s)
+        spec = s
+        local m = keep.new(cls, s)
+        -- as KOReader's list: ← set only for a list with rows, when it is made too
+        m.page_return_arrow = { enabled = true, enableDisable = function(self3, v) self3.enabled = v end }
+        local stub_info, stub_switch = m.updatePageInfo, m.switchItemTable
+        m.updatePageInfo = function(self2)
+            stub_info(self2)
+            if #self2.item_table > 0 then self2.page_return_arrow:enableDisable(#self2.paths > 0) end
+        end
+        m.switchItemTable = function(self2, ...)
+            stub_switch(self2, ...)
+            self2:updatePageInfo()
+        end
+        m:updatePageInfo()
+        menu = m
+        return m
+    end
+    local closed = {}
+    UIM.show = function() end
+    UIM.close = function(_, w)
+        closed[#closed + 1] = w
+        if w and w.onCloseWidget then w:onCloseWidget() end
+    end
+    bq.ui.handleEvent = function() end
+    local homes = 0
+    local opts = { close_home = function() homes = homes + 1 end }
+    QB.show(bq, QA, nil, opts)
+    eq(menu.page_return_arrow.enabled, true, "home-arrow: the start opened from the home's ☰: ← is on")
+    spec.onReturn()
+    eq(closed[#closed] == menu and homes == 0, true, "home-arrow: and one press shows the home again")
+    QB.show(bq, QA, function(b) b:navigateForward("Reading", {}) end, opts)
+    eq(#menu.item_table .. tostring(menu.page_return_arrow.enabled), "0true",
+        "home-arrow: a screen with no rows opened from the home: ← is on")
+    spec.onReturn()
+    eq(closed[#closed] == menu and homes == 0, true, "home-arrow: and one press shows the home again")
+    local B
+    QB.show(bq, QA, function(b) B = b end)
+    local m = menu
+    eq(m.page_return_arrow.enabled, false, "home-arrow: alone, ← is off at the start, as before")
+    B:navigateForward("Reading", {})
+    eq(m.page_return_arrow.enabled, true, "home-arrow: alone, a screen with no rows: ← is on")
+    local n_closed = #closed
+    spec.onReturn()
+    eq(m.title .. "|" .. tostring(m.page_return_arrow.enabled) .. "|" .. (#closed - n_closed), "Quran|false|0",
+        "home-arrow: alone, ← from it goes back to the start, and the Explorer stays")
+    B:close()
+    MenuMod.new, UIM.show, UIM.close, bq.ui.handleEvent = keep.new, keep.show, keep.close, keep.handle
+end)() end
+
+-- plugin-home: the ways in. The action "Quran: home" in both places; the
+-- Explorer and the go-to take the home's options; Quran:launch() and
+-- onQuranHome; the Quran menu's row first of its launchers; the place kept
+-- on CloseDocument and SaveSettings, with the event going on to KOReader's
+-- modules; the home closed with its book; the Library's count of packages
+-- with an update, the one "Update all" shows
+do (function()
+    local reg = {}
+    local DSP = package.loaded["dispatcher"]
+    local keep_reg = DSP.registerAction
+    DSP.registerAction = function(_, name, o) reg[name] = o end
+    dofile(PLUGIN_DIR .. "/quran_actions.lua").registerDispatcherActions()
+    DSP.registerAction = keep_reg
+    local h = reg.quran_home
+    eq(h and (h.event .. "|" .. tostring(h.general) .. "|" .. h.title), "QuranHome|true|Quran: home",
+        "home-way-in: the gesture action, in a book and in the file browser")
+    local got
+    QA.showBrowser({ ui = {}, _browser_mod = { show = function(_q, a, l, o) got = { a = a, l = l, o = o } end } },
+        "land", "opts")
+    eq(got and got.a == QA and got.l == "land" and got.o == "opts", true, "home-way-in: showBrowser hands the options on")
+    local log = {}
+    local counts = {}
+    for i = 1, 114 do counts[i] = 200 end
+    local goq = { _hafsCounts = function() return counts end, surahName = function(_, s) return "S" .. s end,
+        openBookAt = function(_, s, a) log[#log + 1] = "open " .. s .. ":" .. a end }
+    local keep_cls, keep_show = QA._gotoDialogClass, UIM.show
+    local gspec
+    QA._gotoDialogClass = function() return { new = function(_, s) gspec = s; return s end } end
+    UIM.show = function() end
+    QA.showGotoAyah(goq, { before_go = function() log[#log + 1] = "home closed" end })
+    gspec.callback(18, 10)
+    eq(table.concat(log, ", "), "home closed, open 18:10", "home-way-in: Go closes the home, then goes to the place")
+    log = {}
+    QA.showGotoAyah(goq)
+    gspec.callback(18, 10)
+    eq(table.concat(log, ", "), "open 18:10", "home-way-in: the go-to alone is as before")
+    QA._gotoDialogClass, UIM.show = keep_cls, keep_show
+
+    local chunk = "local logger = { info = function() end }\nlocal Quran = {}\n"
+        .. extract("function Quran:onCloseDocument()", "function Quran:onPageUpdate()")
+        .. extract("--- The Quran home (quran_home.lua), the plugin's one way in", "function Quran:onQuranGotoAyah()")
+        .. "\nreturn Quran\n"
+    local MQ = assert(loadstring(chunk))()
+    local kept, shown = 0, 0
+    local inst = setmetatable({
+        _is_quran_book = true, ui = { document = {} },
+        _closeStrayDialogs = function() end,
+        _homeDataModule = function() return { keepPlace = function() kept = kept + 1 end } end,
+        _homeModule = function() return { show = function() shown = shown + 1 end } end,
+    }, { __index = MQ })
+    eq(inst:onSaveSettings(), nil, "home-way-in: SaveSettings goes on to KOReader's own modules")
+    eq(inst:onCloseDocument(), nil, "home-way-in: so does CloseDocument")
+    eq(kept, 2, "home-way-in: the place is kept on both")
+    inst._is_quran_book = false
+    inst:onSaveSettings()
+    eq(kept, 2, "home-way-in: never in another book")
+    inst._is_quran_book = true
+    inst._homeDataModule = function() return { keepPlace = function() error("boom") end } end
+    eq(pcall(inst.onCloseDocument, inst), true, "home-way-in: a place that cannot be kept never stops the close")
+    eq(tostring(inst:launch()) .. tostring(inst:onQuranHome()) .. shown, "truetrue2",
+        "home-way-in: launch() and the gesture's event open the home")
+
+    local row = src:find('text = _("Quran home")', 1, true)
+    local qp = src:find('text = _("Open quick panel")', 1, true)
+    eq(row ~= nil and qp ~= nil and row < qp, true, "home-way-in: the Quran menu's first launcher")
+    eq(row and src:sub(row, qp):find("callback = function() self:launch() end", 1, true) ~= nil, true,
+        "home-way-in: the row opens the home")
+
+    local closed = {}
+    local tdchunk = "local UIManager = ...\nlocal Quran = {}\n"
+        .. extract("function Quran:_closeStrayDialogs()", "function Quran:onCloseWidget()")
+        .. "\nreturn Quran\n"
+    local TQ = assert(loadstring(tdchunk))({ close = function(_, w) closed[#closed + 1] = w end })
+    local home = { id = "home" }
+    local tq = setmetatable({ _home_window = home }, { __index = TQ })
+    tq:_closeStrayDialogs()
+    eq(closed[1] == home and tq._home_window == nil, true, "home-way-in: the home closes with its book")
+
+    eq(QAS.contentUpdateCount(nil), 0, "home-needs: no package list, no count")
+    local keep_find = { QAS.findInstalledData, QAS.findInstalledDicts, QAS.findInstalledTranslations }
+    local store = require("luasettings"):open(require("datastorage"):getSettingsDir() .. "/quran_assets.lua")
+    local keep_rec = { store:readSetting("data"), store:readSetting("dicts"), store:readSetting("translations") }
+    QAS.findInstalledData = function() return { pkg_a = "/d/pkg_a", pkg_b = "/d/pkg_b" } end
+    QAS.findInstalledDicts = function() return { dict_a = "/d/dict_a" } end
+    QAS.findInstalledTranslations = function() return {} end
+    store:saveSetting("data", { pkg_a = { version = "1.0" }, pkg_b = { version = "2.0" } })
+    store:saveSetting("dicts", { dict_a = { version = "1.0" } })
+    store:saveSetting("translations", {})
+    local man = {
+        data = { { name = "pkg_a", version = "1.1", size = 1 }, { name = "pkg_b", version = "2.0", size = 1 } },
+        dicts = { { name = "dict_a", version = "1.2", size = 1 }, { name = "dict_b", version = "1.0", size = 1 } },
+        translations = { { name = "tr_a", version = "1.0", size = 1 } },
+    }
+    eq(QAS.contentUpdateCount(man), 2, "home-needs: the packages on the device with a newer version listed")
+    QAS.findInstalledData, QAS.findInstalledDicts, QAS.findInstalledTranslations =
+        keep_find[1], keep_find[2], keep_find[3]
+    store:saveSetting("data", keep_rec[1])
+    store:saveSetting("dicts", keep_rec[2])
+    store:saveSetting("translations", keep_rec[3])
+end)() end
+
+-- plugin-home: the window's tabs and rows are one table, the one to change
+-- when the tabs change; every row has its door; the home refuses a book
+-- that is not a Quran book, and says where it opens
+do (function()
+    local names = { "ffi/blitbuffer", "ui/widget/container/centercontainer", "ui/font",
+        "ui/widget/container/framecontainer", "ui/geometry", "ui/gesturerange", "ui/widget/horizontalgroup",
+        "ui/widget/horizontalspan", "ui/widget/iconwidget", "ui/widget/imagewidget",
+        "ui/widget/container/inputcontainer", "ui/widget/container/leftcontainer", "ui/widget/linewidget",
+        "ui/widget/overlapgroup", "ui/widget/container/rightcontainer", "ui/size", "ui/widget/textboxwidget",
+        "ui/widget/textwidget", "ui/widget/verticalgroup", "ui/widget/verticalspan",
+        "ui/widget/container/widgetcontainer", "ffi/util", "ui/uimanager", "ui/widget/infomessage" }
+    local keep = {}
+    for _i, n in ipairs(names) do keep[n] = package.loaded[n] end
+    local function class()
+        local C = {}
+        function C:extend(o) return setmetatable(o or {}, { __index = self }) end
+        function C:new(o) return setmetatable(o or {}, { __index = self }) end
+        return C
+    end
+    for _i, n in ipairs(names) do package.loaded[n] = class() end
+    package.loaded["ffi/util"] = { template = function(s) return s end, realpath = function(p) return p end }
+    package.loaded["ui/uimanager"] = UIM
+    package.loaded["ui/widget/infomessage"] = { new = function(_, s) return s end }
+    local H = dofile(PLUGIN_DIR .. "/quran_home.lua")
+    local ids, rows = {}, {}
+    for _i, t in ipairs(H.TABS) do
+        ids[#ids + 1] = t.id
+        rows[#rows + 1] = t.id .. ":" .. table.concat(t.rows or {}, ",")
+    end
+    eq(table.concat(ids, ","), "read,quran,study,library", "home-window: four tabs, Read first")
+    eq(table.concat(rows, " "),
+        "read: quran:surahs,juz,goto_ayah,search study:language,themes,reading library:my_books,get_books,content,library",
+        "home-window: the rows of each tab")
+    eq(H.TABS[4].needs, true, "home-window: what needs a look is under Library")
+    local fake = setmetatable({ quran = {}, books = { {}, {} }, data = { assets = function() return {} end } },
+        { __index = H.Home })
+    local doors = H.Home.doors(fake)
+    local missing = {}
+    for _i, t in ipairs(H.TABS) do
+        for _j, id in ipairs(t.rows or {}) do
+            if not (doors[id] and doors[id].text and type(doors[id].open) == "function") then
+                missing[#missing + 1] = id
+            end
+        end
+    end
+    eq(table.concat(missing, ","), "", "home-window: every row has its door")
+    eq(doors.my_books.right, "2", "home-window: My books says how many books")
+    local keep_show, shown = UIM.show, nil
+    UIM.show = function(_, w) shown = w end
+    eq(H.show({ ui = { document = {} }, _is_quran_book = false }), nil, "home-window: not over another book")
+    eq(shown and shown.text, "The Quran home opens in a Quran book or in the file browser.",
+        "home-window: it says where it opens")
+    UIM.show = keep_show
+    for _i, n in ipairs(names) do package.loaded[n] = keep[n] end
+end)() end
 
 -- The end of the checks. The summary, and the pass line when the run has
 -- earned it, come from the head of this file once this point is reached.

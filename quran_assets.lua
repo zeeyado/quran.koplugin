@@ -1537,6 +1537,18 @@ local function buildContentItems(browser, man)
     return items
 end
 
+--- How many packages have an update by the package list `man`: the number
+--- the row "Update all" of Content & features shows (the same lists). 0
+--- without a list. It reads what is on the device and asks nobody.
+function M.contentUpdateCount(man)
+    if not man then return 0 end
+    local n = 0
+    for _i, merged in ipairs({ mergedData(man), mergedDicts(man), mergedTranslations(man) }) do
+        n = n + M.countStates(merged).update
+    end
+    return n
+end
+
 local function rerenderData(browser)
     if not M._manifest then return end
     rerender(browser)
