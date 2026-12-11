@@ -20,8 +20,8 @@ What the guard does, once per book:
     style or the fonts off and it is one of ours, both are set to on in
     the book's own settings. The first page is then already right and
     nothing is drawn twice. A book KOReader has opened before is
-    recognised by its saved metadata; a new one by a look at the
-    subject inside the EPUB file.
+    recognised by the identity tag in its saved metadata; any other by a
+    look at the package file inside the EPUB file ("One of ours", below).
   * After the book is ready (ReaderReady): one of our books that could
     not be recognised that early is fixed now and opened again, so that
     KOReader builds its pages with the style on from the start.
@@ -174,10 +174,14 @@ as wide as the notice's, so that each line of the list stands on one line
 of the screen (KOReader's usual question box holds about 31 letters on a
 line, too few for the names of KOReader's switches).
 
-"One of ours" is narrower than the plugin's book detection: a subject
-that is exactly "Quran" (the line our builder writes), or a book the
-detection knows by its structure alone. A book that merely mentions the
-Quran in its subject or description is left to its reader.
+"One of ours" is quran_book.lua's answer (2026-12-11), narrower than the
+plugin's book detection: a book with our identity tag, or a book from
+before the tag whose package file has the subject "Quran" and the
+publisher "quran-ebook". Before loading, a book KOReader has opened
+before is known by the tag it saved; any other is looked into. After
+loading, the plugin's detection has the answer. Another publisher's
+Quran, and a book that merely mentions the Quran in its subject or
+description, are left to their reader.
 
 The guard only ever switches the style and the fonts ON, sets an
 inherited weight to 0, raises inherited margins that are too small, sets
@@ -256,34 +260,6 @@ local NOTES_KEY = "hide_nonlinear_flows"
 local PAGES_KEY = "pagemap_use_page_labels"
 -- Our mark in the book's own settings: the guard has seen this book
 local FLAG = "quran_style_guard"
-
--- The test the plugin's book detection applies to a loaded book's
--- metadata: subject or description holds "Quran" somewhere. Broad on
--- purpose there; too broad for changing a book's settings.
-local function isQuranMeta(keywords, description)
-    return (type(keywords) == "string" and keywords:find("Quran", 1, true) ~= nil)
-        or (type(description) == "string" and description:find("Quran", 1, true) ~= nil)
-end
-
--- One of OUR books by its metadata: a subject that is exactly "Quran",
--- the line our builder writes (crengine hands several subjects over one
--- per line). "Quranic studies" or a description that mentions the Quran
--- is somebody else's book, and its settings are not ours to change.
-local function isOurSubject(keywords)
-    if type(keywords) ~= "string" then return false end
-    for line in keywords:gmatch("[^\n]+") do
-        if line:match("^%s*(.-)%s*$") == "Quran" then return true end
-    end
-    return false
-end
-
--- Ours, once the plugin's own detection has run: our subject line, or a
--- book the detection recognised by its structure alone (our older books
--- carry no subject and are known by their juz entries).
-local function isOurBook(detected, keywords, description)
-    if not detected then return false end
-    return isOurSubject(keywords) or not isQuranMeta(keywords, description)
-end
 
 -- The value a switch will have when the book opens: the book's own saved
 -- value, else the reader's default, else KOReader's stock value (on).
@@ -525,23 +501,8 @@ local function syncAfter(sync, top, bottom)
     return nil
 end
 
--- The package file's path, from META-INF/container.xml
-local function containerOpfPath(xml)
-    if type(xml) ~= "string" then return nil end
-    return xml:match('full%-path%s*=%s*"([^"]+)"') or xml:match("full%-path%s*=%s*'([^']+)'")
-end
-
--- Subject(s) and description from a package file's text, in the two
--- fields crengine reports them in (keywords, description).
-local function opfMeta(opf)
-    if type(opf) ~= "string" then return nil, nil end
-    local subjects = {}
-    for s in opf:gmatch("<dc:subject[^>]*>(.-)</dc:subject>") do
-        subjects[#subjects + 1] = s
-    end
-    local description = opf:match("<dc:description[^>]*>(.-)</dc:description>")
-    return (#subjects > 0) and table.concat(subjects, "\n") or nil, description
-end
+-- (What a package file says about its book, and the way to it inside the
+-- EPUB, are quran_book.lua's since 2026-12-11.)
 
 -- Does a package file's reading order hold a part that stands outside it
 -- (an entry of its spine marked linear="no")? In our books that part is
@@ -593,15 +554,18 @@ end
 --           the book HAS notes, and whether it CARRIES such page numbers,
 --           is in its file, which the caller reads: with neither, and
 --           nothing else to fix, the caller leaves the book alone)
---   "peek": it would open that way and KOReader holds no metadata
---           for it yet: look inside the file to see whether it is ours
+--   "peek": it would open that way, and whether it is ours is not known
+--           yet: look inside the file
 -- o = { guard_on, paged, flag, saved_css, saved_fonts, default_css,
 --       default_fonts, saved_weight, default_weight, saved_top,
 --       default_top, stock_top, fit_top, saved_sides, default_sides,
 --       stock_sides, fit_side, saved_turns, default_turns, mirrored,
---       saved_notes, default_notes, saved_labels, default_labels, props }
+--       saved_notes, default_notes, saved_labels, default_labels, ours }
 -- (`fit_side`: what the page numbers need where the book would show them
--- by its own switch or by the reader's default; nil otherwise.)
+-- by its own switch or by the reader's default; nil otherwise. `ours`:
+-- what the metadata KOReader saved for the book says (quran_book.lua,
+-- savedVerdict): true ours, false not ours, nil not known without a look
+-- inside the file, as for a book never opened.)
 local function earlyPlan(o)
     if not o.guard_on or o.paged or o.flag ~= nil then return "skip" end
     if styleOn(effective(o.saved_css, o.default_css),
@@ -614,13 +578,14 @@ local function earlyPlan(o)
         and inheritedLabels(o.saved_labels, o.default_labels) == nil then
         return "skip"
     end
-    if type(o.props) == "table" then
-        return isOurSubject(o.props.keywords) and "fix" or "skip"
+    if o.ours ~= nil then
+        return o.ours and "fix" or "skip"
     end
     return "peek"
 end
 
--- What to do once the book is ready. `ours` = isOurBook(...) for it.
+-- What to do once the book is ready. `ours`: the plugin's detection knows
+-- the open book as one of ours (main.lua's _our_book, from quran_book.lua).
 --   "notice": the guard fixed this book (before loading, or before the
 --             reopen it asked for): tell the reader, once
 --   "mark":   one of ours, first meeting, both switches on: remember it
@@ -836,61 +801,52 @@ local function labelsShown(quran)
     return type(pm) == "table" and pm.has_pagemap == true and pm.show_page_labels == true
 end
 
--- Subject and description of a book KOReader has never opened, read from
--- the EPUB file itself, whether its reading order holds a part outside
--- it (its notes), and, when the caller asks (`want_pages`) and the book is
--- one of ours, whether its contents file lists the pages of a print. Only
--- called for a book that may need something set; any failure just means
--- "not recognised" (and "no notes", "no page numbers"), and the check
--- after loading takes over.
-local function peekEpub(path, want_pages)
-    if type(path) ~= "string" or not path:lower():find("%.epub$") then return nil end
-    local ok, Archiver = pcall(require, "ffi/archiver")
-    if not ok or type(Archiver) ~= "table" or not Archiver.Reader then return nil end
-    local keywords, description, nonlinear, pages, arc
-    local done, err = pcall(function()
-        arc = Archiver.Reader:new()
-        if not arc:open(path) then
-            arc = nil
-            return
+-- The book module (quran_book.lua: which book is ours, and the way into an
+-- EPUB file), loaded from this file's own folder: Setup is also run
+-- without the plugin around it (the harness), so it does not ask main.lua
+-- for it. nil when it cannot be loaded; then no book is known as ours
+-- before loading, and the check after loading takes over.
+local book_mod
+local function bookModule()
+    if book_mod == nil then
+        local dir = debug.getinfo(1, "S").source:match("^@(.*)[/\\][^/\\]+$")
+        local ok, mod = pcall(dofile, (dir or ".") .. "/quran_book.lua")
+        book_mod = (ok and type(mod) == "table") and mod or false
+        if not book_mod then
+            logger.info("quran.koplugin: style guard: quran_book.lua unavailable:", tostring(mod))
         end
-        local opf_path, opf
-        for entry in arc:iterate() do
-            if entry.path == "META-INF/container.xml" then
-                opf_path = containerOpfPath(arc:extractToMemory(entry.path))
-                if not opf_path then break end
-            elseif opf_path and entry.path == opf_path then
-                opf = arc:extractToMemory(entry.path)
-                break
-            end
-        end
-        -- a package file listed before the container: go back for it
-        if opf_path and not opf then opf = arc:extractToMemory(opf_path) end
-        keywords, description = opfMeta(opf)
-        nonlinear = spineHasNonLinear(opf)
-        if want_pages and isOurSubject(keywords) then
-            local nav_path = opfNavPath(opf, opf_path)
-            local nav = nav_path and arc:extractToMemory(nav_path) or nil
-            if nav_path and nav == nil then
-                -- KOReader's archive reader knows an entry only once it
-                -- has walked to it: a contents file listed after the
-                -- package file is walked to now
-                for entry in arc:iterate() do
-                    if entry.path == nav_path then
-                        nav = arc:extractToMemory(entry.path)
-                        break
-                    end
-                end
-            end
-            pages = navHasPageList(nav)
-        end
-    end)
-    -- the file is released on every path, a failed read included
-    if arc then pcall(function() arc:close() end) end
-    if not done then
-        logger.info("quran.koplugin: style guard: could not look inside", path, tostring(err))
     end
-    return keywords, description, nonlinear == true, pages == true
+    return book_mod or nil
+end
+
+-- What the metadata KOReader saved for a book says of it: true ours (its
+-- identity tag), false not ours, nil not known without a look inside the
+-- file (quran_book.lua, savedVerdict; nil without the module too).
+local function savedVerdict(props)
+    local QB = bookModule()
+    if not QB then return nil end
+    return QB.savedVerdict(props)
+end
+
+-- Whether a book KOReader has never opened is one of ours, read from the
+-- EPUB file itself (its package file: the identity tag, or the subject and
+-- publisher of our books from before the tag; quran_book.lua), whether its
+-- reading order holds a part outside it (its notes), and, when the caller
+-- asks (`want_pages`) and the book is one of ours, whether its contents
+-- file lists the pages of a print. Only called for a book that may need
+-- something set; any failure just means "not ours" (and "no notes", "no
+-- page numbers"), and the check after loading takes over.
+local function peekEpub(path, want_pages)
+    local QB = bookModule()
+    if not QB then return nil end
+    local ours = false
+    local opf, _opf_path, nav = QB.readEpub(path, function(text, opf_path)
+        ours = QB.oursByPackage(QB.packageMeta(text))
+        if want_pages and ours then return opfNavPath(text, opf_path) end
+        return nil
+    end)
+    if not opf then return nil end
+    return ours, spineHasNonLinear(opf), navHasPageList(nav)
 end
 
 --- Before the book is loaded: fix the book's own settings so its first
@@ -951,17 +907,17 @@ function M.beforeLoad(quran, doc_settings, document)
         default_notes = defaultNotes(),
         saved_labels = saved_labels,
         default_labels = default_labels,
-        props = doc_settings:readSetting("doc_props"),
+        ours = savedVerdict(doc_settings:readSetting("doc_props")),
     })
     -- does the book have notes (a part outside its reading order), and
     -- does it carry the page numbers of a print? Known once its file was
     -- looked into
     local peeked, nonlinear, pages = false, false, false
     if plan == "peek" then
-        local keywords, _description
-        keywords, _description, nonlinear, pages = peekEpub(document.file, labels_new)
+        local ours
+        ours, nonlinear, pages = peekEpub(document.file, labels_new)
         peeked = true
-        plan = isOurSubject(keywords) and "fix" or "skip"
+        plan = ours and "fix" or "skip"
     end
     if plan ~= "fix" then return end
     local style_off = not styleOn(
@@ -977,8 +933,8 @@ function M.beforeLoad(quran, doc_settings, document)
     -- a book that carries them; a book known by its saved metadata is
     -- looked into for that now
     if (notes or labels_new) and not peeked then
-        local _keywords, _description
-        _keywords, _description, nonlinear, pages = peekEpub(document.file, labels_new)
+        local _ours
+        _ours, nonlinear, pages = peekEpub(document.file, labels_new)
     end
     notes = (notes and nonlinear == true) or nil
     -- The page numbers go into the margin only where the margin will hold
@@ -1443,9 +1399,10 @@ function M.onReaderReady(quran)
     local doc, doc_settings = ui and ui.document, ui and ui.doc_settings
     if not (doc and doc_settings and doc.configurable) then return nil end
     local flag = doc_settings:readSetting(FLAG)
-    local props = type(ui.doc_props) == "table" and ui.doc_props or {}
+    -- one of ours: the plugin's detection has the answer by now (main.lua,
+    -- _detectQuranBook, which asks quran_book.lua)
     local plan = readyPlan(flag, doc.configurable.embedded_css, doc.configurable.embedded_fonts,
-        guardOn(quran), isOurBook(quran._is_quran_book, props.keywords, props.description),
+        guardOn(quran), quran._our_book == true,
         inheritedWeight(doc_settings:readSetting(WEIGHT_KEY), doc.configurable.font_base_weight),
         openTurns(ui))
     if plan == "notice" then

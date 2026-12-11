@@ -10537,6 +10537,7 @@ do
             ui = { doc_props = props,
                    document = { info = { has_pages = has_pages } } },
             _getJuzTocPages = function() return juz end,
+            _bookModule = function() return dofile(PLUGIN_DIR .. "/quran_book.lua") end,
             _detectQuranBook = DET._detectQuranBook,
         }
     end
@@ -10561,9 +10562,443 @@ do
     eq(d6:_detectQuranBook(), false, "detect: an unrelated EPUB is not claimed")
     local d7 = { ui = { doc_props = { keywords = "Quran" } },
                  _getJuzTocPages = function() end,
+                 _bookModule = function() return dofile(PLUGIN_DIR .. "/quran_book.lua") end,
                  _detectQuranBook = DET._detectQuranBook }
     eq(d7:_detectQuranBook(), true,
         "detect: a missing document object does not break detection")
+end
+
+-- 2026-12-11: one module tells our books (quran_book.lua; task
+-- plugin-detection). Ours: the identity tag urn:quran-ebook:<variant id>
+-- (every book since 2026-11-11), or, for a book from before it, the
+-- subject line "Quran" and the publisher "quran-ebook" of its package
+-- file. The riwayah and the script come from the tag. "A Quran book"
+-- keeps the broad rule. The detection cases here failed on the code from
+-- before the module (main.lua knew no "ours" and no script).
+do
+    local BK = dofile(PLUGIN_DIR .. "/quran_book.lua")
+    local B = {}
+    -- the identifiers of a book of today as KOReader's engine hands them
+    -- over, one per line (read from the book on 2026-12-11)
+    B.TODAY = "urn:uuid:605b38ed-a1d8-5fee-8500-f3b766b8ab7c\n"
+        .. "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_ayah-inline_ar-en-sahih"
+    -- the package file of a book of v0.10.0 (its metadata, from
+    -- quran_hafs_kfgqpc_bilin_ar-en-haleem.epub): no tag
+    B.V010 = [[<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:d5111c45-aeb7-57a4-99af-c37921c8639a</dc:identifier>
+    <dc:title>القرآن الكريم برواية حفص عن عاصم · آية بآية · English</dc:title>
+    <dc:language>ar</dc:language>
+    <dc:language>en</dc:language>
+    <dc:description>Riwayat Hafs &#x27;an &#x27;Asim, ayah-by-ayah, Madinah Mushaf (1405 AH) page references (604 pages), M.A.S. Abdel Haleem translation (EN)</dc:description>
+    <dc:creator>M.A.S. Abdel Haleem</dc:creator>
+    <dc:publisher>quran-ebook</dc:publisher>
+    <dc:subject>Quran</dc:subject>
+    <meta name="generator" content="quran-ebook 0.10.0"/>
+  </metadata>]]
+
+    -- the variant id: riwayah, script and the rest, read by its shape
+    do
+        local id, v = BK.variantOf(B.TODAY)
+        eq(id, "quran_hafs-uthmani_kfgqpc_ayah-inline_ar-en-sahih", "book-tag: the variant id among the identifiers")
+        eq(v and v.riwayah, "hafs", "book-tag: its riwayah")
+        eq(v and v.script, "uthmani", "book-tag: its script")
+        eq(v and v.font, "kfgqpc", "book-tag: its font")
+        eq(v and v.granularity, "ayah", "book-tag: its layout")
+        eq(v and v.placement, "inline", "book-tag: where its translation stands")
+        eq(v and v.encoding, nil, "book-tag: a Unicode text names no encoding")
+        v = BK.parseVariant("quran_warsh-uthmani_kfgqpc_flow-popup_ar-en-sahih")
+        eq(v and v.riwayah, "warsh", "book-tag: a Warsh book")
+        eq(v and (v.granularity .. "/" .. tostring(v.placement)), "flow/popup", "book-tag: a flowing book with popups")
+        v = BK.parseVariant("quran_hafs-indopak_nastaleeq_word-inline_ar-en-hilali-khan")
+        eq(v and v.script, "indopak", "book-tag: an IndoPak book")
+        eq(v and v.font, "nastaleeq", "book-tag: in the Nastaleeq font")
+        v = BK.parseVariant("quran_hafs-uthmani-qcf1_qcf1_page_ar")
+        eq(v and v.encoding, "qcf1", "book-tag: a glyph-coded text names its encoding")
+        eq(v and v.granularity, "page", "book-tag: a page layout")
+        eq(v and v.placement, nil, "book-tag: with nothing placed")
+        v = BK.parseVariant("quran_warsh-uthmani_kfgqpc_ayah-inline_ar_tafsir-mukhtasar-ar")
+        eq(v and v.riwayah, "warsh", "book-tag: a Warsh book with a tafsir")
+        v = BK.parseVariant("quran_qalun-uthmani_kfgqpc_flow_ar")
+        eq(v and v.riwayah, "qalun", "book-tag: a riwayah added later is read as it is written")
+        eq(BK.parseVariant("quran_hafs_kfgqpc_bilin_ar-en-haleem"), nil, "book-tag: a file name from before the grammar is no variant id")
+        eq(BK.parseVariant(nil), nil, "book-tag: nothing is no variant id")
+        -- PK-020: the forms Calibre 9.19.0 left (2026-12-11, read back through KOReader's engine)
+        eq((BK.variantOf("quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar\nuuid:605b38ed\nurn:uuid:605b38ed")),
+            "quran_hafs-uthmani_kfgqpc_flow_ar", "book-tag: Calibre's change of the metadata (quran-ebook:<id>) keeps the variant")
+        eq((BK.variantOf("QURAN-EBOOK:quran_hafs-uthmani_kfgqpc_flow_ar\nuuid:82d5eea5")),
+            "quran_hafs-uthmani_kfgqpc_flow_ar", "book-tag: Calibre's conversion (QURAN-EBOOK:<id>) too")
+        eq((BK.variantOf("  urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar  ")),
+            "quran_hafs-uthmani_kfgqpc_flow_ar", "book-tag: spaces around an identifier do not count")
+        -- the engine writes an EPUB 2 identifier's scheme in front of its
+        -- text: the tag under opf:scheme="URI" (the review of 2026-12-11)
+        eq((BK.variantOf("uuid:605b38ed\nURI:urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar")),
+            "quran_hafs-uthmani_kfgqpc_flow_ar", "book-tag: the tag behind another scheme of an EPUB 2 book")
+        eq(BK.variantOf("A:B:urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar"), nil,
+            "book-tag: but not behind two (the engine writes one)")
+        eq(BK.variantOf("urn:uuid:605b38ed-a1d8-5fee-8500-f3b766b8ab7c"), nil, "book-tag: a book from before the tag has none")
+        eq(BK.variantOf("urn:quran-ebook:"), nil, "book-tag: a tag without an id is none")
+        eq(BK.variantOf("urn:quran-ebook:my-own-book"), nil, "book-tag: nor one whose id is no variant id")
+        eq(BK.variantOf("urn:uuid:quran_hafs-uthmani_kfgqpc_flow_ar"), nil, "book-tag: another scheme with such an id is not it")
+        eq(BK.variantOf("isbn:9780000000002\nurn:isbn:9780000000002"), nil, "book-tag: other identifiers are not it")
+        eq(BK.variantOf(nil), nil, "book-tag: no identifiers")
+        eq(BK.variantOf({}), nil, "book-tag: an odd type")
+    end
+
+    -- the subject line, the broad rule and the words of the riwayah
+    eq(BK.hasOurSubject("Quran"), true, "book-ours: the subject line our builder writes")
+    eq(BK.hasOurSubject("Tafsir\n Quran \nArabic"), true, "book-ours: that line among several subjects")
+    eq(BK.hasOurSubject("Quranic studies"), false, "book-ours: a book about the Quran is somebody else's")
+    eq(BK.hasOurSubject("The Quran"), false, "book-ours: a subject that only contains the word")
+    eq(BK.hasOurSubject("quran"), false, "book-ours: the exact spelling")
+    eq(BK.hasOurSubject(nil), false, "book-ours: no subject")
+    eq(BK.hasOurSubject({}), false, "book-ours: an odd type")
+    eq(BK.mentionsQuran("Quranic studies", nil), true, "book-broad: a subject that mentions the Quran makes a Quran book")
+    eq(BK.mentionsQuran(nil, "A commentary on the Quran"), true, "book-broad: so does a description")
+    eq(BK.mentionsQuran("Tafsir\nQuran", ""), true, "book-broad: one subject among several")
+    eq(BK.mentionsQuran("Fiction", "A short test book."), false, "book-broad: a novel does not")
+    eq(BK.mentionsQuran(nil, nil), false, "book-broad: no metadata does not")
+    eq(BK.mentionsQuran({}, 5), false, "book-broad: odd metadata types do not")
+    eq(BK.riwayahByWords("Riwayat Warsh 'an Nafi', continuous text", nil), "warsh", "book-words: Warsh by the description")
+    eq(BK.riwayahByWords(nil, "القرآن الكريم برواية ورش عن نافع"), "warsh", "book-words: Warsh by the Arabic title")
+    eq(BK.riwayahByWords("Riwayat Hafs 'an 'Asim", "القرآن الكريم"), "hafs", "book-words: Hafs otherwise")
+    eq(BK.riwayahByWords(nil, nil), "hafs", "book-words: Hafs when nothing is said")
+
+    -- what a package file says
+    do
+        local pm = BK.packageMeta(B.V010)
+        eq(pm and pm.identifiers, "urn:uuid:d5111c45-aeb7-57a4-99af-c37921c8639a", "book-package: the identifiers of a book of v0.10.0")
+        eq(pm and pm.keywords, "Quran", "book-package: its subject")
+        eq(pm and pm.publisher, "quran-ebook", "book-package: its publisher")
+        eq(pm and type(pm.description) == "string" and pm.description:find("Riwayat Hafs", 1, true) ~= nil, true,
+            "book-package: its description")
+        eq(BK.oursByPackage(pm), true, "book-package: a book of v0.10.0 is ours by its subject and publisher")
+        eq(BK.variantOf(pm and pm.identifiers), nil, "book-package: and it has no tag")
+        pm = BK.packageMeta((B.V010:gsub("quran%-ebook</dc:publisher>", "Dar al-Kitab</dc:publisher>")))
+        eq(BK.oursByPackage(pm), false, "book-package: another publisher's book with the subject Quran is not ours")
+        pm = BK.packageMeta((B.V010:gsub("<dc:subject>Quran</dc:subject>", "<dc:subject>Quranic studies</dc:subject>")))
+        eq(BK.oursByPackage(pm), false, "book-package: nor one whose subject only mentions it")
+        pm = BK.packageMeta((B.V010:gsub("<dc:subject>Quran</dc:subject>", "")))
+        eq(BK.oursByPackage(pm), false, "book-package: nor one without our subject (our first release, v0.1.0, had none)")
+        pm = BK.packageMeta('<dc:identifier id="bookid">urn:uuid:x</dc:identifier>'
+            .. '<dc:identifier>urn:quran-ebook:quran_hafs-indopak_nastaleeq_flow_ar</dc:identifier>')
+        eq(BK.oursByPackage(pm), true, "book-package: the tag alone is enough")
+        eq(pm and pm.identifiers, "urn:uuid:x\nurn:quran-ebook:quran_hafs-indopak_nastaleeq_flow_ar",
+            "book-package: the identifiers one per line, as the engine gives them")
+        -- Calibre's conversion to EPUB 2, as its package file has it (2026-12-11)
+        pm = BK.packageMeta('<dc:publisher>quran-ebook</dc:publisher>'
+            .. '<dc:identifier opf:scheme="QURAN-EBOOK">quran_hafs-uthmani_kfgqpc_ayah-inline_ar-en-sahih</dc:identifier>'
+            .. '<dc:identifier id="uuid_id" opf:scheme="uuid">58f5341e-76a8-439c-94f8-2a3ad2354898</dc:identifier>'
+            .. '<dc:subject>Quran</dc:subject>')
+        eq(pm and pm.identifiers, "QURAN-EBOOK:quran_hafs-uthmani_kfgqpc_ayah-inline_ar-en-sahih\n"
+            .. "uuid:58f5341e-76a8-439c-94f8-2a3ad2354898",
+            "book-package: a scheme attribute is read as the engine reads it (scheme:value)")
+        eq((BK.variantOf(pm and pm.identifiers)), "quran_hafs-uthmani_kfgqpc_ayah-inline_ar-en-sahih",
+            "book-package: so a book Calibre converted to EPUB 2 keeps its variant")
+        -- read as an XML reader reads it (the review of 2026-12-11): an
+        -- element written <name/> is empty, a comment is passed over, an
+        -- element left open is not read
+        pm = BK.packageMeta('<dc:identifier id="x"/><dc:identifier>urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar'
+            .. '</dc:identifier><dc:subject/><dc:subject>Quran</dc:subject><dc:publisher/><dc:publisher>quran-ebook'
+            .. '</dc:publisher>')
+        eq(pm and pm.identifiers, "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar",
+            "book-package: an empty identifier written <dc:identifier/> does not take the next one with it")
+        eq(pm and (tostring(pm.keywords) .. "|" .. tostring(pm.publisher)), "Quran|quran-ebook",
+            "book-package: nor an empty subject or publisher")
+        pm = BK.packageMeta('<!-- <dc:identifier>urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar</dc:identifier> -->'
+            .. '<dc:identifier>urn:isbn:9780000000002</dc:identifier><dc:subject>Quran</dc:subject>')
+        eq(pm and pm.identifiers, "urn:isbn:9780000000002", "book-package: a tag inside a comment is passed over")
+        eq(BK.oursByPackage(pm), false, "book-package: so the book is not ours by it")
+        pm = BK.packageMeta('<dc:titlex>A</dc:titlex><dc:title>B</dc:title><dc:subject>Quran')
+        eq(pm and pm.title, "B", "book-package: an element whose name only begins the same is another element")
+        eq(pm and pm.keywords, nil, "book-package: an element left open is not read")
+        eq(BK.packageMeta(nil), nil, "book-package: no text, no metadata")
+        eq(BK.containerPath('<rootfile full-path="OEBPS/package.opf" media-type="x"/>'), "OEBPS/package.opf",
+            "book-package: the package path from the container")
+        eq(BK.containerPath("<rootfile full-path = 'content.opf'/>"), "content.opf",
+            "book-package: single quotes and spaces around the equals sign")
+        eq(BK.containerPath("<container/>"), nil, "book-package: a container without a package path")
+        eq(BK.containerPath(nil), nil, "book-package: no container text")
+    end
+
+    -- before loading, by what KOReader saved of a book opened before
+    eq(BK.savedVerdict({ identifiers = B.TODAY, keywords = "Quran" }), true,
+        "book-saved: a book of today opened before is ours by its saved tag")
+    eq(BK.savedVerdict({ keywords = "Quran" }), nil,
+        "book-saved: a book from before the tag: its publisher is only in its file")
+    eq(BK.savedVerdict({ keywords = "Quranic studies", description = "On the Quran" }), false,
+        "book-saved: a book about the Quran is not ours")
+    eq(BK.savedVerdict({ keywords = "Fiction" }), false, "book-saved: a novel is not")
+    eq(BK.savedVerdict({}), false, "book-saved: empty metadata is not")
+    eq(BK.savedVerdict(nil), nil, "book-saved: no saved metadata: not known before a look inside")
+    -- a fork of the builder writes the same tag: ours, whatever else it
+    -- changed (quran_book.lua says why)
+    eq(BK.describe({ identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" }, {},
+        { publisher = "A fork" }).ours, true, "book-fork: a book with our tag and another publisher is ours")
+
+    -- main.lua's detection (extracted live) asks the module. A stand-in
+    -- for KOReader's archive reader serves the package file, and counts
+    -- the looks inside.
+    B.opens = 0
+    function B.book(pkg)
+        local R = {}
+        R.__index = R
+        function R.new(cls) return setmetatable({ seen = {}, i = 0 }, cls) end
+        function R.open() B.opens = B.opens + 1 return true end
+        function R.iterate(self)
+            local files = { { "META-INF/container.xml", '<rootfile full-path="OEBPS/package.opf"/>' },
+                            { "OEBPS/package.opf", pkg } }
+            self.i = 0
+            return function()
+                self.i = self.i + 1
+                local f = files[self.i]
+                if not f then return nil end
+                self.seen[f[1]] = f[2]
+                return { path = f[1] }
+            end
+        end
+        function R.extractToMemory(self, p) return self.seen[p] end
+        function R.close() end
+        return { Reader = R }
+    end
+    B.DET = assert(loadstring("local logger = { dbg = function() end, info = function() end }\n"
+        .. "local Quran = {}\n"
+        .. extract("--- Detect whether the current book is a quran-ebook EPUB",
+                   "--- Warsh->Hafs alignment map")
+        .. "\nreturn Quran\n"))()
+    -- a plugin instance with a book open: `props` as the engine read them
+    -- from the file; KOReader's own copy (`shown`) keeps no identifiers
+    function B.open(props, shown, file)
+        if shown == nil then
+            shown = {}
+            for k, val in pairs(props) do
+                if k ~= "identifiers" then shown[k] = val end
+            end
+        end
+        return {
+            ui = { doc_props = shown,
+                   document = { file = file or "/books/b.epub", info = { has_pages = false },
+                                getProps = function() return props end } },
+            _getJuzTocPages = function() return nil end,
+            _bookModule = function() return BK end,
+            _detectQuranBook = B.DET._detectQuranBook,
+        }
+    end
+    B.keep = package.loaded["ffi/archiver"]
+    package.loaded["ffi/archiver"] = B.book(B.V010)
+    B.q = B.open({ identifiers = B.TODAY, keywords = "Quran",
+        description = "Riwayat Hafs 'an 'Asim, ayah-by-ayah", title = "القرآن الكريم برواية حفص عن عاصم" })
+    eq(B.q:_detectQuranBook(), true, "detect-tag: a book of today is a Quran book")
+    eq(B.q._our_book, true, "detect-tag: and one of ours, by its identity tag")
+    eq(B.q._variant, "quran_hafs-uthmani_kfgqpc_ayah-inline_ar-en-sahih", "detect-tag: its variant id is kept")
+    eq(B.q._riwayah, "hafs", "detect-tag: its riwayah")
+    eq(B.q._script, "uthmani", "detect-tag: its script")
+    eq(B.opens, 0, "detect-tag: the tag needs no look inside the file")
+    B.q = B.open({ identifiers = "urn:uuid:a\nurn:quran-ebook:quran_warsh-uthmani_kfgqpc_flow_ar",
+        keywords = "Quran", description = "Continuous text" })
+    B.q:_detectQuranBook()
+    eq(B.q._riwayah, "warsh", "detect-tag: a Warsh book is known by its tag, whatever its description says")
+    B.q = B.open({ identifiers = "urn:quran-ebook:quran_hafs-indopak_nastaleeq_flow_ar", keywords = "Quran" })
+    B.q:_detectQuranBook()
+    eq(B.q._script, "indopak", "detect-tag: an IndoPak book is known by its tag")
+    eq(B.q._riwayah, "hafs", "detect-tag: and read as Hafs")
+    -- the reader took our subject out in KOReader's book information
+    B.q = B.open({ identifiers = B.TODAY, keywords = "Quran" }, { keywords = "Fiction" })
+    eq(B.q:_detectQuranBook(), true, "detect-tag: a book of ours whose subject the reader edited away is a Quran book")
+    eq(B.q._our_book, true, "detect-tag: and still ours")
+    -- PK-020: Calibre's forms of the tag
+    B.q = B.open({ identifiers = "quran-ebook:quran_hafs-uthmani_kfgqpc_ayah-inline_ar-en-sahih\n"
+        .. "uuid:605b38ed-a1d8-5fee-8500-f3b766b8ab7c\nurn:uuid:605b38ed-a1d8-5fee-8500-f3b766b8ab7c", keywords = "Quran" })
+    B.q:_detectQuranBook()
+    eq(B.q._our_book and B.q._variant, "quran_hafs-uthmani_kfgqpc_ayah-inline_ar-en-sahih",
+        "detect-calibre: a book whose metadata Calibre changed is ours, its variant known")
+    B.q = B.open({ identifiers = "QURAN-EBOOK:quran_warsh-uthmani_kfgqpc_ayah-inline_ar-en-sahih\n"
+        .. "uuid:82d5eea5-77e9-4a48-a394-581508b50e1a", keywords = "Quran" })
+    B.q:_detectQuranBook()
+    eq(B.q._our_book and B.q._riwayah, "warsh", "detect-calibre: a book Calibre converted is ours, its riwayah known")
+    -- a book of v0.10.0: its publisher is in its file
+    B.opens = 0
+    B.q = B.open({ identifiers = "urn:uuid:d5111c45-aeb7-57a4-99af-c37921c8639a", keywords = "Quran",
+        description = "Riwayat Hafs 'an 'Asim, ayah-by-ayah" })
+    eq(B.q:_detectQuranBook(), true, "detect-old: a book of v0.10.0 is a Quran book")
+    eq(B.q._our_book, true, "detect-old: and one of ours, by the subject and publisher of its package file")
+    eq(B.opens, 1, "detect-old: after one look inside the file, for the publisher")
+    eq(B.q._variant, nil, "detect-old: it has no variant id")
+    eq(B.q._script, nil, "detect-old: its script is not known")
+    eq(B.q._riwayah, "hafs", "detect-old: its riwayah by its description")
+    B.q = B.open({ identifiers = "urn:uuid:6625979d-d128-5a66-b6dd-08798832b337", keywords = "Quran",
+        description = "Riwayat Warsh 'an Nafi', continuous text" })
+    B.q:_detectQuranBook()
+    eq(B.q._riwayah, "warsh", "detect-old: a Warsh book from before the tag by its description, as before")
+    -- other people's books
+    package.loaded["ffi/archiver"] = B.book((B.V010:gsub("quran%-ebook</dc:publisher>", "Dar al-Kitab</dc:publisher>")))
+    B.q = B.open({ keywords = "Quran", description = "The Noble Quran" })
+    eq(B.q:_detectQuranBook(), true, "detect-other: another publisher's book with the subject Quran is a Quran book (the broad rule)")
+    eq(B.q._our_book, false, "detect-other: but not one of ours")
+    B.opens = 0
+    B.q = B.open({ keywords = "Quranic studies", description = "An introduction" })
+    eq(B.q:_detectQuranBook(), true, "detect-other: a book with the subject Quranic studies is a Quran book, as before")
+    eq(B.q._our_book, false, "detect-other: and not one of ours")
+    eq(B.opens, 0, "detect-other: and its file is not looked into")
+    B.q = B.open({ keywords = "Fiction", description = "A tale" })
+    eq(B.q:_detectQuranBook(), false, "detect-other: a novel is not a Quran book")
+    eq(B.q._our_book ~= true, true, "detect-other: nor ours")
+    eq(B.opens, 0, "detect-other: nor looked into")
+    package.loaded["ffi/archiver"] = { Reader = { new = function() error("not a zip") end } }
+    B.q = B.open({ keywords = "Quran" })
+    eq(B.q:_detectQuranBook(), true, "detect-old: a file that cannot be read, with our subject, is a Quran book")
+    eq(B.q._our_book, false, "detect-old: not known to be ours")
+    -- a book of our first release, v0.1.0: no tag, no subject, no
+    -- publisher (its creator is "quran-ebook"); juz entries in its contents
+    B.q = B.open({ authors = "quran-ebook" })
+    B.q._getJuzTocPages = function() return { 1 } end
+    eq(B.q:_detectQuranBook(), true, "detect-old: a book known only by its juz entries (v0.1.0) is a Quran book, as before")
+    eq(B.q._our_book, false, "detect-old: but not ours any more (Setup leaves it alone)")
+    -- KOReader's own copy of the metadata keeps no identifiers on either
+    -- build of 2026; a document that cannot hand over its own is read by
+    -- that copy, and a fault there changes nothing
+    B.q = B.open({ identifiers = B.TODAY, keywords = "Quran" }, { identifiers = B.TODAY, keywords = "Quran" })
+    B.q.ui.document.getProps = nil
+    B.q:_detectQuranBook()
+    eq(B.q._our_book, true, "detect-tag: a copy that keeps the identifiers is read too")
+    B.q.ui.document.getProps = function() error("engine gone") end
+    eq(B.q:_detectQuranBook(), true, "detect-tag: a document that raises does not break the detection")
+    -- the broad rule stays the detection's for every book that is not
+    -- ours: compared with main.lua's own rule as it stood before the module
+    -- (e84c976, copied here word for word), on the samples of the guard's
+    -- agreement check until 2026-12-11 (the file cannot be read here, so
+    -- no sample is ours by its package)
+    function B.oldRule(props)
+        local kw = props.keywords or ""
+        local desc = props.description or ""
+        if kw:find("Quran") or desc:find("Quran") then return true end
+        return false
+    end
+    B.same = {}
+    for _i, s in ipairs({ { "Quran", nil }, { nil, "Riwayat Warsh 'an Nafi', Quran" }, { "Fiction", "x" },
+                          { nil, nil }, { "Quranic studies", "" }, { "quran", "" } }) do
+        B.p = { keywords = s[1], description = s[2] }
+        if B.open(B.p):_detectQuranBook() ~= B.oldRule(B.p) then
+            B.same[#B.same + 1] = tostring(s[1]) .. "/" .. tostring(s[2])
+        end
+    end
+    eq(table.concat(B.same, ", "), "", "detect-broad: for a book that is not ours the detection answers as main.lua's rule did")
+    package.loaded["ffi/archiver"] = B.keep
+
+    -- TO-038, the identity-tag half: the tag read by KOReader's own engine
+    -- from the real books of today, and the detection on what the engine
+    -- hands over. A book from before the tag (its package file has none
+    -- either) is a skip line: rebuild the books (dev/README.md).
+    package.loaded["ffi/archiver"] = nil
+    B.arch_ok, B.arch = pcall(require, "ffi/archiver")
+    if book_f and cre_ok and B.arch_ok and type(B.arch) == "table" and B.arch.Reader then
+        for _i, path in ipairs({ CRE_BOOK, harness.books.flow }) do
+            local stem = path:match("([^/]+)%.epub$")
+            local fh = io.open(path)
+            if fh then
+                fh:close()
+                local doc = cre.newDocView(600, 800, 0)
+                local props = doc:loadDocument(path) and doc:getDocumentProps() or {}
+                doc:close()
+                local in_file = (BK.variantOf((BK.packageMeta((BK.readEpub(path))) or {}).identifiers))
+                if in_file == nil then
+                    harness.skip("book-real: " .. stem .. " is from before the identity tag (rebuild it)")
+                else
+                    eq((BK.variantOf(props.identifiers)), stem, "book-real: the engine hands over the tag of " .. stem)
+                    B.q = B.open(props, nil, path)
+                    eq(B.q:_detectQuranBook() and B.q._our_book and B.q._variant, stem,
+                        "book-real: the detection knows " .. stem .. " as ours by its tag")
+                    eq(B.q._script, "uthmani", "book-real: and its script")
+                end
+            else
+                harness.skip("book-real: tag check (no " .. path .. ")")
+            end
+        end
+        -- a book of ours from before the tag, through the engine and the
+        -- real archive reader
+        B.path = DATA_ROOT .. "/tests/quran_hafs_indopak_indopak_wbw_ar-en-sahih.epub"
+        if exists(B.path) then
+            B.doc = cre.newDocView(600, 800, 0)
+            B.props = B.doc:loadDocument(B.path) and B.doc:getDocumentProps() or {}
+            B.doc:close()
+            B.q = B.open(B.props, nil, B.path)
+            B.q:_detectQuranBook()
+            eq(B.q._our_book, true, "book-real: a book of ours from before the tag is ours by its subject and publisher")
+        else
+            harness.skip("book-real: a book from before the tag (not in the book repository's tests/)")
+        end
+    else
+        harness.skip("book-real tag checks (KOReader's engine, its archive reader or " .. CRE_BOOK .. " unavailable)")
+    end
+
+    -- books written here, read back by KOReader's own archive reader (and
+    -- two of them opened by its engine): our subject and publisher, another
+    -- publisher's, a tag only inside a comment, and the name .epub3, which
+    -- KOReader opens as an EPUB too (the review of 2026-12-11)
+    if B.arch_ok and type(B.arch) == "table" and B.arch.Writer then
+        function B.write(name, meta)
+            local path = harness.tmp(name)
+            local w = B.arch.Writer:new()
+            if not w:open(path, "epub") then return nil end
+            local ok = w:addFileFromMemory("mimetype", "application/epub+zip") and true
+            ok = ok and w:addFileFromMemory("META-INF/container.xml", '<?xml version="1.0"?>'
+                .. '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
+                .. '<rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>'
+                .. '</rootfiles></container>') and true
+            ok = ok and w:addFileFromMemory("OEBPS/content.opf", '<?xml version="1.0" encoding="utf-8"?>'
+                .. '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">'
+                .. '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                .. '<dc:identifier id="id">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>'
+                .. '<dc:title>A test book</dc:title><dc:language>en</dc:language>' .. meta .. '</metadata>'
+                .. '<manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>'
+                .. '<spine><itemref idref="c1"/></spine></package>') and true
+            ok = ok and w:addFileFromMemory("OEBPS/c1.xhtml", '<?xml version="1.0" encoding="utf-8"?>'
+                .. '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>A test book</title></head>'
+                .. '<body><p>A test book.</p></body></html>') and true
+            w:close()
+            return ok and path or nil
+        end
+        B.cases = {
+            { "ours.epub", "<dc:subject>Quran</dc:subject><dc:publisher>quran-ebook</dc:publisher>", true,
+              "a book with our subject and publisher is ours" },
+            { "other.epub", "<dc:subject>Quran</dc:subject><dc:publisher>Another Press</dc:publisher>", false,
+              "another publisher's book with the subject Quran is not" },
+            { "comment.epub", "<!-- <dc:identifier>urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar</dc:identifier> -->"
+              .. "<dc:subject>Quran</dc:subject>", false, "nor a book whose tag is only inside a comment" },
+            { "ours.epub3", "<dc:subject>Quran</dc:subject><dc:publisher>quran-ebook</dc:publisher>", true,
+              "a book named .epub3 is looked into as well" },
+        }
+        for _i, c in ipairs(B.cases) do
+            B.path = B.write(c[1], c[2])
+            if B.path then
+                eq(BK.oursByPackage(BK.packageMeta((BK.readEpub(B.path)))), c[3], "book-archive: " .. c[4])
+            else
+                harness.skip("book-archive: " .. c[1] .. " could not be written")
+            end
+        end
+        -- the whole way: KOReader's engine opens the book, the detection
+        -- reads what it hands over and looks inside the file
+        if cre_ok then
+            for _i, c in ipairs({ { "other.epub", false, "another publisher's book is a Quran book and not ours" },
+                                  { "ours.epub3", true, "a book of ours from before the tag named .epub3 is ours" } }) do
+                B.path = harness.tmp(c[1])
+                if exists(B.path) then
+                    B.doc = cre.newDocView(600, 800, 0)
+                    B.props = B.doc:loadDocument(B.path) and B.doc:getDocumentProps() or {}
+                    B.doc:close()
+                    B.q = B.open(B.props, nil, B.path)
+                    eq(tostring(B.q:_detectQuranBook()) .. "/" .. tostring(B.q._our_book), "true/" .. tostring(c[2]),
+                        "book-real: " .. c[3])
+                else
+                    harness.skip("book-real: " .. c[1] .. " was not written")
+                end
+            end
+        else
+            harness.skip("book-real: the books written here (KOReader's engine unavailable)")
+        end
+    else
+        harness.skip("book-archive checks (KOReader's archive reader unavailable)")
+    end
+    package.loaded["ffi/archiver"] = B.keep
 end
 
 -- 2026-11-11: the book style guard (quran_setup.lua). A reader whose
@@ -10583,9 +11018,7 @@ do
     eq(sg_a ~= nil and sg_b ~= nil and sg_a < sg_b, true,
         "guard: helper block markers present")
     local SG = assert(loadstring(ssrc:sub(sg_a, sg_b - 1)
-        .. "\nreturn { isQuran = isQuranMeta, ours = isOurSubject, ourBook = isOurBook,"
-        .. " effective = effective, on = styleOn,"
-        .. " opfPath = containerOpfPath, opfMeta = opfMeta, early = earlyPlan,"
+        .. "\nreturn { effective = effective, on = styleOn, early = earlyPlan,"
         .. " ready = readyPlan, FLAG = FLAG, STYLE = STYLE_KEY, FONTS = FONTS_KEY,"
         .. " WEIGHT = WEIGHT_KEY, inherited = inheritedWeight, weightText = weightText,"
         .. " noticeParts = noticeParts, TOP = TOP_KEY, SYNC = SYNC_KEY, ROOM = BAR_ROOM,"
@@ -10630,60 +11063,9 @@ do
         eq(w, nil, "guard-notice: nor a weight that is not 0 any more")
     end
 
-    -- the plugin's broad metadata test, kept in step with its detection
-    eq(SG.isQuran("Quran", nil), true, "guard: subject Quran counts for the detection")
-    eq(SG.isQuran(nil, "The Noble Quran, Hafs"), true, "guard: a description with Quran counts for it")
-    eq(SG.isQuran("Tafsir\nQuran", ""), true, "guard: one subject among several")
-    eq(SG.isQuran("Fiction", "A short test book."), false, "guard: a novel does not")
-    eq(SG.isQuran(nil, nil), false, "guard: no metadata does not")
-    eq(SG.isQuran({}, 5), false, "guard: odd metadata types do not")
-    -- one of OURS: narrower, because the guard changes a book's settings
-    eq(SG.ours("Quran"), true, "guard-ours: the subject line our builder writes")
-    eq(SG.ours("Tafsir\n Quran \nArabic"), true, "guard-ours: that line among several subjects")
-    eq(SG.ours("Quranic studies"), false, "guard-ours: a book about the Quran is somebody else's")
-    eq(SG.ours("The Quran"), false, "guard-ours: a subject that only contains the word")
-    eq(SG.ours("quran"), false, "guard-ours: the exact spelling, as in the detection")
-    eq(SG.ours(nil), false, "guard-ours: no subject")
-    eq(SG.ours({}), false, "guard-ours: an odd type")
-    eq(SG.ourBook(true, "Quran", "Riwayat Hafs"), true, "guard-ours: detected, with our subject")
-    eq(SG.ourBook(true, nil, nil), true,
-        "guard-ours: detected by its structure alone (our older books carry no subject)")
-    eq(SG.ourBook(true, "Quranic studies", ""), false,
-        "guard-ours: detected only because its subject mentions the Quran: not ours")
-    eq(SG.ourBook(true, nil, "A commentary on the Quran"), false,
-        "guard-ours: detected only because its description mentions the Quran: not ours")
-    eq(SG.ourBook(false, "Quran", nil), false, "guard-ours: a book the plugin does not detect")
-    eq(SG.ourBook(nil, nil, nil), false, "guard-ours: nothing known")
-    do
-        -- the broad test must agree with the plugin's own detection
-        local dchunk = "local logger = { dbg = function() end, info = function() end }\n"
-            .. "local Quran = {}\n"
-            .. extract("--- Detect whether the current book is a quran-ebook EPUB",
-                       "--- Warsh->Hafs alignment map")
-            .. "\nreturn Quran\n"
-        local DET = assert(loadstring(dchunk))()
-        local samples = {
-            { "Quran", nil }, { nil, "Riwayat Warsh 'an Nafi', Quran" },
-            { "Fiction", "x" }, { nil, nil }, { "Quranic studies", "" }, { "quran", "" },
-        }
-        local same = true
-        for _i, s in ipairs(samples) do
-            local inst = {
-                ui = { doc_props = { keywords = s[1], description = s[2] },
-                       document = { info = { has_pages = false } } },
-                _getJuzTocPages = function() return nil end,
-                _detectQuranBook = DET._detectQuranBook,
-            }
-            if inst:_detectQuranBook() ~= SG.isQuran(s[1], s[2]) then same = false end
-        end
-        eq(same, true, "guard: the broad test agrees with the plugin's book detection")
-        -- and whatever is ours by its subject is also detected
-        local inside = true
-        for _i, s in ipairs(samples) do
-            if SG.ours(s[1]) and not SG.isQuran(s[1], s[2]) then inside = false end
-        end
-        eq(inside, true, "guard: a book that is ours by its subject is always a detected Quran book")
-    end
+    -- (Which book is ours, the broad rule, and reading the package file
+    -- are quran_book.lua's since 2026-12-11: the book-* and detect-*
+    -- checks, and the setup-* checks after this block.)
 
     -- which value a switch opens with
     eq(SG.effective(0, 1), 0, "guard: the book's own saved value wins, even off")
@@ -10694,31 +11076,6 @@ do
     eq(SG.on(1, 0), false, "guard: fonts off is off")
     eq(SG.on(0, 1), false, "guard: style off is off")
     eq(SG.on(nil, nil), false, "guard: unknown values are not on")
-
-    -- reading the package file
-    eq(SG.opfPath('<rootfile full-path="OEBPS/package.opf" media-type="x"/>'),
-        "OEBPS/package.opf", "guard: package path from the container")
-    eq(SG.opfPath("<rootfile full-path = 'content.opf'/>"), "content.opf",
-        "guard: single quotes and spaces around the equals sign")
-    eq(SG.opfPath("<container/>"), nil, "guard: a container without a package path")
-    eq(SG.opfPath(nil), nil, "guard: no container text")
-    do
-        local opf = [[<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:title>T</dc:title>
-    <dc:description>Riwayat Warsh &#x27;an Nafi&#x27;, ayah-by-ayah</dc:description>
-    <dc:publisher>quran-ebook</dc:publisher>
-    <dc:subject>Quran</dc:subject>
-    <dc:subject id="s2">Tafsir</dc:subject>
-</metadata>]]
-        local kw, desc = SG.opfMeta(opf)
-        eq(kw, "Quran\nTafsir", "guard: every subject is read")
-        eq(desc ~= nil and desc:find("Warsh", 1, true) ~= nil, true, "guard: the description is read")
-        eq(SG.ours(kw), true, "guard: our own package text is recognised as ours")
-        local kw2, desc2 = SG.opfMeta("<metadata><dc:title>T</dc:title></metadata>")
-        eq(kw2, nil, "guard: no subject gives none")
-        eq(desc2, nil, "guard: no description gives none")
-        eq(select("#", SG.opfMeta(nil)), 2, "guard: no package text gives two empty values")
-    end
 
     -- before the book is loaded
     local function early(o)
@@ -10739,47 +11096,47 @@ do
         "guard-early: defaults off and a book never opened: look inside the file")
     eq(early({ default_css = 1, default_fonts = 0 }), "peek",
         "guard-early: only the fonts default off still counts")
-    eq(early({ default_css = 0, default_fonts = 0, props = { keywords = "Quran" } }), "fix",
-        "guard-early: defaults off and saved metadata says Quran")
-    eq(early({ default_css = 0, default_fonts = 0, props = { keywords = "Fiction" } }), "skip",
+    -- 2026-12-11: `ours` is what quran_book.lua makes of the metadata
+    -- KOReader saved (savedVerdict; its own checks are the book-saved ones)
+    eq(early({ default_css = 0, default_fonts = 0, ours = true }), "fix",
+        "guard-early: defaults off and the saved metadata has our tag")
+    eq(early({ default_css = 0, default_fonts = 0, ours = false }), "skip",
         "guard-early: defaults off, another book: left alone, no look inside")
-    eq(early({ saved_css = 0, saved_fonts = 0, props = { keywords = "Quran" } }), "fix",
+    eq(early({ saved_css = 0, saved_fonts = 0, ours = true }), "fix",
         "guard-early: a Quran book saved as off under stock defaults (opened before the guard)")
-    eq(early({ saved_css = 1, saved_fonts = 0, props = { keywords = "Quran" } }), "fix",
+    eq(early({ saved_css = 1, saved_fonts = 0, ours = true }), "fix",
         "guard-early: style on but fonts off is fixed too")
-    eq(early({ default_css = 0, default_fonts = 0, props = { description = "On the Quran" } }), "skip",
-        "guard-early: a book that only mentions the Quran in its description is not ours")
-    eq(early({ default_css = 0, default_fonts = 0, props = { keywords = "Quranic studies" } }), "skip",
-        "guard-early: nor is a book about the Quran")
+    eq(early({ default_css = 0, default_fonts = 0, ours = nil }), "peek",
+        "guard-early: saved metadata that leaves it open (our subject, no tag): look inside the file")
     eq(early({ default_css = 0, default_fonts = 0, saved_css = 1, saved_fonts = 1,
-               props = { keywords = "Quran" } }), "skip",
+               ours = true }), "skip",
         "guard-early: the book's own saved on needs nothing")
     eq(early({ default_css = 0, default_fonts = 0, flag = { state = "fixed" },
-               saved_css = 0, saved_fonts = 0, props = { keywords = "Quran" } }), "skip",
+               saved_css = 0, saved_fonts = 0, ours = true }), "skip",
         "guard-early: a book seen before is the reader's (a manual off stays off)")
     eq(early({ default_css = 0, default_fonts = 0, paged = true,
-               props = { keywords = "Quran" } }), "skip",
+               ours = true }), "skip",
         "guard-early: a paged document is left alone")
     eq(early({ guard_on = false, default_css = 0, default_fonts = 0,
-               props = { keywords = "Quran" } }), "skip",
+               ours = true }), "skip",
         "guard-early: the guard's own switch off means nothing happens")
     eq(early({ default_weight = -0.5 }), "peek",
         "guard-early: a default weight and a book never opened: look inside the file")
-    eq(early({ default_weight = -0.5, props = { keywords = "Quran" } }), "fix",
+    eq(early({ default_weight = -0.5, ours = true }), "fix",
         "guard-early: a Quran book that would take a default weight is fixed")
-    eq(early({ default_weight = -0.5, props = { keywords = "Fiction" } }), "skip",
+    eq(early({ default_weight = -0.5, ours = false }), "skip",
         "guard-early: another book keeps the reader's default weight")
-    eq(early({ default_weight = -0.5, saved_weight = -0.5, props = { keywords = "Quran" } }), "skip",
+    eq(early({ default_weight = -0.5, saved_weight = -0.5, ours = true }), "skip",
         "guard-early: a weight saved in the book is left alone")
-    eq(early({ default_weight = 1, saved_weight = 0, props = { keywords = "Quran" } }), "skip",
+    eq(early({ default_weight = 1, saved_weight = 0, ours = true }), "skip",
         "guard-early: a book with its own 0 needs nothing")
-    eq(early({ default_weight = 0, props = { keywords = "Quran" } }), "skip",
+    eq(early({ default_weight = 0, ours = true }), "skip",
         "guard-early: a default weight of 0 needs nothing")
-    eq(early({ default_weight = -0.5, flag = { state = "ok" }, props = { keywords = "Quran" } }), "skip",
+    eq(early({ default_weight = -0.5, flag = { state = "ok" }, ours = true }), "skip",
         "guard-early: a book seen before is the reader's, whatever the default weight")
-    eq(early({ guard_on = false, default_weight = -0.5, props = { keywords = "Quran" } }), "skip",
+    eq(early({ guard_on = false, default_weight = -0.5, ours = true }), "skip",
         "guard-early: the guard's switch off covers the weight")
-    eq(early({ default_weight = -0.5, paged = true, props = { keywords = "Quran" } }), "skip",
+    eq(early({ default_weight = -0.5, paged = true, ours = true }), "skip",
         "guard-early: a paged document is left alone with a default weight too")
 
     -- 2026-11-20: the top margin. The plugin's top bar is painted inside
@@ -10808,19 +11165,19 @@ do
         eq(SG.inheritedTop(nil, "x", 15, 28), 15, "guard-top: an odd default type falls back to the stock value")
         eq(early({ stock_top = 15, fit_top = 28 }), "peek",
             "guard-top-early: bar on, a book never opened: look inside the file")
-        eq(early({ stock_top = 15, fit_top = 28, props = { keywords = "Quran" } }), "fix",
+        eq(early({ stock_top = 15, fit_top = 28, ours = true }), "fix",
             "guard-top-early: a Quran book that would take a margin too small for the bar is fixed")
-        eq(early({ stock_top = 15, fit_top = 28, props = { keywords = "Fiction" } }), "skip",
+        eq(early({ stock_top = 15, fit_top = 28, ours = false }), "skip",
             "guard-top-early: another book keeps the reader's margin")
-        eq(early({ stock_top = 15, fit_top = nil, props = { keywords = "Quran" } }), "skip",
+        eq(early({ stock_top = 15, fit_top = nil, ours = true }), "skip",
             "guard-top-early: the bar off: the margin is left alone")
-        eq(early({ stock_top = 15, fit_top = 28, saved_top = 15, props = { keywords = "Quran" } }), "skip",
+        eq(early({ stock_top = 15, fit_top = 28, saved_top = 15, ours = true }), "skip",
             "guard-top-early: a margin saved in the book is left alone")
-        eq(early({ stock_top = 15, fit_top = 28, default_top = 30, props = { keywords = "Quran" } }), "skip",
+        eq(early({ stock_top = 15, fit_top = 28, default_top = 30, ours = true }), "skip",
             "guard-top-early: a reader's default that holds the bar is left alone")
-        eq(early({ stock_top = 15, fit_top = 28, flag = { state = "ok" }, props = { keywords = "Quran" } }), "skip",
+        eq(early({ stock_top = 15, fit_top = 28, flag = { state = "ok" }, ours = true }), "skip",
             "guard-top-early: a book seen before is the reader's")
-        eq(early({ guard_on = false, stock_top = 15, fit_top = 28, props = { keywords = "Quran" } }), "skip",
+        eq(early({ guard_on = false, stock_top = 15, fit_top = 28, ours = true }), "skip",
             "guard-top-early: the guard's switch off covers the margin")
         local st, w, top = SG.noticeParts({ state = "fixed", top = 15, top_to = 28 }, true, true, true)
         eq(st, false, "guard-top-notice: a margin-only fix says nothing about the style")
@@ -10905,19 +11262,19 @@ do
         eq(t == 28 and s == nil, true, "guard-side-plan: no pair known: the sides are left")
         eq(early({ stock_sides = { 10, 10 }, fit_side = 16 }), "peek",
             "guard-side-early: page numbers on, a book never opened: look inside the file")
-        eq(early({ stock_sides = { 10, 10 }, fit_side = 16, props = { keywords = "Quran" } }), "fix",
+        eq(early({ stock_sides = { 10, 10 }, fit_side = 16, ours = true }), "fix",
             "guard-side-early: a Quran book that would take sides too small is fixed")
-        eq(early({ stock_sides = { 10, 10 }, fit_side = 16, props = { keywords = "Fiction" } }), "skip",
+        eq(early({ stock_sides = { 10, 10 }, fit_side = 16, ours = false }), "skip",
             "guard-side-early: another book keeps the reader's sides")
-        eq(early({ stock_sides = { 10, 10 }, fit_side = nil, props = { keywords = "Quran" } }), "skip",
+        eq(early({ stock_sides = { 10, 10 }, fit_side = nil, ours = true }), "skip",
             "guard-side-early: page numbers off: the sides are left alone")
-        eq(early({ stock_sides = { 10, 10 }, fit_side = 16, saved_sides = { 10, 10 }, props = { keywords = "Quran" } }),
+        eq(early({ stock_sides = { 10, 10 }, fit_side = 16, saved_sides = { 10, 10 }, ours = true }),
             "skip", "guard-side-early: sides saved in the book are left alone")
-        eq(early({ stock_sides = { 10, 10 }, fit_side = 16, default_sides = { 18, 18 }, props = { keywords = "Quran" } }),
+        eq(early({ stock_sides = { 10, 10 }, fit_side = 16, default_sides = { 18, 18 }, ours = true }),
             "skip", "guard-side-early: a reader's default that holds them is left alone")
-        eq(early({ stock_sides = { 10, 10 }, fit_side = 16, flag = { state = "ok" }, props = { keywords = "Quran" } }),
+        eq(early({ stock_sides = { 10, 10 }, fit_side = 16, flag = { state = "ok" }, ours = true }),
             "skip", "guard-side-early: a book seen before is the reader's")
-        eq(early({ guard_on = false, stock_sides = { 10, 10 }, fit_side = 16, props = { keywords = "Quran" } }),
+        eq(early({ guard_on = false, stock_sides = { 10, 10 }, fit_side = 16, ours = true }),
             "skip", "guard-side-early: the guard's switch off covers the sides")
         local st, wt, tp, sd = SG.noticeParts({ state = "fixed", sides = { 10, 10 }, sides_to = { 16, 16 } },
             true, true, true, true)
@@ -10963,23 +11320,23 @@ do
         -- before loading
         eq(early({ default_turns = false }), "peek",
             "guard-turns-early: stock KOReader, a book never opened: look inside the file")
-        eq(early({ default_turns = false, props = { keywords = "Quran" } }), "fix",
+        eq(early({ default_turns = false, ours = true }), "fix",
             "guard-turns-early: a Quran book that would turn left to right is fixed")
-        eq(early({ default_turns = false, props = { keywords = "Fiction" } }), "skip",
+        eq(early({ default_turns = false, ours = false }), "skip",
             "guard-turns-early: another book keeps the reader's page turns")
-        eq(early({ default_turns = false, saved_turns = false, props = { keywords = "Quran" } }), "skip",
+        eq(early({ default_turns = false, saved_turns = false, ours = true }), "skip",
             "guard-turns-early: a switch saved in the book is left alone")
-        eq(early({ default_turns = true, props = { keywords = "Quran" } }), "skip",
+        eq(early({ default_turns = true, ours = true }), "skip",
             "guard-turns-early: a default that turns right to left needs nothing")
-        eq(early({ default_turns = false, mirrored = true, props = { keywords = "Quran" } }), "skip",
+        eq(early({ default_turns = false, mirrored = true, ours = true }), "skip",
             "guard-turns-early: a mirrored interface turns right to left already")
-        eq(early({ default_turns = true, mirrored = true, props = { keywords = "Quran" } }), "fix",
+        eq(early({ default_turns = true, mirrored = true, ours = true }), "fix",
             "guard-turns-early: a mirrored interface with the switch on turns left to right: fixed")
-        eq(early({ default_turns = false, flag = { state = "ok" }, props = { keywords = "Quran" } }), "skip",
+        eq(early({ default_turns = false, flag = { state = "ok" }, ours = true }), "skip",
             "guard-turns-early: a book seen before is the reader's")
-        eq(early({ guard_on = false, default_turns = false, props = { keywords = "Quran" } }), "skip",
+        eq(early({ guard_on = false, default_turns = false, ours = true }), "skip",
             "guard-turns-early: the guard's switch off covers the page turns")
-        eq(early({ default_turns = false, paged = true, props = { keywords = "Quran" } }), "skip",
+        eq(early({ default_turns = false, paged = true, ours = true }), "skip",
             "guard-turns-early: a paged document is left alone")
         -- once the book is ready
         eq(SG.ready(nil, 1, 1, true, true, nil, true), "turns",
@@ -11157,7 +11514,7 @@ do
         return { Reader = Reader }
     end
     local CONTAINER = '<rootfile full-path="OEBPS/package.opf"/>'
-    local QURAN_OPF = "<dc:subject>Quran</dc:subject>"
+    local QURAN_OPF = "<dc:subject>Quran</dc:subject><dc:publisher>quran-ebook</dc:publisher>"
     local NOVEL_OPF = "<dc:subject>Fiction</dc:subject><dc:description>A tale</dc:description>"
     local saved_arch = package.loaded["ffi/archiver"]
     local saved_grs = G_reader_settings
@@ -11202,7 +11559,7 @@ do
         local cache = os.tmpname()
         local fh = assert(io.open(cache, "w")); fh:write("x"); fh:close()
         local d = load(fakeSettings({ copt_embedded_css = 0, copt_embedded_fonts = 0,
-            doc_props = { keywords = "Quran" }, cache_file_path = cache }))
+            doc_props = { keywords = "Quran", identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" }, cache_file_path = cache }))
         eq(d.copt_embedded_css, 1, "guard-load: a saved-off Quran book gets its style on")
         eq(d.copt_embedded_fonts, 1, "guard-load: and its fonts on")
         eq(type(d.quran_style_guard), "table", "guard-load: the book is marked")
@@ -11260,7 +11617,7 @@ do
         end
         local function plugin(t) return { settings = fakeSettings(t) } end
         local quran_book = function(extra)
-            local s = { doc_props = { keywords = "Quran" } }
+            local s = { doc_props = { keywords = "Quran", identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" } }
             for k, v in pairs(extra or {}) do s[k] = v end
             return fakeSettings(s)
         end
@@ -11476,11 +11833,11 @@ do
     end
     do
         defaults(nil, nil, -0.5)
-        local d = load(fakeSettings({ copt_font_base_weight = -0.5, doc_props = { keywords = "Quran" } }))
+        local d = load(fakeSettings({ copt_font_base_weight = -0.5, doc_props = { keywords = "Quran", identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" } }))
         eq(d.copt_font_base_weight, -0.5, "guard-weight-load: a weight saved in the book is never changed")
         eq(d.quran_style_guard, nil, "guard-weight-load: and the book gets no mark before loading")
         d = load(fakeSettings({ copt_embedded_css = 0, copt_embedded_fonts = 0, copt_font_base_weight = 1,
-            doc_props = { keywords = "Quran" } }))
+            doc_props = { keywords = "Quran", identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" } }))
         eq(d.copt_embedded_css, 1, "guard-weight-load: a style fix still happens beside a saved weight")
         eq(d.copt_font_base_weight, 1, "guard-weight-load: and leaves that weight alone")
         eq(d.quran_style_guard.weight, nil, "guard-weight-load: the mark then names no weight")
@@ -11520,7 +11877,7 @@ do
         eq(d.copt_t_page_margin == nil and d.copt_h_page_margins == nil and d.copt_font_base_weight == nil, true,
             "guard-turns-load: no margin and no weight is written for it")
         opens = 0
-        d = load(fakeSettings({ inverse_reading_order = false, doc_props = { keywords = "Quran" } }))
+        d = load(fakeSettings({ inverse_reading_order = false, doc_props = { keywords = "Quran", identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" } }))
         eq(d.inverse_reading_order, false, "guard-turns-load: a switch saved in the book is never touched")
         eq(d.quran_style_guard, nil, "guard-turns-load: and the book gets no mark before loading")
         eq(opens, 0, "guard-turns-load: and is not looked into")
@@ -11639,9 +11996,10 @@ do
             hasCacheFile = function() return has_cache end,
             invalidateCacheFile = function() counts.invalidated = counts.invalidated + 1 end,
         }
-        local q = { _is_quran_book = true, settings = fakeSettings(), path = PLUGIN_DIR }
+        -- 2026-12-11: one of ours by the plugin's detection (_our_book)
+        local q = { _is_quran_book = true, _our_book = true, settings = fakeSettings(), path = PLUGIN_DIR }
         q.ui = { document = d, doc_settings = fakeSettings({ quran_style_guard = flag }),
-                 doc_props = { keywords = "Quran" },
+                 doc_props = { keywords = "Quran", identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" },
                  reloadDocument = function() counts.reloaded = counts.reloaded + 1 end }
         return q, counts
     end
@@ -11666,7 +12024,7 @@ do
         -- the early look said "ours" but the plugin's detection says no:
         -- the reader is still told what was changed
         local q3 = reader(1, 1, { state = "fixed", notice = true })
-        q3._is_quran_book = false
+        q3._is_quran_book, q3._our_book = false, false
         eq(QS.onReaderReady(q3), nil, "guard-ready: an owed notice does not reopen anything")
         runTicks()
         eq(#shown, 2, "guard-ready: an owed notice is shown even for a book the detection does not claim")
@@ -11742,7 +12100,7 @@ do
     do
         newSession()
         local q, c = reader(0, 0, nil, true)
-        q._is_quran_book = false
+        q._is_quran_book, q._our_book = false, false
         QS.onReaderReady(q); runTicks()
         eq(q.ui.document.configurable.embedded_css, 0, "guard-late: another book is never touched")
         eq(q.ui.doc_settings._d.quran_style_guard, nil, "guard-late: nor marked")
@@ -11755,19 +12113,25 @@ do
         newSession()
         local q, c = reader(0, 0, nil, true)
         q.ui.doc_props = { keywords = "Quranic studies", description = "An introduction" }
+        q._our_book = false
         QS.onReaderReady(q); runTicks()
         eq(q.ui.document.configurable.embedded_css, 0, "guard-late: a book about the Quran is not switched on")
         eq(q.ui.doc_settings._d.quran_style_guard, nil, "guard-late: and gets no mark")
         eq(c.reloaded, 0, "guard-late: and is not reopened")
         eq(QS.styleState(q), "off", "setup: the Setup row still offers the switch for it")
-        -- one of our older books: no subject at all, known by its juz entries
+        -- a book known by its juz entries alone (our first release, v0.1.0,
+        -- had no subject; since 2026-12-11 such a book is not ours: two
+        -- books, 17 downloads in all)
         local q2, c2 = reader(0, 0, nil, true)
         q2.ui.doc_props = {}
-        eq(QS.onReaderReady(q2), "reopening", "guard-late: a book known by its structure alone is ours")
+        q2._our_book = false
+        eq(QS.onReaderReady(q2), nil, "guard-late: a book known by its juz entries alone is not ours any more")
         runTicks()
-        eq(c2.reloaded, 1, "guard-late: and is fixed like the others")
+        eq(c2.reloaded == 0 and q2.ui.doc_settings._d.quran_style_guard == nil, true,
+            "guard-late: and is left as its reader has it (not reopened, no mark)")
         local q3 = reader(0, 0, nil, true)
         q3.ui.doc_props = nil
+        q3._our_book = nil
         newSession()
         eq(pcall(QS.onReaderReady, q3), true, "guard-late: missing metadata does not raise")
     end
@@ -12477,19 +12841,19 @@ do
         end
         eq(N.early({ default_notes = false }), "peek", "guard-notes-early: a book never opened: look inside the file")
         eq(N.early({}), "peek", "guard-notes-early: no default at all is the stock off")
-        eq(N.early({ default_notes = false, props = { keywords = "Quran" } }), "fix",
+        eq(N.early({ default_notes = false, ours = true }), "fix",
             "guard-notes-early: a Quran book that would count its notes is fixed")
-        eq(N.early({ default_notes = false, props = { keywords = "Fiction" } }), "skip",
+        eq(N.early({ default_notes = false, ours = false }), "skip",
             "guard-notes-early: another book keeps the reader's switch")
-        eq(N.early({ default_notes = false, saved_notes = false, props = { keywords = "Quran" } }), "skip",
+        eq(N.early({ default_notes = false, saved_notes = false, ours = true }), "skip",
             "guard-notes-early: a switch saved in the book is left alone")
-        eq(N.early({ default_notes = true, props = { keywords = "Quran" } }), "skip",
+        eq(N.early({ default_notes = true, ours = true }), "skip",
             "guard-notes-early: a default that keeps the notes out needs nothing")
-        eq(N.early({ default_notes = false, flag = { state = "ok" }, props = { keywords = "Quran" } }), "skip",
+        eq(N.early({ default_notes = false, flag = { state = "ok" }, ours = true }), "skip",
             "guard-notes-early: a book seen before is the reader's")
-        eq(N.early({ guard_on = false, default_notes = false, props = { keywords = "Quran" } }), "skip",
+        eq(N.early({ guard_on = false, default_notes = false, ours = true }), "skip",
             "guard-notes-early: the guard's switch off covers the notes")
-        eq(N.early({ default_notes = false, paged = true, props = { keywords = "Quran" } }), "skip",
+        eq(N.early({ default_notes = false, paged = true, ours = true }), "skip",
             "guard-notes-early: a paged document is left alone")
         -- once the book is ready
         eq(SG.ready({ state = "fixed", notice = true, notes = true }, 1, 1, true, true), "notice",
@@ -12553,21 +12917,21 @@ do
         -- file is looked into for the notes
         N.with_notes()
         opens = 0
-        N.d = load(fakeSettings({ doc_props = { keywords = "Quran" } }))
+        N.d = load(fakeSettings({ doc_props = { keywords = "Quran", identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" } }))
         eq(opens == 1 and N.d.hide_nonlinear_flows == true and N.d.quran_style_guard.notes == true, true,
             "guard-notes-load: a book known by its metadata is looked into once for its notes, and set")
         N.without_notes()
         opens = 0
-        N.d = load(fakeSettings({ doc_props = { keywords = "Quran" } }))
+        N.d = load(fakeSettings({ doc_props = { keywords = "Quran", identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" } }))
         eq(opens == 1 and N.d.hide_nonlinear_flows == nil and N.d.quran_style_guard == nil, true,
             "guard-notes-load: the same without notes: looked into, left alone, not marked")
         package.loaded["ffi/archiver"] = fakeArchiver({}, "open")
-        N.d = load(fakeSettings({ doc_props = { keywords = "Quran" } }))
+        N.d = load(fakeSettings({ doc_props = { keywords = "Quran", identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" } }))
         eq(N.d.hide_nonlinear_flows == nil and N.d.quran_style_guard == nil, true,
             "guard-notes-load: a file that cannot be read counts as a book without notes")
         N.with_notes()
         opens = 0
-        N.d = load(fakeSettings({ hide_nonlinear_flows = false, doc_props = { keywords = "Quran" } }))
+        N.d = load(fakeSettings({ hide_nonlinear_flows = false, doc_props = { keywords = "Quran", identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" } }))
         eq(N.d.hide_nonlinear_flows, false, "guard-notes-load: a switch saved in the book is never touched")
         eq(N.d.quran_style_guard == nil and opens == 0, true, "guard-notes-load: no mark, no look inside")
         defaults(nil, nil, nil, nil, true)
@@ -13212,14 +13576,14 @@ do
         end
         eq(P.early({}), "peek", "guard-labels-early: a book never opened, stock KOReader: look inside the file")
         eq(P.early({ default_labels = false }), "peek", "guard-labels-early: the same with the default switched off again")
-        eq(P.early({ props = { keywords = "Quran" } }), "fix", "guard-labels-early: a Quran book that would show no page numbers is fixed")
-        eq(P.early({ props = { keywords = "Fiction" } }), "skip", "guard-labels-early: another book keeps the reader's switch")
+        eq(P.early({ ours = true }), "fix", "guard-labels-early: a Quran book that would show no page numbers is fixed")
+        eq(P.early({ ours = false }), "skip", "guard-labels-early: another book keeps the reader's switch")
         eq(P.early({ default_labels = true }), "skip", "guard-labels-early: a default that shows them needs nothing")
-        eq(P.early({ saved_labels = false, props = { keywords = "Quran" } }), "skip",
+        eq(P.early({ saved_labels = false, ours = true }), "skip",
             "guard-labels-early: a switch saved in the book is left alone")
-        eq(P.early({ flag = { state = "ok" }, props = { keywords = "Quran" } }), "skip", "guard-labels-early: a book seen before is the reader's")
-        eq(P.early({ guard_on = false, props = { keywords = "Quran" } }), "skip", "guard-labels-early: the guard's switch off covers the page numbers")
-        eq(P.early({ paged = true, props = { keywords = "Quran" } }), "skip", "guard-labels-early: a paged document is left alone")
+        eq(P.early({ flag = { state = "ok" }, ours = true }), "skip", "guard-labels-early: a book seen before is the reader's")
+        eq(P.early({ guard_on = false, ours = true }), "skip", "guard-labels-early: the guard's switch off covers the page numbers")
+        eq(P.early({ paged = true, ours = true }), "skip", "guard-labels-early: a paged document is left alone")
         -- the notice's parts
         P.p = { SG.noticeParts({ state = "fixed", labels = true }, true, true, true, true, true, true, true) }
         eq(P.p[1] == false and P.p[2] == nil and P.p[3] == nil and P.p[4] == nil and P.p[5] == false
@@ -13324,12 +13688,12 @@ do
         -- a book known by its saved metadata is looked into for it
         P.book(P.OPF, P.NAV)
         opens = 0
-        P.d = load(fakeSettings({ doc_props = { keywords = "Quran" } }), nil, P.q())
+        P.d = load(fakeSettings({ doc_props = { keywords = "Quran", identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" } }), nil, P.q())
         eq(opens == 1 and P.d.pagemap_show_page_labels == true and P.d.quran_style_guard.labels == true, true,
             "guard-labels-load: a book known by its metadata is looked into once for its page list, and set")
         -- the reader's own choices
         opens = 0
-        P.d = load(fakeSettings({ pagemap_show_page_labels = false, doc_props = { keywords = "Quran" } }), nil, P.q())
+        P.d = load(fakeSettings({ pagemap_show_page_labels = false, doc_props = { keywords = "Quran", identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" } }), nil, P.q())
         eq(P.d.pagemap_show_page_labels == false and P.d.copt_h_page_margins == nil and P.d.quran_style_guard == nil
             and opens == 0, true, "guard-labels-load: a switch saved in the book is never touched: no mark, no look inside")
         P.rd({ pagemap_show_page_labels = true })
@@ -13349,13 +13713,13 @@ do
         -- margins of its own and no switch: one opened before KOReader
         -- began to save the switch with every book (November 2025)
         P.rd({})
-        P.d = load(fakeSettings({ copt_h_page_margins = { 10, 10 }, doc_props = { keywords = "Quran" } }), nil, P.q())
+        P.d = load(fakeSettings({ copt_h_page_margins = { 10, 10 }, doc_props = { keywords = "Quran", identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" } }), nil, P.q())
         eq(P.d.pagemap_show_page_labels == nil and SG.same(P.d.copt_h_page_margins, { 10, 10 }), true,
             "guard-labels-load: side margins saved in the book that are too small: neither they nor the numbers are touched")
         eq(P.d.quran_style_guard, nil, "guard-labels-load: and the book is not marked")
-        P.d = load(fakeSettings({ copt_h_page_margins = { 16, 10 }, doc_props = { keywords = "Quran" } }), nil, P.q())
+        P.d = load(fakeSettings({ copt_h_page_margins = { 16, 10 }, doc_props = { keywords = "Quran", identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" } }), nil, P.q())
         eq(P.d.pagemap_show_page_labels, nil, "guard-labels-load: one saved side too small is enough to leave the numbers off")
-        P.d = load(fakeSettings({ copt_h_page_margins = { 16, 20 }, doc_props = { keywords = "Quran" } }), nil, P.q())
+        P.d = load(fakeSettings({ copt_h_page_margins = { 16, 20 }, doc_props = { keywords = "Quran", identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" } }), nil, P.q())
         eq(P.d.pagemap_show_page_labels == true and SG.same(P.d.copt_h_page_margins, { 16, 20 })
             and P.d.quran_style_guard.labels == true and P.d.quran_style_guard.sides == nil, true,
             "guard-labels-load: saved side margins that hold the numbers: the numbers are switched on, the margins kept")
@@ -13388,7 +13752,7 @@ do
         -- switch: one opened under a KOReader of autumn 2025) is counted
         -- out whatever the reader's defaults say
         P.d = load(fakeSettings({ pagemap_chars_per_synthetic_page = 1500, copt_h_page_margins = { 20, 20 },
-            doc_props = { keywords = "Quran" } }), nil, P.q())
+            doc_props = { keywords = "Quran", identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" } }), nil, P.q())
         eq(P.d.pagemap_show_page_labels == nil and P.d.quran_style_guard == nil, true,
             "guard-labels-load: a book with a count by characters of its own saved gets no numbers in its margin")
         -- a reader who has KOReader ask about a new book's page numbers
@@ -13416,7 +13780,7 @@ do
         P.d = load(fakeSettings({ quran_style_guard = { state = "ok" } }), nil, P.q())
         eq(P.d.pagemap_show_page_labels, nil, "guard-labels-load: a book with the guard's mark is left alone")
         package.loaded["ffi/archiver"] = fakeArchiver({}, "open")
-        P.d = load(fakeSettings({ doc_props = { keywords = "Quran" } }), nil, P.q())
+        P.d = load(fakeSettings({ doc_props = { keywords = "Quran", identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" } }), nil, P.q())
         eq(P.d.pagemap_show_page_labels == nil and P.d.quran_style_guard == nil, true,
             "guard-labels-load: a file that cannot be read counts as a book without page numbers")
         -- with the top bar on and stock KOReader in everything: one step, one mark
@@ -13851,6 +14215,113 @@ do
     eq(src:find("pcall(function() return setup and setup.menuItem(self) end)", 1, true) ~= nil
         and src:find("table.insert(menu_items.quran.sub_item_table, setup_row)", 1, true) ~= nil,
         true, "guard-wire: the Setup row is added to the Quran menu, and a fault in it cannot take the menu down")
+end
+
+-- 2026-12-11: Setup asks quran_book.lua whether a book is ours (task
+-- plugin-detection): before loading by the tag KOReader saved for a book
+-- it opened before, else by a look inside the file (the tag, or our
+-- subject and publisher); after loading by the plugin's detection
+-- (quran._our_book). The cases where the rule before differs (a subject
+-- line "Quran" alone was ours, and so was a book known only by its juz
+-- entries) failed on the code from before.
+do
+    local S = { QS = dofile(PLUGIN_DIR .. "/quran_setup.lua"), opens = 0,
+        keep_arch = package.loaded["ffi/archiver"], keep_grs = G_reader_settings }
+    function S.settings(init)
+        local d = {}
+        for k, v in pairs(init or {}) do d[k] = v end
+        return { _d = d,
+            readSetting = function(_, k) return d[k] end,
+            saveSetting = function(_, k, v) d[k] = v end,
+            isFalse = function(_, k) return d[k] == false end,
+            isTrue = function(_, k) return d[k] == true end,
+            flush = function() end }
+    end
+    -- KOReader's archive reader, serving one package file and counting the
+    -- looks inside
+    function S.archive(pkg)
+        local R = {}
+        R.__index = R
+        function R.new(cls) return setmetatable({ seen = {}, i = 0 }, cls) end
+        function R.open() S.opens = S.opens + 1 return true end
+        function R.iterate(self)
+            local files = { { "META-INF/container.xml", '<rootfile full-path="OEBPS/package.opf"/>' },
+                            { "OEBPS/package.opf", pkg } }
+            self.i = 0
+            return function()
+                self.i = self.i + 1
+                local f = files[self.i]
+                if not f then return nil end
+                self.seen[f[1]] = f[2]
+                return { path = f[1] }
+            end
+        end
+        function R.extractToMemory(self, p) return self.seen[p] end
+        function R.close() end
+        return { Reader = R }
+    end
+    -- the reader's defaults: style and fonts off for a new book (what the
+    -- guard is for); page turns, notes and page numbers as wanted already
+    G_reader_settings = { readSetting = function(_, k)
+        if k == "copt_embedded_css" or k == "copt_embedded_fonts" then return 0 end
+        if k == "inverse_reading_order" or k == "hide_nonlinear_flows" or k == "pagemap_show_page_labels" then
+            return true
+        end
+    end }
+    -- before loading: does the guard switch the book's style on? `saved`:
+    -- what KOReader saved of a book it opened before (nil: a new book)
+    function S.load(saved, pkg)
+        package.loaded["ffi/archiver"] = S.archive(pkg)
+        local ds = S.settings({ doc_props = saved })
+        S.QS.beforeLoad({ settings = S.settings() }, ds, { file = "/books/b.epub", info = { has_pages = false } })
+        return ds._d.copt_embedded_css == 1
+    end
+    S.TODAY = '<dc:identifier id="bookid">urn:uuid:605b38ed-a1d8-5fee-8500-f3b766b8ab7c</dc:identifier>'
+        .. '<dc:identifier>urn:quran-ebook:quran_hafs-uthmani_kfgqpc_ayah-inline_ar-en-sahih</dc:identifier>'
+        .. '<dc:publisher>quran-ebook</dc:publisher><dc:subject>Quran</dc:subject>'
+    S.V010 = '<dc:identifier id="bookid">urn:uuid:d5111c45-aeb7-57a4-99af-c37921c8639a</dc:identifier>'
+        .. '<dc:publisher>quran-ebook</dc:publisher><dc:subject>Quran</dc:subject>'
+    S.OTHER = '<dc:identifier>urn:isbn:9780000000002</dc:identifier>'
+        .. '<dc:publisher>Dar al-Kitab</dc:publisher><dc:subject>Quran</dc:subject>'
+    eq(S.load(nil, S.TODAY), true, "setup-ours: a new book of today is set up before loading")
+    eq(S.load(nil, S.V010), true, "setup-ours: a new book of v0.10.0 too (our subject and publisher)")
+    eq(S.load(nil, S.OTHER), false,
+        "setup-ours: another publisher's new book with the subject Quran keeps the reader's settings")
+    eq(S.load(nil, '<dc:identifier>urn:quran-ebook:quran_warsh-uthmani_kfgqpc_flow_ar</dc:identifier>'), true,
+        "setup-ours: a new book with our tag and no subject is set up (the tag decides)")
+    eq(S.load(nil, '<dc:publisher>quran-ebook</dc:publisher>'
+        .. '<dc:identifier opf:scheme="QURAN-EBOOK">quran_hafs-uthmani_kfgqpc_ayah-inline_ar-en-sahih</dc:identifier>'
+        .. '<dc:subject>Quran</dc:subject>'), true, "setup-ours: a book Calibre converted to EPUB 2 is set up")
+    S.opens = 0
+    eq(S.load({ identifiers = "urn:uuid:605b38ed\nurn:quran-ebook:quran_hafs-uthmani_kfgqpc_ayah-inline_ar-en-sahih",
+        keywords = "Quran" }, S.OTHER), true, "setup-ours: a book of today opened before is known by its saved tag")
+    eq(S.opens, 0, "setup-ours: without a look inside its file")
+    eq(S.load({ keywords = "Quran" }, S.V010), true,
+        "setup-ours: a book of v0.10.0 opened before is set up after a look inside its file")
+    eq(S.opens, 1, "setup-ours: one look, for its publisher")
+    eq(S.load({ keywords = "Quran" }, S.OTHER), false,
+        "setup-ours: another publisher's book with the subject Quran, opened before, keeps the reader's settings")
+    S.opens = 0
+    eq(S.load({ keywords = "Quranic studies" }, S.V010), false, "setup-ours: a book about the Quran is left alone")
+    eq(S.opens, 0, "setup-ours: without a look inside its file")
+    -- after loading: a book with its style on that the guard meets for the
+    -- first time is remembered when it is ours, and left alone otherwise
+    function S.ready(our_book, props)
+        local q = { _is_quran_book = true, _our_book = our_book, settings = S.settings(),
+            ui = { document = { file = "/books/b.epub", configurable = { embedded_css = 1, embedded_fonts = 1 } },
+                   doc_settings = S.settings(), doc_props = props } }
+        S.QS.onReaderReady(q)
+        return q.ui.doc_settings._d.quran_style_guard ~= nil
+    end
+    -- (which books the detection knows as ours: the detect-* checks)
+    eq(S.ready(true, { keywords = "Quran" }), true, "setup-ready: a book the detection knows as ours is the guard's")
+    eq(S.ready(false, { keywords = "Quran", description = "The Noble Quran" }), false,
+        "setup-ready: a book the detection knows as not ours is left alone, though its metadata names the Quran")
+    eq(S.ready(nil, {}), false, "setup-ready: a book the detection did not read is left alone")
+    eq(S.ready(true, { keywords = "Fiction" }), true,
+        "setup-ready: the detection's answer decides, not KOReader's copy of the metadata (which the reader can edit)")
+    package.loaded["ffi/archiver"] = S.keep_arch
+    G_reader_settings = S.keep_grs
 end
 
 -- 2026-11-11: gestures for the plugin's actions (quran_gestures.lua),

@@ -1334,8 +1334,12 @@ function Quran:init()
     self._cached_surah = nil     -- cached surah number for current page
     self._cached_surah_pg = nil  -- page number the surah cache is valid for
     self._juz_toc_pages = nil    -- juz TOC entry -> page mapping (book-detection only)
-    self._is_quran_book = nil    -- true if current book is a quran-ebook EPUB
-    self._riwayah = "hafs"       -- set by _detectQuranBook ("hafs"|"warsh")
+    self._is_quran_book = nil    -- true if the open book is a Quran book (_detectQuranBook)
+    self._our_book = nil         -- true if it is one of ours (quran_book.lua; set with the next three)
+    self._variant = nil          -- its variant id, from the identity tag (nil without the tag)
+    self._riwayah = "hafs"       -- set by _detectQuranBook ("hafs"|"warsh"|...), from the tag or the description
+    self._script = nil           -- set by _detectQuranBook ("uthmani"|"indopak"), nil when not known (no tag)
+    self._book_mod = nil         -- lazy: quran_book.lua (false = load failed)
     self._warsh_map = nil        -- lazy: warshalign.lua (false = load failed)
     self._rename_map = nil       -- lazy: renamemap.lua inverse (false = load failed)
     self._actions_mod = nil      -- lazy: quran_actions.lua (false = load failed)
@@ -1588,6 +1592,19 @@ function Quran:_setupModule()
     return self._setup_mod or nil
 end
 
+--- Lazy-load the book module (which book this is: ours by the identity
+--- tag, its riwayah and script; quran_book.lua).
+function Quran:_bookModule()
+    if self._book_mod == nil then
+        local ok, mod = pcall(dofile, (self.path or "") .. "/quran_book.lua")
+        self._book_mod = (ok and type(mod) == "table") and mod or false
+        if not self._book_mod then
+            logger.info("quran.koplugin: quran_book.lua unavailable:", tostring(mod))
+        end
+    end
+    return self._book_mod or nil
+end
+
 --- Wrap KOReader's footnote popup and its dictionary popup, once per
 --- KOReader session, so that while a Quran book is open their text gets
 --- the fonts KOReader ships for Arabic, Bengali and Devanagari
@@ -1802,9 +1819,13 @@ function Quran:openBrowserAtAyah(surah, ayah)
 end
 
 --- Detect whether the current book is a quran-ebook EPUB.
--- Checks dc:subject (exposed as keywords by CRe) for "Quran" and
--- dc:publisher for "quran-ebook".  This prevents the plugin from
--- injecting juz/surah status into unrelated books.
+-- What the book is, as quran_book.lua reads it: one of ours (the
+-- identity tag urn:quran-ebook:<variant id>, or the subject "Quran" and
+-- the publisher "quran-ebook" of our books from before the tag), with
+-- its riwayah and script. The answer is whether it is a Quran book at
+-- all, by the broad rule kept for now: ours, or "Quran" anywhere in its
+-- subject or description, or juz entries in its contents. What more it
+-- learns stays on the instance: _our_book, _variant, _riwayah, _script.
 function Quran:_detectQuranBook()
     -- Paged documents (PDF, DjVu, comics) are refused for now. Every
     -- position helper in this plugin speaks crengine xpointers, so a PDF
@@ -1816,27 +1837,24 @@ function Quran:_detectQuranBook()
         logger.dbg("quran.koplugin: paged document, left alone")
         return false
     end
-    -- Check doc_props (available after document load)
-    local props = self.ui.doc_props
-    if props then
-        local kw = props.keywords or ""
-        local desc = props.description or ""
-        -- dc:subject → keywords in CRe; dc:description → description
-        -- Our EPUBs set dc:subject to "Quran"
-        if kw:find("Quran") or desc:find("Quran") then
-            -- Riwayah: the builder stamps dc:description with
-            -- "Riwayat Warsh 'an Nafi'"; the Arabic title carries the name too
-            local title = props.title or ""
-            if desc:find("Warsh") or title:find("\217\136\216\177\216\180") then
-                self._riwayah = "warsh"
-            else
-                self._riwayah = "hafs"
-            end
-            logger.dbg("quran.koplugin: detected Quran book via metadata, riwayah:", self._riwayah)
-            return true
-        end
+    -- The book's own metadata: the identifiers and subjects as the engine
+    -- read them, the package file when the publisher decides
+    local QB = self:_bookModule()
+    local ok, book = false, nil
+    if QB then ok, book = pcall(QB.ofOpenBook, self.ui) end
+    if QB and not ok then
+        logger.info("quran.koplugin: the book's metadata could not be read:", tostring(book))
     end
-    -- Fallback: check if the TOC has juz entries (unique to our EPUBs)
+    -- ours or not, once the metadata was read (nil: not read)
+    if ok and type(book) == "table" then self._our_book = book.ours == true end
+    if ok and type(book) == "table" and book.quran then
+        self._variant, self._riwayah, self._script = book.variant, book.riwayah, book.script
+        logger.info("quran.koplugin: a Quran book; ours:", book.by or "no", "variant:", tostring(book.variant),
+            "riwayah:", book.riwayah, "script:", tostring(book.script))
+        return true
+    end
+    -- Fallback: juz entries in the contents (our first books had them and
+    -- no subject; another book with such entries counts too, for now)
     local juz_pages = self:_getJuzTocPages()
     if juz_pages then
         logger.dbg("quran.koplugin: detected Quran book via juz TOC entries")
