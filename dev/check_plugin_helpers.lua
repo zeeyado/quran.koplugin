@@ -15,6 +15,11 @@ end
 local PLUGIN_DIR = os.getenv("QURAN_PLUGIN_DIR")
     or (exists("_meta.lua") and ".")
     or "tools/quran.koplugin"
+-- A plugin module taken by require (quran_settings.lua, which functions the
+-- checks cut out take inside themselves) comes from the plugin under test,
+-- wherever the harness runs from, as KOReader puts the plugin's folder on
+-- the module path
+package.path = PLUGIN_DIR .. "/?.lua;" .. package.path
 local DATA_ROOT = os.getenv("QURAN_EBOOK_DIR")
     or (exists("pyproject.toml") and ".")
     or "../quran-ebook"
@@ -8797,6 +8802,258 @@ do
     eq(_shown.buttons, nil, "bl-panel: refusal shows a notice, not a dialog")
 end
 
+-- plugin-menu-fixes (2026-12-11): a hold on every tile of the quick panel
+-- shows what the tile does in KOReader's information box (on the code
+-- before: with the warning sign, and five tiles had no hold); the gear has
+-- a row that says how the panel is used; the organizer asks before a
+-- reset, marks the tiles that show only at some times, puts a tile that is
+-- new since the order was saved beside its neighbours, and lets go of its
+-- handle when it closes, one handle per surface. Every such text holds one
+-- sentence a line.
+do (function()
+    -- The rule for a text of several sentences, as Setup's (its menu's
+    -- block): a line ends a sentence, a question or a lead-in (":"), holds
+    -- no end of a sentence before the start of another, and no long dash
+    -- (a dash between two numbers is a range: "1–7").
+    -- The settings' block further down reads the menu's help texts with it.
+    harness.sentenceLines = function(t)
+        local bad = {}
+        for line in (t .. "\n"):gmatch("(.-)\n") do
+            if line ~= "" then
+                if not line:find("[%.:%?]$") then bad[#bad + 1] = "no end: " .. line end
+                if line:find("[%.%?!]['\"%)]? +['\"%(]?%u") then
+                    bad[#bad + 1] = "two sentences: " .. line
+                end
+                local plain = line:gsub("%d\226\128\147%d", "")
+                if plain:find("\226\128\148", 1, true) or plain:find("\226\128\147", 1, true) then
+                    bad[#bad + 1] = "a long dash: " .. line
+                end
+            end
+        end
+        return bad
+    end
+    local SL = harness.sentenceLines
+    -- the rule at work on texts whose answer is known
+    eq(#SL("One sentence. Another sentence."), 1, "one-a-line: two sentences on a line are found")
+    eq(#SL("One sentence. \"Quoted\" another."), 1, "one-a-line: also when the second opens with a quote")
+    eq(#SL("One sentence.\nAnother sentence?\nA list:"), 0, "one-a-line: one sentence, question or lead-in a line passes")
+    eq(#SL("A line with no end"), 1, "one-a-line: a line with no end is found")
+    eq(#SL("A line \226\128\148 with a dash."), 1, "one-a-line: a long dash is found")
+    eq(#SL("A line \226\128\147 with a dash."), 1, "one-a-line: and a dash between words")
+    eq(#SL("The manzil (1\226\128\1477)."), 0, "one-a-line: a dash between two numbers is a range")
+
+    local function settings_of(store)
+        return {
+            isTrue = function(_, k) return store[k] == true end,
+            nilOrTrue = function(_, k) return store[k] ~= false end,
+            -- as KOReader's LuaSettings: a default given for an absent key
+            -- is stored
+            readSetting = function(_, k, d)
+                if d and store[k] == nil then store[k] = d end
+                return store[k]
+            end,
+            saveSetting = function(_, k, v) store[k] = v end,
+            delSetting = function(_, k) store[k] = nil end,
+            flush = function() end,
+        }
+    end
+    local st = {}
+    local marks = dofile(PLUGIN_DIR .. "/quran_marks.lua")
+    -- in a book with the qul data package (every in-book tile shows), and
+    -- with no book open
+    local panel_q = {
+        _is_quran_book = true,
+        ui = { dictionary = { enabled_dict_names = {} }, document = {} },
+        settings = settings_of(st),
+        _marksModule = function() return marks end,
+        _bandsModule = function()
+            return { enabled = function() return false end,
+                     setEnabled = function() return true end }
+        end,
+        _qulModule = function() return { ensureDb = function() return true end } end,
+    }
+    local bookless_q = {
+        ui = { dictionary = {} },
+        openBookAt = function() end,
+        settings = settings_of(st),
+        _marksModule = function() return marks end,
+    }
+    local function name_of(b)
+        return ((b.text or "?"):gsub("^\226\156\147 ", ""):gsub(" \226\156\147$", ""))
+    end
+    local function hold_faults(where, b, faults)
+        if type(b.hold_callback) ~= "function" then
+            faults[#faults + 1] = where .. ", " .. name_of(b) .. ": no hold"
+            return
+        end
+        _shown = nil
+        b.hold_callback()
+        local box = _shown
+        if type(box) ~= "table" or type(box.text) ~= "string" or box.text == "" then
+            faults[#faults + 1] = where .. ", " .. name_of(b) .. ": no description"
+            return
+        end
+        if box.icon ~= nil then
+            faults[#faults + 1] = where .. ", " .. name_of(b) .. ": the icon " .. tostring(box.icon)
+        end
+        for _k, f in ipairs(SL(box.text)) do
+            faults[#faults + 1] = where .. ", " .. name_of(b) .. ": " .. f
+        end
+    end
+    local faults, names = {}, {}
+    for _s, shape in ipairs({ { "in a book", panel_q }, { "with no book open", bookless_q } }) do
+        QA.showQuickPanel(shape[2])
+        for _i, row in ipairs(_shown.buttons or {}) do
+            for _j, b in ipairs(row) do
+                names[name_of(b)] = true
+                hold_faults(shape[1], b, faults)
+            end
+        end
+    end
+    eq(table.concat(faults, " | "), "",
+        "panel-hold: a hold on every tile shows what it does, in KOReader's information box with no icon, one sentence a line")
+    local n_names, n_reg = 0, 0
+    for _k in pairs(names) do n_names = n_names + 1 end
+    for _k in pairs(QA._panelRegistry(panel_q)) do n_reg = n_reg + 1 end
+    eq(n_names, n_reg, "panel-hold: the tiles held are every tile of the panel's list (" .. n_reg .. ")")
+    -- every tile hidden: the panel keeps one door to the settings, which
+    -- holds to its description too
+    for id in pairs(QA._panelRegistry(panel_q)) do st["quran_panel_show_" .. id] = false end
+    QA.showQuickPanel(panel_q)
+    local lone, hidden = {}, _shown
+    hold_faults("every tile hidden", hidden.buttons[1][1], lone)
+    eq(#hidden.buttons == 1 and table.concat(lone, " | ") or "more than one tile", "",
+        "panel-hold: with every tile hidden, the one door to the settings holds to its description")
+    for k in pairs(st) do st[k] = nil end
+
+    -- the gear's help row
+    QA.showQuickPanel(panel_q)
+    _shown.left_icon_tap_callback()
+    local gear = _shown
+    local how, others = nil, {}
+    for _i, row in ipairs(gear.buttons or {}) do
+        for _j, b in ipairs(row) do
+            if b.text == "How to use this panel" then how = b
+            else others[#others + 1] = name_of(b) end
+        end
+    end
+    eq(how ~= nil and gear.buttons[#gear.buttons][1] == how, true,
+        "panel-gear: its last row says how the panel is used")
+    if how then
+        _shown = nil
+        how.callback()
+        local box = _shown
+        eq(type(box) == "table" and box.icon == nil and type(box.text) == "string", true,
+            "panel-gear: the help shows in KOReader's information box")
+        local text = type(box) == "table" and box.text or ""
+        eq(table.concat(SL(text), " | "), "", "panel-gear: the help holds one sentence a line")
+        local missing = {}
+        for _i, n in ipairs(others) do
+            if not text:find("\n" .. n .. ":", 1, true) then missing[#missing + 1] = n end
+        end
+        eq(#others > 0 and table.concat(missing, ", ") or "no other rows", "",
+            "panel-gear: the help names each of the gear's other rows by its own words")
+    end
+
+    -- the organizer, with a Menu and a ConfirmBox that keep what they are
+    -- given, and a tick that runs at once
+    local keep = { menu = package.loaded["ui/widget/menu"],
+        confirm = package.loaded["ui/widget/confirmbox"], tick = UIM.nextTick }
+    UIM.nextTick = function(_, fn) fn() end
+    local menus = {}
+    package.loaded["ui/widget/menu"] = { new = function(_, spec)
+        spec.switch_log = {}
+        spec.switchItemTable = function(self2, title, items)
+            self2.title, self2.item_table = title, items
+            self2.switch_log[#self2.switch_log + 1] = title
+        end
+        menus[#menus + 1] = spec
+        return spec
+    end }
+    package.loaded["ui/widget/confirmbox"] = { new = function(_, spec)
+        spec.is_question = true
+        return spec
+    end }
+    local closed = 0
+    QA._showPanelOrganizer(panel_q, function() closed = closed + 1 end)
+    local org = menus[#menus]
+    local rows = {}
+    for _i, it in ipairs(org.item_table or {}) do
+        if it.item_id then rows[it.item_id] = it.text end
+    end
+    eq((rows.this_surah or ""):find(" (in a book)", 1, true) ~= nil, true,
+        "organizer: a tile that shows only in a book says so")
+    eq((rows.open_book or ""):find(" (no book open)", 1, true) ~= nil, true,
+        "organizer: a tile that shows only with no book open says so")
+    eq((rows.theme_headings or ""):find(" (qul data package)", 1, true) ~= nil, true,
+        "organizer: a tile that needs the qul data package says so")
+    eq(rows.goto_ayah ~= nil and rows.goto_ayah:find("(", 1, true) == nil, true,
+        "organizer: a tile that always shows has no mark")
+    -- a reset asks first
+    st.quran_panel_show_search = false
+    _shown = nil
+    org.onLeftButtonTap()
+    local rdlg = _shown
+    local reset_btn = rdlg and rdlg.buttons and rdlg.buttons[1] and rdlg.buttons[1][1]
+    eq(reset_btn and reset_btn.text, "Reset to defaults", "organizer: its menu offers the reset")
+    if reset_btn then
+        _shown = nil
+        reset_btn.callback()
+        eq(st.quran_panel_show_search, false, "organizer: the reset changes nothing before the reader says so")
+        local ask = _shown
+        eq(type(ask) == "table" and ask.is_question == true and type(ask.ok_callback) == "function", true,
+            "organizer: a reset asks first")
+        if type(ask) == "table" and ask.ok_callback then
+            eq(table.concat(SL(ask.text or ""), " | "), "", "organizer: the question holds one sentence a line")
+            local before = #org.switch_log
+            ask.ok_callback()
+            eq(st.quran_panel_show_search, nil, "organizer: Reset resets")
+            eq(#org.switch_log, before + 1, "organizer: and the list shows it at once")
+        end
+    end
+    st.quran_panel_show_search = nil
+    -- one handle per surface; a close lets go of it
+    local cspec = { prefix = "t_card", title = "Card items",
+        default = function() return { "x", "y" } end,
+        labels = function() return { x = "X", y = "Y" } end }
+    QA.showSurfOrganizer(panel_q, cspec)
+    local corg = menus[#menus]
+    eq(panel_q._surf_organizers ~= nil and panel_q._surf_organizers.quran_panel == org
+        and panel_q._surf_organizers.t_card == corg, true,
+        "organizer: the panel's and the card's each keep their own handle")
+    local cn = #corg.switch_log
+    for _i, it in ipairs(org.item_table or {}) do
+        if it.item_id == "search" then it.callback() end   -- tap: hide Search
+    end
+    eq(#corg.switch_log, cn, "organizer: a change in the panel's list leaves the card's list alone")
+    st.quran_panel_show_search = nil
+    if type(org.close_callback) == "function" then org.close_callback() end
+    eq((panel_q._surf_organizers or {}).quran_panel == nil and panel_q._panel_organizer == nil, true,
+        "organizer: closing it lets go of its handle")
+    eq(closed, 1, "organizer: and does what its opener asked for at the close")
+    eq((panel_q._surf_organizers or {}).t_card, corg, "organizer: the card's handle stays")
+    local on = #org.switch_log
+    QA._refreshSurfOrganizer(panel_q, QA._panelSpec(panel_q))
+    eq(#org.switch_log, on, "organizer: a refresh after the close reaches no closed list")
+    if type(corg.close_callback) == "function" then corg.close_callback() end
+    package.loaded["ui/widget/menu"], package.loaded["ui/widget/confirmbox"] = keep.menu, keep.confirm
+    UIM.nextTick = keep.tick
+
+    -- a tile new since the order was saved stands beside its neighbours
+    local ost = {}
+    local order_q = { settings = settings_of(ost) }
+    local ospec = { prefix = "t_order", default = function() return { "a", "b", "c", "d" } end }
+    ost.t_order_order = { "d", "a", "c" }
+    eq(table.concat(QA._surfOrder(order_q, ospec), ","), "d,a,b,c",
+        "organizer: a new item stands after its neighbour in the default order")
+    ost.t_order_order = { "c", "b", "d" }
+    eq(table.concat(QA._surfOrder(order_q, ospec), ","), "a,c,b,d",
+        "organizer: a new first item stands first")
+    ost.t_order_order = { "d", "x", "a" }
+    eq(table.concat(QA._surfOrder(order_q, ospec), ","), "d,a,b,c",
+        "organizer: an item no longer defined drops, and new ones follow their neighbours in order")
+end)() end
+
 -- D-R4-10 quick surah/ayah navigator (owner shape call 2026-07-26: two
 -- picker columns, surah left with names / ayah right clamped per surah).
 -- Pure pieces run here; the widget itself (quran_goto.lua) only
@@ -8806,7 +9063,12 @@ do
     local set = {}
     local q = {
         settings = {
-            readSetting = function(_, k) return set[k] end,
+            -- as KOReader's LuaSettings:readSetting: a default given for an
+            -- absent key is stored, and returned
+            readSetting = function(_, k, d)
+                if d and set[k] == nil then set[k] = d end
+                return set[k]
+            end,
             nilOrTrue = function(_, k) return set[k] ~= false end,
             isTrue = function(_, k) return set[k] == true end,
             saveSetting = function(_, k, v) set[k] = v end,
@@ -8820,7 +9082,9 @@ do
     -- "auto" following the juz format's script (_buildDisplayString rule)
     local L = QA.gotoSurahLabels(q)
     eq(#L, 114, "goto: one label per surah")
-    eq(L[36], "36 \194\183 Name36", "goto: latin label by default (auto, latin juz)")
+    eq(L[36], "36 \194\183 ARB36",
+        "goto: with nothing saved, the status bar's script: Arabic (auto, and the bar's default juz format is Arabic)")
+    eq(next(set), nil, "goto: reading the labels stores nothing in the settings")
     set.surah_display = "arabic"
     eq(QA.gotoSurahLabels(q)[1], "1 \194\183 ARB1",
         "goto: arabic labels when surah_display = arabic")
@@ -9137,6 +9401,104 @@ do
     end
 end
 
+-- plugin-menu-fixes (2026-12-11): the go-to window writes the surah names
+-- in the script the status bar writes the surah's name in. Both run here
+-- on the same settings, the bar from main.lua's own code and the labels
+-- from quran_actions.lua, for every juz format and every surah format,
+-- nothing saved among them, with the label read before the bar and after
+-- it. On the code before, the labels took "auto" as Latin when nothing was
+-- saved (the bar's default juz format is Arabic), knew two of the four
+-- juz formats the bar writes in Arabic, and the first read stored its
+-- default.
+do (function()
+    local bchunk = "local SURAH_NAMES = { [2] = 'Latin2' }\n"
+        .. "local SURAH_NAMES_ARABIC = { [2] = 'Arabic2' }\n"
+        .. "local BD = { wrap = function(s) return s end }\n"
+        .. "local JUZ_NAMES_ARABIC, JUZ_ORDINAL_ARABIC, JUZ_NAMES_LATIN = {}, {}, {}\n"
+        .. extract("local function toArabicIndic", "--- Format a juz number")
+        .. extract("-- Rub' quarter marker", "--- Current juz/hizb for the page")
+        .. "local Quran = {}\n"
+        .. extract("function Quran:_formatJuzString", "--- Build display string with juz")
+        .. extract("function Quran:_buildDisplayString", "--- Get current surah number")
+        .. "\nreturn Quran\n"
+    local B = assert(loadstring(bchunk))()
+    local set = {}
+    local q = {
+        settings = {
+            -- as KOReader's LuaSettings: a default given for an absent key
+            -- is stored
+            readSetting = function(_, k, d)
+                if d and set[k] == nil then set[k] = d end
+                return set[k]
+            end,
+            isTrue = function(_, k) return set[k] == true end,
+            nilOrTrue = function(_, k) return set[k] ~= false end,
+        },
+        _formatJuzString = B._formatJuzString,
+        _buildDisplayString = B._buildDisplayString,
+        _getJuzFooterString = B._getJuzFooterString,
+        _getCurrentJuz = function() return 1, false end,
+        _getCurrentSurah = function() return 2 end,
+        _getCurrentManzil = function() return nil end,
+        _getCurrentHizb = function() return nil end,
+        _getCurrentRuku = function() return nil end,
+        surahName = function(_, s) return "Latin" .. s end,
+        surahNameArabic = function(_, s) return "Arabic" .. s end,
+    }
+    local function script_of(text)
+        if text:find("Arabic2", 1, true) then return "Arabic" end
+        if text:find("Latin2", 1, true) then return "Latin" end
+        return "none (" .. text .. ")"
+    end
+    -- the bar with only the surah's name on it
+    local function bar()
+        set.show_surah_in_footer, set.show_juz_in_footer = true, false
+        local text = q:_getJuzFooterString() or ""
+        set.show_surah_in_footer, set.show_juz_in_footer = nil, nil
+        return script_of(text)
+    end
+    local function labels() return script_of(QA.gotoSurahLabels(q)[2]) end
+    local JUZ = { false, "number_arabic", "name_arabic", "name_arabic_with_juz",
+        "ordinal_arabic", "number_latin", "name_latin", "name_latin_with_juz" }
+    local SURAH = { false, "auto", "arabic", "arabic_with_surat", "latin", "latin_with_surat" }
+    local apart, stored = {}, {}
+    for _i, jd in ipairs(JUZ) do
+        for _j, sd in ipairs(SURAH) do
+            local case = "juz " .. tostring(jd or "unsaved") .. ", surah " .. tostring(sd or "unsaved")
+            for _k, label_first in ipairs({ true, false }) do
+                for k in pairs(set) do set[k] = nil end
+                set.juz_display, set.surah_display = jd or nil, sd or nil
+                local l, b
+                if label_first then l = labels(); b = bar() else b = bar(); l = labels() end
+                if l ~= b then
+                    apart[#apart + 1] = case .. (label_first and ", labels first" or ", bar first")
+                        .. ": bar " .. b .. ", labels " .. l
+                end
+                set.juz_display, set.surah_display = nil, nil
+                if next(set) then
+                    local keys = {}
+                    for k in pairs(set) do keys[#keys + 1] = k end
+                    table.sort(keys)
+                    stored[#stored + 1] = case .. ": " .. table.concat(keys, ",")
+                end
+            end
+        end
+    end
+    eq(table.concat(apart, " | "), "",
+        "goto-bar: the go-to labels and the bar's surah name share their script, in every juz and surah format")
+    eq(table.concat(stored, " | "), "", "goto-bar: neither the bar nor the labels store a default")
+    -- by name, with the surah format at "auto": the bar's four Arabic juz
+    -- formats, and nothing saved at all
+    for _i, jd in ipairs({ "number_arabic", "name_arabic", "name_arabic_with_juz", "ordinal_arabic" }) do
+        for k in pairs(set) do set[k] = nil end
+        set.juz_display, set.surah_display = jd, "auto"
+        eq(labels(), "Arabic", "goto-bar: with the juz format " .. jd .. ", the go-to labels are Arabic")
+    end
+    for k in pairs(set) do set[k] = nil end
+    eq(labels() .. "/" .. bar(), "Arabic/Arabic",
+        "goto-bar: with nothing saved, the labels and the bar are Arabic (the bar's defaults)")
+end)() end
+
 -- D-R3-4: terminology unification — string-parity pin. ONE canonical
 -- name per connection layer everywhere ("Similar ayahs" / "Themes" /
 -- "Repeated phrases" / "Topics"; "Translations" for the text row,
@@ -9215,6 +9577,367 @@ do
     local sepcount = select(2, msrc:gsub("separator = true", ""))
     eq(sepcount >= 9, true, "menu-reorg: separators divide the groups (>= 9)")
 end
+
+-- plugin-menu-fixes (2026-12-11): the settings' defaults. KOReader's
+-- readSetting(key, default) WRITES the default into the settings when the
+-- key is absent, and the plugin's next flush keeps it as the reader's own
+-- choice. On the code before, the menu's long-press row read "popup" that
+-- way: a reader who had opened the menu had "popup" stored, and from then
+-- on a long-press opened the resources popup, while the press's own
+-- default is the ayah card. The plugin reads a setting with a default only
+-- through quran_settings.read, which stores nothing; each default stands
+-- once, in its table. Then the menu itself, built from main.lua's own
+-- code: the long-press row names what the press opens, "Minimal popups"
+-- has KOReader's one tick, a choice of grammar dictionary is written to
+-- disk, and every help text holds one sentence a line (the rule of the
+-- quick panel's block above, harness.sentenceLines).
+do (function()
+    local SL = harness.sentenceLines
+    local okqs, QS = pcall(require, "quran_settings")
+    if not okqs or type(QS) ~= "table" then QS = nil end
+    eq(QS ~= nil and type(QS.read) == "function" and type(QS.DEFAULTS) == "table", true,
+        "settings: quran_settings.lua holds the defaults and the read")
+
+    -- Every readSetting call of the plugin's own Lua files, read as code:
+    -- comments and the insides of strings are blanked first, so a comma or
+    -- a bracket in them counts for nothing. A call with a second argument
+    -- passes a default, which KOReader stores.
+    local function code_of(s)
+        local out, i, n = {}, 1, #s
+        while i <= n do
+            local k = s:find("[%-\"'%[]", i)
+            if not k then out[#out + 1] = s:sub(i) break end
+            out[#out + 1] = s:sub(i, k - 1)
+            local c, j = s:sub(k, k), nil
+            if c == "-" then
+                if s:sub(k + 1, k + 1) == "-" then
+                    local eqs = s:match("^%[(=*)%[", k + 2)
+                    if eqs then
+                        j = select(2, s:find("]" .. eqs .. "]", k + 4 + #eqs, true)) or n
+                    else
+                        j = (s:find("\n", k, true) or (n + 1)) - 1
+                    end
+                end
+            elseif c == "[" then
+                local eqs = s:match("^%[(=*)%[", k)
+                if eqs then
+                    j = select(2, s:find("]" .. eqs .. "]", k + 2 + #eqs, true)) or n
+                end
+            else
+                j = k + 1
+                while j <= n do
+                    local d = s:sub(j, j)
+                    if d == "\\" then j = j + 2
+                    elseif d == c or d == "\n" then break
+                    else j = j + 1 end
+                end
+            end
+            if j then
+                out[#out + 1] = (s:sub(k, j):gsub("[^\n]", " "))
+                i = j + 1
+            else
+                out[#out + 1] = c
+                i = k + 1
+            end
+        end
+        return table.concat(out)
+    end
+    local function stored_reads(code)
+        local found, n_calls, from, line, at = {}, 0, 1, 1, 1
+        while true do
+            local a, b = code:find("readSetting%s*%(", from)
+            if not a then break end
+            n_calls = n_calls + 1
+            line = line + select(2, code:sub(at, a):gsub("\n", ""))
+            at = a + 1
+            local depth, commas, j = 1, 0, b + 1
+            while j <= #code and depth > 0 do
+                local d = code:sub(j, j)
+                if d == "(" or d == "{" or d == "[" then depth = depth + 1
+                elseif d == ")" or d == "}" or d == "]" then depth = depth - 1
+                elseif d == "," and depth == 1 then commas = commas + 1 end
+                j = j + 1
+            end
+            if commas > 0 then found[#found + 1] = line end
+            from = b + 1
+        end
+        return found, n_calls
+    end
+    -- the scan at work on a text whose answer is known
+    local probe = table.concat({
+        'local a = s:readSetting("k", 1)',
+        '-- s:readSetting("c", 2)',
+        'local b = s:readSetting("k")',
+        'local t = "s:readSetting(\\"x\\", 3)"',
+        'local u = s:readSetting(f(1, 2))',
+        '--[[ s:readSetting("d", 4) ]]',
+        'local v = s:readSetting(',
+        '    "k", { 1, 2 })',
+        "local w = s:readSetting('k' --[=[, 5]=])",
+    }, "\n")
+    eq(table.concat((stored_reads(code_of(probe))), ","), "1,7",
+        "settings-scan: on a known text the scan finds the two reads that pass a default, and only those")
+    local files = {}
+    local h = io.popen("ls -1 '" .. PLUGIN_DIR .. "'")
+    if h then
+        for name in h:lines() do
+            if name:match("%.lua$") then files[#files + 1] = name end
+        end
+        h:close()
+    end
+    table.sort(files)
+    local stored, n_calls, read = {}, 0, 0
+    for _i, name in ipairs(files) do
+        local fh = io.open(PLUGIN_DIR .. "/" .. name, "r")
+        if fh then
+            local text = fh:read("*a")
+            fh:close()
+            read = read + 1
+            local found, n = stored_reads(code_of(text))
+            n_calls = n_calls + n
+            for _j, line in ipairs(found) do stored[#stored + 1] = name .. ":" .. line end
+        end
+    end
+    eq(#files > 0 and read == #files, true,
+        "settings-scan: every Lua file of the plugin is read (" .. read .. " of " .. #files .. ")")
+    eq(n_calls > 0, true, "settings-scan: the scan sees the plugin's reads (" .. n_calls .. ")")
+    eq(table.concat(stored, " "), "",
+        "settings-scan: no readSetting call in the plugin passes a default (KOReader would store it)")
+
+    -- the read: the reader's value, else the default; it stores nothing
+    local st, flushes = {}, 0
+    local settings = {
+        -- as KOReader's LuaSettings: a default given for an absent key is
+        -- stored
+        readSetting = function(_, k, d)
+            if d and st[k] == nil then st[k] = d end
+            return st[k]
+        end,
+        saveSetting = function(_, k, v) st[k] = v end,
+        delSetting = function(_, k) st[k] = nil end,
+        isTrue = function(_, k) return st[k] == true end,
+        isFalse = function(_, k) return st[k] == false end,
+        nilOrTrue = function(_, k) return st[k] ~= false end,
+        nilOrFalse = function(_, k) return st[k] ~= true end,
+        has = function(_, k) return st[k] ~= nil end,
+        flush = function() flushes = flushes + 1 end,
+    }
+    local function clear() for k in pairs(st) do st[k] = nil end end
+    if QS then
+        eq(QS.read(settings, "ayah_longpress_action"), "card",
+            "settings: with nothing saved, a key's default")
+        eq(QS.read(settings, "marks_style_phrases", "underline"), "underline",
+            "settings: a key of a family takes the default its caller gives")
+        eq(QS.read(settings, "juz_display", "other"), "number_arabic",
+            "settings: a key of the table keeps the table's default")
+        eq(QS.read(nil, "header_font_size"), 13, "settings: with no settings at all, the default")
+        eq(next(st), nil, "settings: a read stores nothing")
+        st.ayah_longpress_action = "popup"
+        eq(QS.read(settings, "ayah_longpress_action"), "popup", "settings: the reader's own value wins")
+        clear()
+        -- each default as the code that acts on it read it before
+        local pairs_ = {}
+        for k, v in pairs(QS.DEFAULTS) do pairs_[#pairs_ + 1] = k .. "=" .. tostring(v) end
+        table.sort(pairs_)
+        eq(table.concat(pairs_, " "), "ayah_longpress_action=card header_font_size=13"
+            .. " header_juz_display=ordinal_arabic header_page_display=arabic"
+            .. " header_surah_display=arabic_with_surat header_text_gray=5"
+            .. " juz_display=number_arabic reader_paging_mode=auto reader_text_layout=auto"
+            .. " similar_min_score=80 surah_display=auto",
+            "settings: the defaults, each as the code that acts on it read it before")
+        local ar = {}
+        for k in pairs(QS.ARABIC_JUZ) do ar[#ar + 1] = k end
+        table.sort(ar)
+        eq(table.concat(ar, " "), "name_arabic name_arabic_with_juz number_arabic ordinal_arabic",
+            "settings: the four juz formats the bar writes in Arabic")
+    end
+
+    -- the menu, built from main.lua's own code
+    local MQ = assert(loadstring("local _ = function(s) return s end\nlocal Quran = {}\n"
+        .. extract("function Quran:addToMainMenu(menu_items)", "\nreturn Quran")
+        .. "\nreturn Quran\n"))()
+    local DVQ = assert(loadstring("local Quran = {}\n"
+        .. extract("function Quran:_divertAyahAction", "--- Open a FRESH ayah-keyed dictionary popup")
+        .. "\nreturn Quran\n"))()
+    local q = {
+        settings = settings,
+        ui = { document = {} },
+        _is_quran_book = true,
+        _readerModule = function() return QRD end,
+        _marksModule = function() return dofile(PLUGIN_DIR .. "/quran_marks.lua") end,
+        _markerModule = function() return dofile(PLUGIN_DIR .. "/quran_marker.lua") end,
+        _translationMenuItems = function() return {} end,
+        _booksFolder = function() return nil end,
+        -- Setup's rows have their own check (its menu's block)
+        _setupModule = function() return nil end,
+    }
+    local mi = {}
+    local okb, errb = pcall(MQ.addToMainMenu, q, mi)
+    eq(okb, true, "settings-menu: the menu builds" .. (okb and "" or (": " .. tostring(errb))))
+    local helps, errs, seen = {}, {}, {}
+    local function walk(items, path)
+        if type(items) ~= "table" or seen[items] then return end
+        seen[items] = true
+        for _i, it in ipairs(items) do
+            if type(it) == "table" then
+                local name = it.text
+                if not name and it.text_func then
+                    local okn, v = pcall(it.text_func)
+                    name = okn and v or "?"
+                end
+                local where = path .. " > " .. tostring(name)
+                local text = it.help_text
+                if it.help_text_func then
+                    local okh, v = pcall(it.help_text_func)
+                    if okh then text = v else errs[#errs + 1] = where .. ": " .. tostring(v) end
+                end
+                if type(text) == "string" and text ~= "" then helps[#helps + 1] = { where, text } end
+                walk(it.sub_item_table, where)
+                if it.sub_item_table_func then
+                    local oks, v = pcall(it.sub_item_table_func)
+                    if oks then walk(v, where) else errs[#errs + 1] = where .. ": " .. tostring(v) end
+                end
+            end
+        end
+    end
+    for k, v in pairs(mi) do walk({ v }, tostring(k)) end
+    clear()
+    eq(table.concat(errs, " | "), "", "settings-menu: every part of the menu built when it is shown builds here")
+    local bad = {}
+    for _i, hp in ipairs(helps) do
+        for _j, f in ipairs(SL(hp[2])) do bad[#bad + 1] = hp[1] .. ": " .. f end
+    end
+    eq(table.concat(bad, " | "), "", "settings-menu: every help text of the menu holds one sentence a line")
+    -- the walk reached 58 help texts on 2026-12-11 (Setup's rows aside);
+    -- fewer means it stopped early, not that the menu has fewer
+    eq(#helps >= 58, true, "settings-menu: the walk reaches the menu's help texts (" .. #helps .. ")")
+
+    local function find_row(pred)
+        local hit, seen2 = nil, {}
+        local function go(items)
+            if type(items) ~= "table" or seen2[items] or hit then return end
+            seen2[items] = true
+            for _i, it in ipairs(items) do
+                if type(it) == "table" and not hit then
+                    if pred(it) then hit = it return end
+                    go(it.sub_item_table)
+                end
+            end
+        end
+        for _k, v in pairs(mi) do go({ v }) end
+        return hit
+    end
+    local function first_text(it)
+        local first = type(it.sub_item_table) == "table" and it.sub_item_table[1]
+        return type(first) == "table" and first.text or nil
+    end
+
+    -- The long-press row names what the press opens. The press runs here
+    -- from main.lua's own code, with every target there to open.
+    local lp = find_row(function(it)
+        return first_text(it) == "Ayah card \194\183 connections & reading"
+    end)
+    eq(lp ~= nil and type(lp.text_func) == "function", true, "longpress: the menu's row")
+    if lp and lp.text_func then
+        local opened
+        local dq = {
+            settings = settings,
+            ui = {},
+            _ayahPopupModule = function()
+                return { show = function() opened = "card" end }
+            end,
+            _actionsModule = function() return { showBrowser = function() end } end,
+            canReaderTafsir = function() return true end,
+            _installedTafsirs = function() return { "T" } end,
+            openTafsirReader = function() opened = "tafsir" return true end,
+            openBrowserAtAyah = function() opened = "ayah_page" end,
+            _readerModule = function()
+                return { showAyah = function() opened = "translation" end }
+            end,
+            _textModule = function()
+                return { ensureDb = function() return {} end, ayah = function() return true end }
+            end,
+        }
+        local keep_tick = UIM.nextTick
+        UIM.nextTick = function(_, fn) fn() end
+        local function press()
+            opened = nil
+            local diverted = DVQ._divertAyahAction(dq, 2, 255)
+            return diverted and opened or "popup"
+        end
+        local function row()
+            return (lp.text_func():gsub("^Ayah long%-press opens: ", ""))
+        end
+        local NAME = { card = "ayah card", popup = "resources popup", tafsir = "preferred tafsir",
+            ayah_page = "ayah page", translation = "translation" }
+        clear()
+        local row1 = row()
+        local press1 = press()
+        eq(row1 .. " / " .. NAME[press1], "ayah card / ayah card",
+            "longpress: with nothing saved, the row names the ayah card, and the press opens it (row read first)")
+        eq(next(st), nil, "longpress: the row and the press store nothing")
+        clear()
+        local press2 = press()
+        local row2 = row()
+        eq(row2 .. " / " .. NAME[press2], "ayah card / ayah card",
+            "longpress: with nothing saved, the same with the press first")
+        eq(next(st), nil, "longpress: the press and the row store nothing")
+        local apart = {}
+        for _i, v in ipairs({ "card", "popup", "tafsir", "ayah_page", "translation", "zzz" }) do
+            clear()
+            st.ayah_longpress_action = v
+            local r, p = row(), press()
+            if r ~= NAME[p] then apart[#apart + 1] = v .. ": row " .. r .. ", press " .. NAME[p] end
+        end
+        eq(table.concat(apart, " | "), "",
+            "longpress: with each value saved, an unknown one too, the row names what the press opens")
+        -- the choices: the default ticked with nothing saved; a tap saves
+        clear()
+        local ticked = {}
+        for _i, it in ipairs(lp.sub_item_table) do
+            if it.checked_func and it.checked_func() then ticked[#ticked + 1] = it.text end
+        end
+        eq(table.concat(ticked, ", "), "Ayah card \194\183 connections & reading",
+            "longpress: with nothing saved, the default's choice is the one ticked")
+        eq(next(st), nil, "longpress: drawing the choices stores nothing")
+        local f0 = flushes
+        lp.sub_item_table[2].callback()
+        eq(st.ayah_longpress_action .. "/" .. row() .. "/" .. NAME[press()],
+            "popup/resources popup/resources popup",
+            "longpress: a tap on Resources popup saves it; the row and the press follow")
+        eq(flushes, f0 + 1, "longpress: and it is written to disk")
+        clear()
+        UIM.nextTick = keep_tick
+    end
+
+    -- "Minimal popups": one tick, KOReader's, from checked_func
+    local mp = find_row(function(it)
+        return type(it.help_text) == "string" and it.help_text:find("^Ayah resources opened from the book") ~= nil
+    end)
+    eq(mp ~= nil, true, "settings-menu: the Minimal popups row")
+    if mp then
+        st.quran_simple_mode = true
+        eq(mp.text or (mp.text_func and mp.text_func()), "Minimal popups",
+            "settings-menu: Minimal popups draws no tick of its own")
+        eq(type(mp.checked_func) == "function" and mp.checked_func(), true,
+            "settings-menu: KOReader ticks it, from checked_func")
+        clear()
+    end
+    -- a choice of grammar dictionary is written to disk at once
+    local pg = find_row(function(it) return first_text(it) == "Auto (fullest installed)" end)
+    eq(pg ~= nil, true, "settings-menu: the Preferred grammar dictionary row")
+    if pg then
+        local unwritten = {}
+        for _i, c in ipairs(pg.sub_item_table) do
+            local before = flushes
+            c.callback()
+            if flushes == before then unwritten[#unwritten + 1] = c.text end
+        end
+        eq(table.concat(unwritten, ", "), "",
+            "settings-menu: each choice of grammar dictionary is written to disk at once")
+        clear()
+    end
+end)() end
 
 -- D-R3-1: theme heading bands (CSS generation + style-tweak toggle)
 do

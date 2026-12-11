@@ -73,7 +73,8 @@ function M.styleFor(quran, layer_key)
     for _i, l in ipairs(M.LAYERS) do
         if l.key == layer_key then default = l.default_style end
     end
-    return quran.settings:readSetting("marks_style_" .. layer_key, default)
+    return require("quran_settings").read(quran.settings,
+        "marks_style_" .. layer_key, default)
 end
 
 function M.setStyle(quran, layer_key, style_key)

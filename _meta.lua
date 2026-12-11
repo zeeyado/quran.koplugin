@@ -10,8 +10,9 @@ Designed around the Quran EPUB library from the quran-ebook project.
 Features:
 - Explorer: surah/juz library browser with per-ayah navigation,
   search, and reading-position restore
-- Ayah card and quick panel: tap an ayah marker for translation,
-  tafsir, word-by-word grammar, and cross-references
+- Ayah card and quick panel: hold an ayah marker for translation,
+  tafsir, word-by-word grammar, and cross-references; what a tap on
+  a marker opens is a setting (off by default)
 - Tafsir reader with multi-edition switching
 - Per-instance word dictionary filtering and grammar/surah-overview
   lookups (StarDict packages)

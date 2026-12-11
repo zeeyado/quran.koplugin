@@ -3,11 +3,13 @@ quran_actions.lua — v1.12 hub layer 1: Dispatcher actions + quick panel.
 
 Loaded by main.lua via dofile (same pattern as warshalign.lua/renamemap.lua);
 every function takes the Quran plugin instance and calls back into its
-methods — no plugin state lives here except the open dialog handle.
+methods. What is open (the panel, an organizer, the go-to window) is kept
+on that instance, and let go when it closes.
 Panel construction mirrors the owner's GPLv3 koassistant.koplugin fork
-(onKOAssistantQuickActions: continuous 2-per-row grid — last row single
-only when the count is odd — "✓ "-prefixed toggle chips that reopen the
-panel, hold-for-description, Close row) so both plugins feel the same.
+(onKOAssistantQuickActions: a continuous grid of two per row, the last row
+single only when the count is odd; "✓ "-prefixed toggle chips that reopen
+the panel; a hold on every tile for its description; the title bar's close
+X, no Close row) so both plugins feel the same.
 GPL-3.0.
 ]]
 
@@ -530,25 +532,38 @@ local function notifyWarn(text)
     UIManager:show(InfoMessage:new{ icon = "notice-warning", text = text })
 end
 
+-- What a tile does, shown at a hold on it: KOReader's information box,
+-- never the warning sign (a description is not a fault)
+local function describe(text)
+    local InfoMessage = require("ui/widget/infomessage")
+    UIManager:show(InfoMessage:new{ text = text })
+end
+
+-- A text of several sentences: one sentence on a line (as Setup's texts)
+local function sentences(...)
+    return table.concat({ ... }, "\n")
+end
+
 -- ---------------------------------------------------------------------
 -- D-R4-10: quick surah/ayah navigator (owner shape call 2026-07-26 —
 -- two picker columns, surah left / ayah right). Bookless-capable: the
 -- go-to routes through the openBookAt seam like the browser's gotoAyah.
 -- ---------------------------------------------------------------------
 
---- Surah labels for the navigator's left column, following the bars'
--- surah-name script resolution (surah_display; "auto" follows the juz
--- format's script exactly as _buildDisplayString does).
+--- Surah labels for the navigator's left column, in the script the status
+-- bar writes the surah's name in: surah_display, and with "auto" the
+-- script of the juz format (main.lua _buildDisplayString), with the bar's
+-- defaults and its list of Arabic formats (quran_settings.lua).
 function M.gotoSurahLabels(quran)
-    local fmt = quran.settings
-        and quran.settings:readSetting("surah_display") or "auto"
-    local jd = quran.settings and quran.settings:readSetting("juz_display")
+    local QS = require("quran_settings")
+    local fmt = QS.read(quran.settings, "surah_display")
     local arabic = fmt == "arabic" or fmt == "arabic_with_surat"
         or (fmt == "auto"
-            and (jd == "number_arabic" or jd == "name_arabic"))
+            and QS.ARABIC_JUZ[QS.read(quran.settings, "juz_display")] == true)
     local labels = {}
     for s = 1, 114 do
-        local name = arabic and quran:surahNameArabic(s) or quran:surahName(s)
+        local name = arabic and quran.surahNameArabic and quran:surahNameArabic(s)
+            or quran:surahName(s)
         labels[s] = s .. " · " .. (name or "")
     end
     return labels
@@ -1104,7 +1119,10 @@ end
 -- ---------------------------------------------------------------------
 
 -- Stored order reconciled with the current default: keep known ids in the
--- stored sequence, append any new defaults, drop ids no longer defined.
+-- stored sequence, drop ids no longer defined, and put an id that is new
+-- since the order was stored at its place in the default order: right
+-- after the nearest id before it there (first, when none of those is in
+-- the order), so a new tile stands beside its neighbours, not at the end.
 function M._surfOrder(quran, spec)
     local default = spec.default(quran)
     local stored = quran.settings and quran.settings:readSetting(spec.prefix .. "_order")
@@ -1115,8 +1133,20 @@ function M._surfOrder(quran, spec)
     for _, id in ipairs(stored) do
         if known[id] and not seen[id] then order[#order + 1] = id; seen[id] = true end
     end
-    for _, id in ipairs(default) do
-        if not seen[id] then order[#order + 1] = id; seen[id] = true end
+    for i, id in ipairs(default) do
+        if not seen[id] then
+            local at = 1
+            for j = i - 1, 1, -1 do
+                if seen[default[j]] then
+                    for k, x in ipairs(order) do
+                        if x == default[j] then at = k + 1 break end
+                    end
+                    break
+                end
+            end
+            table.insert(order, at, id)
+            seen[id] = true
+        end
     end
     return order
 end
@@ -1166,7 +1196,32 @@ function M._panelSpec(quran)
             for id, s in pairs(M._panelRegistry(q)) do labels[id] = s.label end
             return labels
         end,
+        notes = M._panelNotes,
     }
+end
+
+--- The organizer's mark for each tile that shows only at some times, read
+-- from the tile's own available(ctx): asked in a book with and without the
+-- qul data package, and with no book open. A tile shown in all three has
+-- no mark. The marks are short: a row of the organizer is one line, and
+-- a longer mark was cut off on a real screen.
+function M._panelNotes(quran)
+    local with_qul, without_qul = { has_qul = true }, { has_qul = false }
+    local no_book = { bookless = true }
+    local notes = {}
+    for id, s in pairs(M._panelRegistry(quran)) do
+        local a, b, c = s.available(with_qul), s.available(without_qul), s.available(no_book)
+        if not (a and b and c) then
+            if a and b then
+                notes[id] = _("in a book")
+            elseif a then
+                notes[id] = _("qul data package")
+            elseif c then
+                notes[id] = _("no book open")
+            end
+        end
+    end
+    return notes
 end
 
 function M._panelOrder(quran)
@@ -1196,7 +1251,9 @@ end
 
 -- id -> { label, available(ctx), build(quran, ctx, H) -> button-def or nil }.
 -- Rebuilt per open (cheap); mark specs read their labels from the marks
--- module. H = { close_then, toggle_then, chip, notifyWarn, currentPosition }.
+-- module. H = { close_then, toggle_then, chip, notifyWarn, describe,
+-- sentences, currentPosition }. Every tile holds to its description
+-- (H.describe); H.notifyWarn is for a fault.
 function M._panelRegistry(quran)
     local reg = {}
     local function inBook(ctx) return not ctx.bookless end
@@ -1211,7 +1268,8 @@ function M._panelRegistry(quran)
                     if q.openBookAt then q:openBookAt() end
                 end),
                 hold_callback = function()
-                    H.notifyWarn(_("Open your preferred Quran book. Connections and go-to land there."))
+                    H.describe(H.sentences(_("Open your preferred Quran book."),
+                        _("Connections and go-to land there.")))
                 end }
         end }
 
@@ -1228,7 +1286,7 @@ function M._panelRegistry(quran)
                     end)
                 end),
                 hold_callback = function()
-                    H.notifyWarn(_("This surah in the Explorer: go to it, overview, ayah list."))
+                    H.describe(_("This surah in the Explorer: go to it, overview, ayah list."))
                 end }
         end }
 
@@ -1241,14 +1299,18 @@ function M._panelRegistry(quran)
             return { text = _("Go to ayah"),
                 callback = H.close_then(function() M.showGotoAyah(q) end),
                 hold_callback = function()
-                    H.notifyWarn(_("Pick a surah and ayah and jump there. Opens your Quran book first if needed."))
+                    H.describe(H.sentences(_("Pick a surah and ayah and jump there."),
+                        _("Opens your Quran book first if needed.")))
                 end }
         end }
 
     reg.surah_overview = { label = _("Surah overview"), available = inBook,
         build = function(q, _ctx, H)
             return { text = _("Read surah overview"),
-                callback = H.close_then(function() M.openSurahOverview(q) end) }
+                callback = H.close_then(function() M.openSurahOverview(q) end),
+                hold_callback = function()
+                    H.describe(_("The overview of this surah, from a surah-overview dictionary."))
+                end }
         end }
 
     reg.search = { label = _("Search"), available = always,
@@ -1256,7 +1318,10 @@ function M._panelRegistry(quran)
             return { text = _("Search"),
                 callback = H.close_then(function()
                     M.showBrowser(q, function(browser) browser:showGlobalSearch() end)
-                end) }
+                end),
+                hold_callback = function()
+                    H.describe(_("Search Quran text, topics, themes and roots."))
+                end }
         end }
 
     reg.browser = { label = _("Explorer"), available = always,
@@ -1264,7 +1329,7 @@ function M._panelRegistry(quran)
             return { text = _("Explorer"),
                 callback = H.close_then(function() M.showBrowser(q) end),
                 hold_callback = function()
-                    H.notifyWarn(_("Browse surahs, juz, topics, resources, and search in one window."))
+                    H.describe(_("Browse surahs, juz, topics, resources, and search in one window."))
                 end }
         end }
 
@@ -1279,20 +1344,29 @@ function M._panelRegistry(quran)
                     end)
                 end),
                 hold_callback = function()
-                    H.notifyWarn(_("Install dictionaries, data packages, and Quran books."))
+                    H.describe(_("Install dictionaries, data packages, and Quran books."))
                 end }
         end }
 
     reg.header_bar = { label = _("Header bar"), available = inBook,
         build = function(q, _ctx, H)
             return { text = H.chip(q.settings:isTrue("show_header_overlay"), _("Header bar")),
-                callback = H.toggle_then(function() M.toggleHeader(q) end) }
+                callback = H.toggle_then(function() M.toggleHeader(q) end),
+                hold_callback = function()
+                    -- the first sentence of the menu's "Show header bar"
+                    H.describe(_("Shows surah name (left) and juz info (right) at the top of the page, drawn inside the book's top margin."))
+                end }
         end }
 
     reg.juz_footer = { label = _("Juz in footer"), available = inBook,
         build = function(q, _ctx, H)
             return { text = H.chip(q.settings:nilOrTrue("show_juz_in_footer"), _("Juz in footer")),
-                callback = H.toggle_then(function() M.toggleJuzFooter(q) end) }
+                callback = H.toggle_then(function() M.toggleJuzFooter(q) end),
+                hold_callback = function()
+                    -- the menu's "Show juz in status bar"
+                    H.describe(H.sentences(_("Shows the current juz in the footer status bar."),
+                        _("Requires 'External content' to be enabled in Status bar settings (top menu → gear icon → Status bar → Status bar items → toggle 'External content').")))
+                end }
         end }
 
     reg.minimal_popups = { label = _("Minimal popups"), available = inBook,
@@ -1304,7 +1378,8 @@ function M._panelRegistry(quran)
                     q.settings:flush()
                 end),
                 hold_callback = function()
-                    H.notifyWarn(_("Minimal popups: ayah resources open in the quick dictionary popup by default instead of full-screen reading windows. Everything stays reachable."))
+                    H.describe(H.sentences(_("Minimal popups: ayah resources open in the quick dictionary popup by default instead of full-screen reading windows."),
+                        _("Everything stays reachable.")))
                 end }
         end }
 
@@ -1318,7 +1393,7 @@ function M._panelRegistry(quran)
                     if not ok and err then H.notifyWarn(err) end
                 end),
                 hold_callback = function()
-                    H.notifyWarn(_("Theme headings between ayah groups, Clear-Quran style (re-renders the book when toggled)."))
+                    H.describe(_("Theme headings between ayah groups, Clear-Quran style (re-renders the book when toggled)."))
                 end }
         end }
 
@@ -1329,7 +1404,7 @@ function M._panelRegistry(quran)
                     if q.showSettingsMenu then q:showSettingsMenu() end
                 end),
                 hold_callback = function()
-                    H.notifyWarn(_("All Quran settings, same menu as the top menu bar entry."))
+                    H.describe(_("All Quran settings, same menu as the top menu bar entry."))
                 end }
         end }
 
@@ -1344,7 +1419,12 @@ function M._panelRegistry(quran)
                     return { text = H.chip(marks.enabled(q, key), label),
                         callback = H.toggle_then(function()
                             marks.setEnabled(q, key, not marks.enabled(q, key))
-                        end) }
+                        end),
+                        hold_callback = function()
+                            -- the menu's "In-book marking"
+                            H.describe(H.sentences(_("Mark ayahs on the page by connection layer: repeated phrases (mutashabihat), themes, similar ayahs."),
+                                _("View-only: nothing is saved into your annotations.")))
+                        end }
                 end }
         end
     end
@@ -1408,7 +1488,8 @@ function M.showQuickPanel(quran)
     end
     local function chip(on, label) return (on and CHECK or "") .. label end
     local H = { close_then = close_then, toggle_then = toggle_then, chip = chip,
-        notifyWarn = notifyWarn, currentPosition = currentPosition }
+        notifyWarn = notifyWarn, describe = describe, sentences = sentences,
+        currentPosition = currentPosition }
 
     local left_align = M._panelLeftAlign(quran)
     local reg = M._panelRegistry(quran)
@@ -1430,7 +1511,11 @@ function M.showQuickPanel(quran)
             align = left_align and "left" or nil,
             callback = close_then(function()
                 if quran.showSettingsMenu then quran:showSettingsMenu() end
-            end) }
+            end),
+            -- the More settings tile's description
+            hold_callback = function()
+                describe(_("All Quran settings, same menu as the top menu bar entry."))
+            end }
     end
 
     -- 2-per-row grid; center a lone last cell when left-aligned (koassistant).
@@ -1489,9 +1574,27 @@ function M._showPanelGear(quran, dialog, ctx)
                 quran._quick_panel_dialog = nil
                 M.showQuickPanel(quran)
             end }},
+            -- what a tap and a hold do here (koassistant's "How to Use
+            -- This Panel"); the panel stays open beneath
+            {{ text = _("How to use this panel"), align = "left", callback = function()
+                UIManager:close(gear)
+                describe(M.panelHelpText())
+            end }},
         },
     }
     UIManager:show(gear)
+end
+
+--- How the quick panel is used, one sentence on a line (the gear's row
+--- "How to use this panel").
+function M.panelHelpText()
+    return sentences(
+        _("Tap a tile to open what it names, or to switch it on or off."),
+        _("A switch shows ✓ while it is on."),
+        _("Hold a tile to read what it does."),
+        _("Panel items: which tiles show, and in what order."),
+        _("Some tiles show only in a book, only with no book open, or only with the qul data package."),
+        _("Align buttons: the tiles on the left (✓), or centered."))
 end
 
 --- Organizer rows: dim help line + one row per item ("✓/  " + [pos] + label).
@@ -1499,6 +1602,7 @@ end
 -- ordering is unambiguous — availability only gates the surface itself.
 function M._surfMenuItems(quran, spec, bold_id)
     local labels = spec.labels(quran)
+    local notes = spec.notes and spec.notes(quran) or {}
     local items = { { text = _("✓ = shown   ·   Tap = toggle   ·   Hold = move   ·   \226\152\176 = reset"),
         dim = true, callback = function() end } }
     local count = 0
@@ -1506,7 +1610,8 @@ function M._surfMenuItems(quran, spec, bold_id)
         local on = M._surfEnabled(quran, spec, id)
         if on then count = count + 1 end
         items[#items + 1] = {
-            text = (on and CHECK_PREFIX or "  ") .. "[" .. pos .. "] " .. (labels[id] or id),
+            text = (on and CHECK_PREFIX or "  ") .. "[" .. pos .. "] " .. (labels[id] or id)
+                .. (notes[id] and (" (" .. notes[id] .. ")") or ""),
             item_id = id, position = pos, bold = (id == bold_id),
             callback = function()
                 M._surfToggle(quran, spec, id)
@@ -1518,7 +1623,7 @@ function M._surfMenuItems(quran, spec, bold_id)
 end
 
 function M._refreshSurfOrganizer(quran, spec, bold_id)
-    local menu = quran._panel_organizer
+    local menu = quran._surf_organizers and quran._surf_organizers[spec.prefix]
     if not menu then return end
     local items, count = M._surfMenuItems(quran, spec, bold_id)
     menu:switchItemTable(spec.title .. " (" .. count .. ")", items, -1)
@@ -1573,8 +1678,7 @@ function M.showSurfOrganizer(quran, spec, on_close)
                 buttons = { {
                     { text = _("Reset to defaults"), align = "left", callback = function()
                         UIManager:close(reset_dialog)
-                        M._surfReset(quran, spec)
-                        M._refreshSurfOrganizer(quran, spec)
+                        M._askSurfReset(quran, spec)
                     end },
                 } },
             }
@@ -1586,7 +1690,13 @@ function M.showSurfOrganizer(quran, spec, on_close)
         covers_fullscreen = true,
         width = Screen:getWidth(),
         height = Screen:getHeight(),
-        close_callback = on_close,
+        close_callback = function()
+            -- let go of the handle: a refresh after the close finds nothing
+            if quran._surf_organizers and quran._surf_organizers[spec.prefix] == menu then
+                quran._surf_organizers[spec.prefix] = nil
+            end
+            if on_close then on_close() end
+        end,
     }
     menu.onMenuSelect = function(_self, item)
         if item and item.callback then item.callback() end
@@ -1599,8 +1709,25 @@ function M.showSurfOrganizer(quran, spec, on_close)
         end
         return true
     end
-    quran._panel_organizer = menu
+    -- one handle per surface (the panel's, the card's, each dictionary
+    -- shelf's), so one organizer never refreshes another
+    quran._surf_organizers = quran._surf_organizers or {}
+    quran._surf_organizers[spec.prefix] = menu
     UIManager:show(menu)
+end
+
+--- The question before a reset: nothing changes unless the reader says so.
+function M._askSurfReset(quran, spec)
+    local ConfirmBox = require("ui/widget/confirmbox")
+    UIManager:show(ConfirmBox:new{
+        text = sentences(_("Reset to defaults?"),
+            _("All items show again, in the default order.")),
+        ok_text = _("Reset"),
+        ok_callback = function()
+            M._surfReset(quran, spec)
+            M._refreshSurfOrganizer(quran, spec)
+        end,
+    })
 end
 
 --- The panel organizer (wrapper — the gear and harness ride this name).

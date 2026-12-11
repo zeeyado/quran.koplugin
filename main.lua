@@ -1675,7 +1675,7 @@ function Quran:_readerModule()
             logger.info("quran.koplugin: quran_reader.lua unavailable:", tostring(mod))
         else
             self._reader_mod.paging_mode =
-                self.settings:readSetting("reader_paging_mode", "auto")
+                require("quran_settings").read(self.settings, "reader_paging_mode")
             -- setPagingMode persistence (the title-bar quick menus call
             -- it from the reader module — plugin settings live here)
             local settings = self.settings
@@ -2767,7 +2767,7 @@ end
 -- the popup proceeds and the user always gets something.
 function Quran:_divertAyahAction(surah, hafs)
     local action = self.settings
-        and self.settings:readSetting("ayah_longpress_action", "card")
+        and require("quran_settings").read(self.settings, "ayah_longpress_action")
     if not action or action == "popup" then return end
     local UIManager = require("ui/uimanager")
     if action == "card" then
@@ -4537,9 +4537,9 @@ function Quran:_formatJuzString(juz, juz_display)
     else -- "number_arabic" (default)
         juz_str = "جزء " .. toArabicIndic(juz)
     end
-    local is_arabic = juz_display == "number_arabic" or juz_display == "name_arabic"
-                      or juz_display == "name_arabic_with_juz"
-                      or juz_display == "ordinal_arabic"
+    -- the formats in Arabic script: one list, which the go-to window's
+    -- surah names follow too (quran_settings.lua)
+    local is_arabic = require("quran_settings").ARABIC_JUZ[juz_display] == true
     return juz_str, is_arabic
 end
 
@@ -4629,15 +4629,16 @@ end
 
 --- Format display string for footer status bar.
 function Quran:_getJuzFooterString()
+    local QS = require("quran_settings")
     return self:_buildDisplayString({
-        juz_display = self.settings:readSetting("juz_display", "number_arabic"),
+        juz_display = QS.read(self.settings, "juz_display"),
         show_manzil = self.settings:isTrue("show_manzil_in_footer"),
         show_juz = self.settings:nilOrTrue("show_juz_in_footer"),
         show_hizb = self.settings:isTrue("show_hizb_in_footer"),
         show_rub = self.settings:isTrue("show_rub_in_footer"),
         show_ruku = self.settings:isTrue("show_ruku_in_footer"),
         show_surah = self.settings:isTrue("show_surah_in_footer"),
-        surah_display = self.settings:readSetting("surah_display", "auto"),
+        surah_display = QS.read(self.settings, "surah_display"),
     })
 end
 
@@ -4851,7 +4852,7 @@ function Quran:_mushafPageString()
     if not (doc and doc.hasPageMap) then return nil end
     local ok_hp, has = pcall(doc.hasPageMap, doc)
     if not (ok_hp and has) then return nil end
-    local fmt = self.settings:readSetting("header_page_display", "arabic")
+    local fmt = require("quran_settings").read(self.settings, "header_page_display")
     local is_arabic = (fmt == "arabic" or fmt == "arabic_with_label")
     local prefix = (fmt == "arabic_with_label" and "\216\181 ")   -- "ص " (صفحة)
         or (fmt == "latin_with_label" and "p. ") or ""
@@ -4889,11 +4890,12 @@ function Quran:_drawHeaderOverlay(bb, x, y)
     local margin = Math.round(screen_width * 0.02) -- 2% side margins
 
     -- Font size from settings
-    local font_size = self.settings:readSetting("header_font_size", 13)
+    local QS = require("quran_settings")
+    local font_size = QS.read(self.settings, "header_font_size")
     local face = Font:getFace("cfont", font_size)
 
     -- Text color from gray level setting (0 = black, 10 = light gray)
-    local gray_level = self.settings:readSetting("header_text_gray", 5)
+    local gray_level = QS.read(self.settings, "header_text_gray")
     local gray_byte = math.min(gray_level * 25, 250)
     local text_color = Blitbuffer.colorFromString(string.format("#%02x%02x%02x", gray_byte, gray_byte, gray_byte))
 
@@ -4902,7 +4904,7 @@ function Quran:_drawHeaderOverlay(bb, x, y)
     if self.settings:nilOrTrue("header_show_surah") then
         local surah = self:_getCurrentSurah()
         if surah then
-            local surah_display = self.settings:readSetting("header_surah_display", "arabic_with_surat")
+            local surah_display = QS.read(self.settings, "header_surah_display")
             local surah_name
             if surah_display == "arabic" then
                 surah_name = SURAH_NAMES_ARABIC[surah]
@@ -4938,7 +4940,7 @@ function Quran:_drawHeaderOverlay(bb, x, y)
     -- at the hizb start is skipped). is_arabic (the non-juz scripts) follows
     -- the juz format setting even when juz itself is hidden.
     local right_text = nil
-    local juz_display = self.settings:readSetting("header_juz_display", "ordinal_arabic")
+    local juz_display = QS.read(self.settings, "header_juz_display")
     local juz, boundary = self:_getCurrentJuz()
     local juz_str, is_arabic = self:_formatJuzString(juz or 1, juz_display)
     local segs = {}
@@ -5085,6 +5087,12 @@ function Quran:restoreBookData()
 end
 
 function Quran:addToMainMenu(menu_items)
+    -- a setting's default comes from quran_settings.lua (a read stores nothing)
+    local QS = require("quran_settings")
+    -- a help text of several sentences: one sentence on a line (as Setup's)
+    local function sentences(...)
+        return table.concat({ ... }, "\n")
+    end
     -- Display labels for format pickers
     local juz_displays = {
         number_arabic = "جزء ٣٠",
@@ -5110,7 +5118,7 @@ function Quran:addToMainMenu(menu_items)
     }
 
     -- Helper: build juz format radio items for a given settings key
-    local function juzFormatItems(key, default, update_footer, update_header)
+    local function juzFormatItems(key, update_footer, update_header)
         local function save(value)
             self.settings:saveSetting(key, value)
             self.settings:flush()
@@ -5120,43 +5128,43 @@ function Quran:addToMainMenu(menu_items)
         return {
             {
                 text = "جزء ١، جزء ٢، ... جزء ٣٠",
-                checked_func = function() return self.settings:readSetting(key, default) == "number_arabic" end,
+                checked_func = function() return QS.read(self.settings, key) == "number_arabic" end,
                 radio = true,
                 callback = function() save("number_arabic") end,
             },
             {
                 text = "جزء عم، جزء تبارك، ... جزء آلم",
-                checked_func = function() return self.settings:readSetting(key, default) == "name_arabic_with_juz" end,
+                checked_func = function() return QS.read(self.settings, key) == "name_arabic_with_juz" end,
                 radio = true,
                 callback = function() save("name_arabic_with_juz") end,
             },
             {
                 text = "الجزء الأول، الجزء الثاني، ... الجزء الثلاثون",
-                checked_func = function() return self.settings:readSetting(key, default) == "ordinal_arabic" end,
+                checked_func = function() return QS.read(self.settings, key) == "ordinal_arabic" end,
                 radio = true,
                 callback = function() save("ordinal_arabic") end,
             },
             {
                 text = "عم، تبارك، ... آلم",
-                checked_func = function() return self.settings:readSetting(key, default) == "name_arabic" end,
+                checked_func = function() return QS.read(self.settings, key) == "name_arabic" end,
                 radio = true,
                 callback = function() save("name_arabic") end,
             },
             {
                 text = "Juz 1, Juz 2, ... Juz 30",
-                checked_func = function() return self.settings:readSetting(key, default) == "number_latin" end,
+                checked_func = function() return QS.read(self.settings, key) == "number_latin" end,
                 radio = true,
                 callback = function() save("number_latin") end,
             },
             {
                 text = "Juz' 'Amma, Juz' Tabaraka, ... Juz' Alif Lam Mim",
-                checked_func = function() return self.settings:readSetting(key, default) == "name_latin_with_juz" end,
+                checked_func = function() return QS.read(self.settings, key) == "name_latin_with_juz" end,
                 radio = true,
                 callback = function() save("name_latin_with_juz") end,
             },
             {
                 text = "'Amma, Tabaraka, ... Alif Lam Mim",
-                checked_func = function() return self.settings:readSetting(key, default) == "name_latin" end,
+                checked_func = function() return QS.read(self.settings, key) == "name_latin" end,
                 radio = true,
                 callback = function() save("name_latin") end,
             },
@@ -5164,7 +5172,7 @@ function Quran:addToMainMenu(menu_items)
     end
 
     -- Helper: build surah format radio items for a given settings key
-    local function surahFormatItems(key, default, update_footer, update_header)
+    local function surahFormatItems(key, update_footer, update_header)
         local function save(value)
             self.settings:saveSetting(key, value)
             self.settings:flush()
@@ -5175,31 +5183,31 @@ function Quran:addToMainMenu(menu_items)
             {
                 text = _("Auto (match juz format)"),
                 help_text = _("Arabic name with Arabic juz formats, Latin name with Latin juz formats."),
-                checked_func = function() return self.settings:readSetting(key, default) == "auto" end,
+                checked_func = function() return QS.read(self.settings, key) == "auto" end,
                 radio = true,
                 callback = function() save("auto") end,
             },
             {
                 text = "الفاتحة، البقرة، ...",
-                checked_func = function() return self.settings:readSetting(key, default) == "arabic" end,
+                checked_func = function() return QS.read(self.settings, key) == "arabic" end,
                 radio = true,
                 callback = function() save("arabic") end,
             },
             {
                 text = "سورة الفاتحة، سورة البقرة، ...",
-                checked_func = function() return self.settings:readSetting(key, default) == "arabic_with_surat" end,
+                checked_func = function() return QS.read(self.settings, key) == "arabic_with_surat" end,
                 radio = true,
                 callback = function() save("arabic_with_surat") end,
             },
             {
                 text = "Al-Fatihah, Al-Baqarah, ...",
-                checked_func = function() return self.settings:readSetting(key, default) == "latin" end,
+                checked_func = function() return QS.read(self.settings, key) == "latin" end,
                 radio = true,
                 callback = function() save("latin") end,
             },
             {
                 text = "Surat Al-Fatihah, Surat Al-Baqarah, ...",
-                checked_func = function() return self.settings:readSetting(key, default) == "latin_with_surat" end,
+                checked_func = function() return QS.read(self.settings, key) == "latin_with_surat" end,
                 radio = true,
                 callback = function() save("latin_with_surat") end,
             },
@@ -5208,7 +5216,7 @@ function Quran:addToMainMenu(menu_items)
 
     -- Helper: mushaf-page format radio items (header page number). Repaints
     -- the header overlay in place (there is no UpdateHeader handler).
-    local function pageFormatItems(key, default)
+    local function pageFormatItems(key)
         local function save(value)
             self.settings:saveSetting(key, value)
             self.settings:flush()
@@ -5217,7 +5225,7 @@ function Quran:addToMainMenu(menu_items)
         local function opt(value, label)
             return {
                 text = label,
-                checked_func = function() return self.settings:readSetting(key, default) == value end,
+                checked_func = function() return QS.read(self.settings, key) == value end,
                 radio = true,
                 callback = function() save(value) end,
             }
@@ -5250,8 +5258,7 @@ function Quran:addToMainMenu(menu_items)
                 text = m.label,
                 help_text = m.help,
                 checked_func = function()
-                    return self.settings:readSetting(
-                        "reader_paging_mode", "auto") == m.value
+                    return QS.read(self.settings, "reader_paging_mode") == m.value
                 end,
                 radio = true,
                 callback = function() save(m.value) end,
@@ -5281,8 +5288,7 @@ function Quran:addToMainMenu(menu_items)
                 text = m.label,
                 checked_func = function()
                     local cur = reader and reader.text_layout
-                        or self.settings:readSetting(
-                            "reader_text_layout", "auto")
+                        or QS.read(self.settings, "reader_text_layout")
                     return cur == m.value
                 end,
                 radio = true,
@@ -5292,10 +5298,12 @@ function Quran:addToMainMenu(menu_items)
         return items
     end
 
-    -- D-R3-19: this menu is built in BOTH contexts — the FileManager
-    -- instance (no document, ever) gets the bookless shape below (the
-    -- browser is the entry; the book-scoped panel row is dropped
-    -- after construction).
+    -- D-R3-19: this menu is built in BOTH contexts. The FileManager
+    -- instance (no document, ever) gets the shape without a book below:
+    -- the Explorer is the entry, and the quick panel's row is dropped
+    -- after construction, although the panel has a shape of its own
+    -- without a book, which its gesture opens there (whether the row shows
+    -- there too is not decided yet).
     local bookless = not (self.ui and self.ui.document)
     menu_items.quran = {
         text = _("Quran"),
@@ -5311,7 +5319,8 @@ function Quran:addToMainMenu(menu_items)
             },
             {
                 text = _("Open quick panel"),
-                help_text = _("The surah/Quran launcher: this surah, overview, search, Explorer, display and marking toggles. Also assignable to a gesture (Taps and gestures → Quran: quick panel)."),
+                help_text = sentences(_("The surah/Quran launcher: this surah, overview, search, Explorer, display and marking toggles."),
+                    _("Also assignable to a gesture (Taps and gestures → Quran: quick panel).")),
                 callback = function()
                     local mod = self:_actionsModule()
                     if mod then mod.showQuickPanel(self) end
@@ -5319,7 +5328,8 @@ function Quran:addToMainMenu(menu_items)
             },
             {
                 text = _("Open Quran Explorer"),
-                help_text = _("Browse surahs, juz, topics, themes, and every installed resource in one window. Also assignable to a gesture (Taps and gestures → Quran: explorer)."),
+                help_text = sentences(_("Browse surahs, juz, topics, themes, and every installed resource in one window."),
+                    _("Also assignable to a gesture (Taps and gestures → Quran: explorer).")),
                 callback = function()
                     local mod = self:_actionsModule()
                     if mod then mod.showBrowser(self) end
@@ -5340,12 +5350,13 @@ function Quran:addToMainMenu(menu_items)
                                 inverted = _("right to left"),
                                 content = _("follow content"),
                             }
-                            local cur = self.settings:readSetting(
-                                "reader_paging_mode", "auto")
+                            local cur = QS.read(self.settings, "reader_paging_mode")
                             return _("Paging direction: ")
                                 .. (labels[cur] or labels.auto)
                         end,
-                        help_text = _("Tap and swipe paging direction in the plugin's reading window and Explorer. Also reachable from those screens' title-bar menus. Hardware page-turn buttons and dictionary-popup swipes follow KOReader's own settings."),
+                        help_text = sentences(_("Tap and swipe paging direction in the plugin's reading window and Explorer."),
+                            _("Also reachable from those screens' title-bar menus."),
+                            _("Hardware page-turn buttons and dictionary-popup swipes follow KOReader's own settings.")),
                         sub_item_table = readerPagingItems(),
                     },
                     {
@@ -5353,11 +5364,11 @@ function Quran:addToMainMenu(menu_items)
                             local reader = self:_readerModule()
                             local label = reader and reader.layoutLabel
                                 and reader.layoutLabel()
-                                or self.settings:readSetting(
-                                    "reader_text_layout", "auto")
+                                or QS.read(self.settings, "reader_text_layout")
                             return _("Reading text layout: ") .. label
                         end,
-                        help_text = _("How text sits in the plugin's reading windows: automatic (each paragraph by its own text), forced right to left or left to right, or justified. The reading windows' title-bar menu cycles the same setting."),
+                        help_text = sentences(_("How text sits in the plugin's reading windows: automatic (each paragraph by its own text), forced right to left or left to right, or justified."),
+                            _("The reading windows' title-bar menu cycles the same setting.")),
                         sub_item_table = readerLayoutItems(),
                     },
                 },
@@ -5375,20 +5386,20 @@ function Quran:addToMainMenu(menu_items)
                                 ayah_page = _("ayah page"),
                                 translation = _("translation"),
                             }
-                            local cur = self.settings:readSetting(
-                                "ayah_longpress_action", "popup")
+                            local cur = QS.read(self.settings, "ayah_longpress_action")
                             return _("Ayah long-press opens: ")
-                                .. (labels[cur] or labels.card)
+                                .. (labels[cur] or labels.popup)
                         end,
-                        help_text = _("What a long-press on an ayah marker opens. Anything unavailable falls back to the resources popup."),
+                        help_text = sentences(_("What a long-press on an ayah marker opens."),
+                            _("Anything unavailable falls back to the resources popup.")),
                         sub_item_table = (function()
                             local function item(value, label, help)
                                 return {
                                     text = label,
                                     help_text = help,
                                     checked_func = function()
-                                        return self.settings:readSetting(
-                                            "ayah_longpress_action", "card") == value
+                                        return QS.read(self.settings,
+                                            "ayah_longpress_action") == value
                                     end,
                                     radio = true,
                                     callback = function()
@@ -5400,7 +5411,8 @@ function Quran:addToMainMenu(menu_items)
                             end
                             return {
                                 item("card", _("Ayah card · connections & reading"),
-                                    _("A compact launcher: translations, tafsir, and this ayah's connections with counts. The same rows every time (default).")),
+                                    sentences(_("A compact launcher: translations, tafsir, and this ayah's connections with counts."),
+                                        _("The same rows every time (default)."))),
                                 item("popup", _("Resources popup"),
                                     _("The multi-dictionary popup with every ayah-keyed resource.")),
                                 item("tafsir", _("Preferred tafsir"),
@@ -5413,12 +5425,13 @@ function Quran:addToMainMenu(menu_items)
                         end)(),
                     },
                     {
-                        text_func = function()
-                            return _("Minimal popups")
-                                .. (self.settings:isTrue("quran_simple_mode")
-                                    and "  ✓" or "")
-                        end,
-                        help_text = _("Ayah resources opened from the book use the quick dictionary popup by default instead of full-screen reading windows. Applies to the book only: from the Explorer, resources always open full screen. Nothing is removed: every advanced view stays reachable. Grammar always uses the popup regardless. Also toggleable in the quick panel."),
+                        -- the tick is KOReader's, from checked_func
+                        text = _("Minimal popups"),
+                        help_text = sentences(_("Ayah resources opened from the book use the quick dictionary popup by default instead of full-screen reading windows."),
+                            _("Applies to the book only: from the Explorer, resources always open full screen."),
+                            _("Nothing is removed: every advanced view stays reachable."),
+                            _("Grammar always uses the popup regardless."),
+                            _("Also toggleable in the quick panel.")),
                         checked_func = function()
                             return self.settings:isTrue("quran_simple_mode")
                         end,
@@ -5453,7 +5466,8 @@ function Quran:addToMainMenu(menu_items)
                                 { value = "reader", label = _("Full screen") },
                                 { value = "popup", label = _("Dictionary popup") },
                             }
-                            local lock_help = _("Locked to the dictionary popup for now: the full-screen Reader renders grammar tables poorly. From the Explorer, the popup opens on top without closing it.")
+                            local lock_help = sentences(_("Locked to the dictionary popup for now: the full-screen Reader renders grammar tables poorly."),
+                                _("From the Explorer, the popup opens on top without closing it."))
                             for _i, k in ipairs(kinds) do
                                 local kk = k.key
                                 if k.locked then
@@ -5556,7 +5570,9 @@ function Quran:addToMainMenu(menu_items)
                             return _("Ayah marker tap") .. ": "
                                 .. (short[v] or v)
                         end,
-                        help_text = _("The books wrap each ayah marker in a link. Choose what a tap on the marker opens: a translation, your preferred tafsir, or the ayah card. Books with their own built-in tap popups keep them unless the override below is on."),
+                        help_text = sentences(_("The books wrap each ayah marker in a link."),
+                            _("Choose what a tap on the marker opens: a translation, your preferred tafsir, or the ayah card."),
+                            _("Books with their own built-in tap popups keep them unless the override below is on.")),
                         sub_item_table_func = function()
                             local marker = self:_markerModule()
                             local items = {}
@@ -5579,7 +5595,8 @@ function Quran:addToMainMenu(menu_items)
                             items[#items].separator = true
                             table.insert(items, {
                                 text = _("Override built-in tap popups"),
-                                help_text = _("Books with baked marker popups (interactive variants) normally keep their own popup. On, the marker layer above replaces it everywhere."),
+                                help_text = sentences(_("Books with baked marker popups (interactive variants) normally keep their own popup."),
+                                    _("On, the marker layer above replaces it everywhere.")),
                                 checked_func = function()
                                     return marker.overrideBaked(self)
                                 end,
@@ -5605,7 +5622,8 @@ function Quran:addToMainMenu(menu_items)
                     -- order below stays for word taps + stock lookups.
                     {
                         text = _("Ayah resources: order & visibility"),
-                        help_text = _("Per-kind order for the ayah popup rings and pickers: which tafsir shows first, and which dictionaries appear at all. Tap to show or hide, hold to reorder."),
+                        help_text = sentences(_("Per-kind order for the ayah popup rings and pickers: which tafsir shows first, and which dictionaries appear at all."),
+                            _("Tap to show or hide, hold to reorder.")),
                         sub_item_table = (function()
                             local shelves = {
                                 { kind = "tafsir", label = _("Tafsir") },
@@ -5635,12 +5653,15 @@ function Quran:addToMainMenu(menu_items)
                     },
                     {
                         text = _("Quran dictionary order"),
-                        help_text = _("Reorder the Quran dictionaries in KOReader's own global list (word taps and standard lookups follow it). Ayah popups now ring per resource kind and follow the per-kind order above instead."),
+                        help_text = sentences(_("Reorder the Quran dictionaries in KOReader's own global list (word taps and standard lookups follow it)."),
+                            _("Ayah popups now ring per resource kind and follow the per-kind order above instead.")),
                         callback = function() self:showQuranDictOrder() end,
                     },
                     {
                         text = _("Translations"),
-                        help_text = _("Which translations the plugin's reading windows and previews show, and their order. The first enabled one is the one previews quote. Ships with the Quran text package."),
+                        help_text = sentences(_("Which translations the plugin's reading windows and previews show, and their order."),
+                            _("The first enabled one is the one previews quote."),
+                            _("Ships with the Quran text package.")),
                         sub_item_table_func = function()
                             return self:_translationMenuItems()
                         end,
@@ -5653,7 +5674,8 @@ function Quran:addToMainMenu(menu_items)
                                 or _("auto")
                             return _("Preferred grammar dictionary: ") .. short
                         end,
-                        help_text = _("Which grammar dictionary the Grammar buttons and Explorer rows open when more than one is installed. Auto prefers the fullest analysis (Quran Grammar over Lite)."),
+                        help_text = sentences(_("Which grammar dictionary the Grammar buttons and Explorer rows open when more than one is installed."),
+                            _("Auto prefers the fullest analysis (Quran Grammar over Lite).")),
                         sub_item_table = (function()
                             local choices = {
                                 { value = nil, label = _("Auto (fullest installed)") },
@@ -5670,6 +5692,7 @@ function Quran:addToMainMenu(menu_items)
                                     end,
                                     callback = function()
                                         self.settings:saveSetting("preferred_grammar", c.value)
+                                        self.settings:flush()
                                     end,
                                 })
                             end
@@ -5684,7 +5707,9 @@ function Quran:addToMainMenu(menu_items)
                 sub_item_table = {
                     {
                         text = _("In-book marking"),
-                        help_text = _("Mark ayahs on the page by connection layer: repeated phrases (mutashabihat), themes, similar ayahs. View-only: nothing is saved into your annotations. Toggles also live in the quick panel."),
+                        help_text = sentences(_("Mark ayahs on the page by connection layer: repeated phrases (mutashabihat), themes, similar ayahs."),
+                            _("View-only: nothing is saved into your annotations."),
+                            _("Toggles also live in the quick panel.")),
                         sub_item_table = (function()
                             local items = {}
                             local marks = self:_marksModule()
@@ -5737,7 +5762,9 @@ function Quran:addToMainMenu(menu_items)
                             -- tweak); also a quick-panel chip
                             table.insert(items, {
                                 text = _("Theme headings in the text"),
-                                help_text = _("Shows each theme's heading between its ayah group, Clear-Quran style: injected while reading, per book, no rebuild. Toggling re-renders the book once. Needs the qul data package; works on ayah-per-paragraph layouts."),
+                                help_text = sentences(_("Shows each theme's heading between its ayah group, Clear-Quran style: injected while reading, per book, no rebuild."),
+                                    _("Toggling re-renders the book once."),
+                                    _("Needs the qul data package; works on ayah-per-paragraph layouts.")),
                                 separator = true,
                                 checked_func = function()
                                     local bands = self:_bandsModule()
@@ -5760,20 +5787,20 @@ function Quran:addToMainMenu(menu_items)
                     },
                     {
                         text_func = function()
-                            local strict = self.settings:readSetting(
-                                "similar_min_score", 80) > 0
+                            local strict = QS.read(self.settings, "similar_min_score") > 0
                             return _("Similar ayahs: ")
                                 .. (strict and _("strong matches") or _("all matches"))
                         end,
-                        help_text = _("The similar-ayah data is QUL's wording-match dataset, scored by match strength. 'Strong matches' hides weak word-overlap pairs from marks, counts, and lists."),
+                        help_text = sentences(_("The similar-ayah data is QUL's wording-match dataset, scored by match strength."),
+                            _("'Strong matches' hides weak word-overlap pairs from marks, counts, and lists.")),
                         sub_item_table = (function()
                             local function item(value, label, help)
                                 return {
                                     text = label,
                                     help_text = help,
                                     checked_func = function()
-                                        return self.settings:readSetting(
-                                            "similar_min_score", 80) == value
+                                        return QS.read(self.settings,
+                                            "similar_min_score") == value
                                     end,
                                     radio = true,
                                     callback = function()
@@ -5802,7 +5829,8 @@ function Quran:addToMainMenu(menu_items)
                 sub_item_table = {
                     {
                         text = _("Show juz in status bar"),
-                        help_text = _("Shows the current juz in the footer status bar. Requires 'External content' to be enabled in Status bar settings (top menu → gear icon → Status bar → Status bar items → toggle 'External content')."),
+                        help_text = sentences(_("Shows the current juz in the footer status bar."),
+                            _("Requires 'External content' to be enabled in Status bar settings (top menu → gear icon → Status bar → Status bar items → toggle 'External content').")),
                         checked_func = function()
                             return self.settings:nilOrTrue("show_juz_in_footer")
                         end,
@@ -5815,14 +5843,15 @@ function Quran:addToMainMenu(menu_items)
                     },
                     {
                         text_func = function()
-                            local current = self.settings:readSetting("juz_display", "number_arabic")
+                            local current = QS.read(self.settings, "juz_display")
                             return _("Juz format: ") .. (juz_displays[current] or "جزء ٣٠")
                         end,
-                        help_text = _("Choose how the juz is displayed in the footer status bar. An asterisk (*) appears at juz boundaries."),
+                        help_text = sentences(_("Choose how the juz is displayed in the footer status bar."),
+                            _("An asterisk (*) appears at juz boundaries.")),
                         enabled_func = function()
                             return self.settings:nilOrTrue("show_juz_in_footer")
                         end,
-                        sub_item_table = juzFormatItems("juz_display", "number_arabic", true, false),
+                        sub_item_table = juzFormatItems("juz_display", true, false),
                         separator = true,
                     },
                     {
@@ -5856,7 +5885,8 @@ function Quran:addToMainMenu(menu_items)
                     },
                     {
                         text = _("Show hizb quarter (rub' al-hizb)"),
-                        help_text = _("Marks the quarter within the hizb: ۞ ¼ · ½ · ¾ (nothing at the hizb start). Requires 'Show hizb'."),
+                        help_text = sentences(_("Marks the quarter within the hizb: ۞ ¼ · ½ · ¾ (nothing at the hizb start)."),
+                            _("Requires 'Show hizb'.")),
                         enabled_func = function()
                             return HIZB_FEATURE_ENABLED
                                 and self.settings:isTrue("show_hizb_in_footer")
@@ -5903,14 +5933,15 @@ function Quran:addToMainMenu(menu_items)
                     },
                     {
                         text_func = function()
-                            local current = self.settings:readSetting("surah_display", "auto")
+                            local current = QS.read(self.settings, "surah_display")
                             return _("Surah format: ") .. (surah_displays[current] or _("auto"))
                         end,
-                        help_text = _("Choose how the surah name is displayed in the footer. 'Auto' matches the juz format language."),
+                        help_text = sentences(_("Choose how the surah name is displayed in the footer."),
+                            _("'Auto' matches the juz format language.")),
                         enabled_func = function()
                             return self.settings:isTrue("show_surah_in_footer")
                         end,
-                        sub_item_table = surahFormatItems("surah_display", "auto", true, false),
+                        sub_item_table = surahFormatItems("surah_display", true, false),
                     },
                 },
             },
@@ -5919,7 +5950,10 @@ function Quran:addToMainMenu(menu_items)
                 sub_item_table = {
                     {
                         text = _("Show header bar"),
-                        help_text = _("Shows surah name (left) and juz info (right) at the top of the page, drawn inside the book's top margin. A Quran book opened for the first time while the bar is on gets a top margin that holds the bar, if the one it would take is too small. When you switch the bar on and the open book's top margin is too small, the plugin asks whether to raise it. Quran menu > Setup shows the book's margins and sets what they need."),
+                        help_text = sentences(_("Shows surah name (left) and juz info (right) at the top of the page, drawn inside the book's top margin."),
+                            _("A Quran book opened for the first time while the bar is on gets a top margin that holds the bar, if the one it would take is too small."),
+                            _("When you switch the bar on and the open book's top margin is too small, the plugin asks whether to raise it."),
+                            _("Quran menu > Setup shows the book's margins and sets what they need.")),
                         checked_func = function()
                             return self.settings:isTrue("show_header_overlay")
                         end,
@@ -5935,7 +5969,8 @@ function Quran:addToMainMenu(menu_items)
                     },
                     {
                         text = _("Show juz"),
-                        help_text = _("Shows the current juz on the right of the header bar. Turn off to keep only hizb / rub', e.g. if juz detection is off for a book."),
+                        help_text = sentences(_("Shows the current juz on the right of the header bar."),
+                            _("Turn off to keep only hizb / rub', e.g. if juz detection is off for a book.")),
                         enabled_func = function()
                             return self.settings:isTrue("show_header_overlay")
                         end,
@@ -5951,15 +5986,16 @@ function Quran:addToMainMenu(menu_items)
                     },
                     {
                         text_func = function()
-                            local current = self.settings:readSetting("header_juz_display", "ordinal_arabic")
+                            local current = QS.read(self.settings, "header_juz_display")
                             return _("Juz format: ") .. (juz_displays[current] or "الجزء الثلاثون")
                         end,
-                        help_text = _("Choose how the juz is displayed in the header bar. An asterisk (*) appears at juz boundaries."),
+                        help_text = sentences(_("Choose how the juz is displayed in the header bar."),
+                            _("An asterisk (*) appears at juz boundaries.")),
                         enabled_func = function()
                             return self.settings:isTrue("show_header_overlay")
                                 and self.settings:nilOrTrue("show_juz_in_header")
                         end,
-                        sub_item_table = juzFormatItems("header_juz_display", "ordinal_arabic", false, false),
+                        sub_item_table = juzFormatItems("header_juz_display", false, false),
                         separator = true,
                     },
                     {
@@ -5997,7 +6033,8 @@ function Quran:addToMainMenu(menu_items)
                     },
                     {
                         text = _("Show hizb quarter (rub' al-hizb)"),
-                        help_text = _("Marks the quarter within the hizb: ۞ ¼ · ½ · ¾ (nothing at the hizb start). Requires 'Show hizb'."),
+                        help_text = sentences(_("Marks the quarter within the hizb: ۞ ¼ · ½ · ¾ (nothing at the hizb start)."),
+                            _("Requires 'Show hizb'.")),
                         enabled_func = function()
                             return HIZB_FEATURE_ENABLED
                                 and self.settings:isTrue("show_header_overlay")
@@ -6051,7 +6088,9 @@ function Quran:addToMainMenu(menu_items)
                     },
                     {
                         text = _("Show mushaf page"),
-                        help_text = _("Shows the printed mushaf page number centered in the header (e.g. ٦٠٤), as a range like ٦٠٣/٦٠٤ when the screen straddles two mushaf pages. The page grid is the book's own edition (Madani 604-page for Hafs, KFGQPC's per-riwayah layout for Warsh and others, the 610-page IndoPak layout). Only books with page markers."),
+                        help_text = sentences(_("Shows the printed mushaf page number centered in the header (e.g. ٦٠٤), as a range like ٦٠٣/٦٠٤ when the screen straddles two mushaf pages."),
+                            _("The page grid is the book's own edition (Madani 604-page for Hafs, KFGQPC's per-riwayah layout for Warsh and others, the 610-page IndoPak layout)."),
+                            _("Only books with page markers.")),
                         enabled_func = function()
                             return self.settings:isTrue("show_header_overlay")
                         end,
@@ -6067,7 +6106,7 @@ function Quran:addToMainMenu(menu_items)
                     },
                     {
                         text_func = function()
-                            local current = self.settings:readSetting("header_page_display", "arabic")
+                            local current = QS.read(self.settings, "header_page_display")
                             return _("Page format: ") .. (page_displays[current] or "٦٠٤")
                         end,
                         help_text = _("Choose how the mushaf page number is displayed (Arabic-Indic or Latin digits, with or without a page label)."),
@@ -6075,11 +6114,11 @@ function Quran:addToMainMenu(menu_items)
                             return self.settings:isTrue("show_header_overlay")
                                 and self.settings:isTrue("show_page_in_header")
                         end,
-                        sub_item_table = pageFormatItems("header_page_display", "arabic"),
+                        sub_item_table = pageFormatItems("header_page_display"),
                     },
                     {
                         text_func = function()
-                            local current = self.settings:readSetting("header_surah_display", "arabic_with_surat")
+                            local current = QS.read(self.settings, "header_surah_display")
                             return _("Surah format: ") .. (surah_displays[current] or "سورة الفاتحة")
                         end,
                         help_text = _("Choose how the surah name is displayed in the header bar."),
@@ -6087,22 +6126,22 @@ function Quran:addToMainMenu(menu_items)
                             return self.settings:isTrue("show_header_overlay")
                                 and self.settings:nilOrTrue("header_show_surah")
                         end,
-                        sub_item_table = surahFormatItems("header_surah_display", "arabic_with_surat", false, false),
+                        sub_item_table = surahFormatItems("header_surah_display", false, false),
                         separator = true,
                     },
                     {
                         text_func = function()
-                            return _("Font size: ") .. self.settings:readSetting("header_font_size", 13)
+                            return _("Font size: ") .. QS.read(self.settings, "header_font_size")
                         end,
                         enabled_func = function()
                             return self.settings:isTrue("show_header_overlay")
                         end,
                         callback = function(touchmenu_instance)
                             local spin = SpinWidget:new{
-                                value = self.settings:readSetting("header_font_size", 13),
+                                value = QS.read(self.settings, "header_font_size"),
                                 value_min = 8,
                                 value_max = 30,
-                                default_value = 13,
+                                default_value = QS.DEFAULTS.header_font_size,
                                 title_text = _("Header font size"),
                                 callback = function(spin)
                                     self.settings:saveSetting("header_font_size", spin.value)
@@ -6119,23 +6158,25 @@ function Quran:addToMainMenu(menu_items)
                     },
                     {
                         text_func = function()
-                            local gray = self.settings:readSetting("header_text_gray", 5)
+                            local gray = QS.read(self.settings, "header_text_gray")
                             if gray == 0 then
                                 return _("Text gray: black")
                             else
                                 return _("Text gray: ") .. gray
                             end
                         end,
-                        help_text = _("Adjust text lightness. 0 = black, 10 = light gray. Default 5."),
+                        help_text = sentences(_("Adjust text lightness."),
+                            _("0 = black, 10 = light gray."),
+                            _("Default 5.")),
                         enabled_func = function()
                             return self.settings:isTrue("show_header_overlay")
                         end,
                         callback = function(touchmenu_instance)
                             local spin = SpinWidget:new{
-                                value = self.settings:readSetting("header_text_gray", 5),
+                                value = QS.read(self.settings, "header_text_gray"),
                                 value_min = 0,
                                 value_max = 10,
-                                default_value = 5,
+                                default_value = QS.DEFAULTS.header_text_gray,
                                 title_text = _("Header text gray level"),
                                 info_text = _("0 = black, 10 = light gray"),
                                 callback = function(spin)
@@ -6164,7 +6205,9 @@ function Quran:addToMainMenu(menu_items)
                                 or _("not set")
                             return _("Preferred Quran book: ") .. label
                         end,
-                        help_text = _("The book bookless jumps open. Going to an ayah from the file manager's Quran Explorer opens this book there. Picked on first use from your last-opened Quran book, the books folder, and reading history; change it here any time (your other editions stay one tap away in the same picker)."),
+                        help_text = sentences(_("The book bookless jumps open."),
+                            _("Going to an ayah from the file manager's Quran Explorer opens this book there."),
+                            _("Picked on first use from your last-opened Quran book, the books folder, and reading history; change it here any time (your other editions stay one tap away in the same picker).")),
                         callback = function()
                             self:_pickPreferredBook()
                         end,
@@ -6181,7 +6224,8 @@ function Quran:addToMainMenu(menu_items)
                         end,
                         help_text_func = function()
                             local dir = self:_booksFolder()
-                            return _("Where downloaded books are saved, what \"My books\" lists, and where the book picker looks for Quran EPUBs. Defaults to a Quran folder in your home directory; point it anywhere.")
+                            return sentences(_("Where downloaded books are saved, what \"My books\" lists, and where the book picker looks for Quran EPUBs."),
+                                _("Defaults to a Quran folder in your home directory; point it anywhere."))
                                 .. (dir and ("\n\n" .. _("Now:") .. " " .. dir) or "")
                         end,
                         keep_menu_open = true,
@@ -6202,7 +6246,8 @@ function Quran:addToMainMenu(menu_items)
                     },
                     {
                         text = _("Restore book data after update"),
-                        help_text = _("After downloading renamed editions of the Quran EPUBs, this copies your reading data (highlights, progress) from the old filenames to the new ones. Acts on the current folder; run it from the file browser with the books closed."),
+                        help_text = sentences(_("After downloading renamed editions of the Quran EPUBs, this copies your reading data (highlights, progress) from the old filenames to the new ones."),
+                            _("Acts on the current folder; run it from the file browser with the books closed.")),
                         callback = function()
                             self:restoreBookData()
                         end,
@@ -6215,9 +6260,11 @@ function Quran:addToMainMenu(menu_items)
     local setup = self:_setupModule()
     local setup_ok, setup_row = pcall(function() return setup and setup.menuItem(self) end)
     if setup_ok and setup_row then table.insert(menu_items.quran.sub_item_table, setup_row) end
-    -- D-R3-19: bookless (FileManager) shape — drop the book-scoped
-    -- panel row; everything else works without a book (the browser is
-    -- the entry, Library & assets the natural landing)
+    -- D-R3-19: the shape without a book (FileManager): the quick panel's
+    -- row is dropped (whether it shows here too is not decided yet: the
+    -- panel has a shape of its own without a book, which its gesture
+    -- opens); everything else works without a book (the Explorer is the
+    -- entry, Library & assets the natural landing)
     if bookless then
         local sub = menu_items.quran.sub_item_table
         for i = #sub, 1, -1 do

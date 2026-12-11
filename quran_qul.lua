@@ -365,8 +365,8 @@ end
 -- QUL's matching-ayah WORDING dataset with a score — weak word-overlap
 -- pairs like 79:19↔79:44 at score 60 read as noise). "Strict" = 80.
 function M.similarMinScore(quran)
-    return (quran and quran.settings
-        and quran.settings:readSetting("similar_min_score", 80)) or 80
+    return require("quran_settings").read(quran and quran.settings,
+        "similar_min_score")
 end
 
 function M.similarFor(conn, surah, ayah, min_score)

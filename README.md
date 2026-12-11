@@ -17,8 +17,9 @@ built around the Quran EPUB library from the
 
 - **Explorer**: a Quran library browser with surahs, juz', and per-ayah
   navigation, search, and reading-position restore.
-- **Ayah card & quick panel**: tap an ayah marker for the translation,
-  tafsir, word-by-word grammar, and cross-references.
+- **Ayah card & quick panel**: hold an ayah marker for the translation,
+  tafsir, word-by-word grammar, and cross-references; what a tap on a
+  marker opens is a setting (off by default).
 - **Tafsir reader** with multi-edition switching.
 - **Word dictionary filtering**: dictionary popups automatically show the
   entry for the exact word at the current ayah position.

@@ -158,8 +158,8 @@ end
 -- = strict) onto the semantic score axis: strict → strong citations
 -- only (score 2), anything looser → all shipped pairs (1–2).
 function M.semanticFloor(quran)
-    local min = (quran and quran.settings
-        and quran.settings:readSetting("similar_min_score", 80)) or 80
+    local min = require("quran_settings").read(quran and quran.settings,
+        "similar_min_score")
     return min >= 80 and 2 or 1
 end
 
