@@ -7,6 +7,15 @@ entity pages. Generalizes the root explorer's showEntry idiom: full screen
 over whatever is beneath (browser Menu or the book — neither moves, design
 D9), ← closes back, ◀ ▶ navigate, page-turn keys past the scroll
 boundaries step ◀/▶.
+
+Since 2026-12-11 the ayah screen is the plugin's own window on KOReader's
+HTML engine (quran_window.lua, its page written by quran_page.lua): the
+Quran text in its King Fahd face from the plugin's font folder, a link on
+each Quran word, so that a hold looks up that very occurrence. A surface
+that comes as blocks (spec.blocks) shows there; the others (tafsir,
+overview) stay in the TextViewer, and so does the ayah screen when the
+window or its page cannot be built. Both kinds share the way back (←), the
+buttons, the paging direction and the text layout.
 --]]
 
 local logger = require("logger")
@@ -107,6 +116,7 @@ M._viewer = nil
 M._spec = nil        -- spec of the surface currently on screen
 M._stack = {}        -- specs ← returns to, oldest first (capped)
 M._navigating = false -- true while a pop re-shows (suppresses the push)
+M._switching = false  -- true while one kind of surface gives way to the other
 
 local function activeViewer()
     local v = M._viewer
@@ -641,9 +651,277 @@ local function wireScroll(viewer, spec)
     end
 end
 
+-- ---------------------------------------------------------------------
+-- The plugin's own window (quran_window.lua, 2026-12-11): a surface that
+-- comes as blocks (spec.blocks) is drawn by the page builder
+-- (quran_page.lua) on KOReader's HTML engine, with the Quran text in its
+-- King Fahd face and a link on each Quran word for the hold. spec.text
+-- stays the text view for when the window cannot be built.
+-- ---------------------------------------------------------------------
+
+local HERE = (debug.getinfo(1, "S").source or ""):match("^@(.*)/[^/]*$") or "."
+
+-- The builder and the window, loaded beside this file at their first use
+-- (false: could not be loaded). The harness puts stand-ins here.
+M._page = nil
+M._window = nil
+
+local function loadBeside(field, file)
+    if M[field] == nil then
+        local ok, mod = pcall(dofile, HERE .. "/" .. file)
+        M[field] = (ok and type(mod) == "table") and mod or false
+        if not M[field] then
+            logger.warn("quran.koplugin:", file, "unavailable:", tostring(mod))
+        end
+    end
+    return M[field] or nil
+end
+
+function M._pageModule() return loadBeside("_page", "quran_page.lua") end
+function M._windowModule() return loadBeside("_window", "quran_window.lua") end
+
+-- The faces of the window, copied into its one font folder at the first
+-- window (quran_page.lua, prepareFaces: a face is copied only when it is
+-- not there yet).
+M.WINDOW_FACES = { "sans", "hafs_v22", "naskh", "bengali", "devanagari" }
+M._faces_ready = nil
+
+function M._prepareFaces(P, plugin_dir)
+    if not M._faces_ready then
+        local faces, folder = P.prepareFaces(M.WINDOW_FACES, plugin_dir)
+        M._faces_ready = { faces = faces or {}, folder = folder }
+    end
+    return M._faces_ready.faces, M._faces_ready.folder
+end
+
+-- The window's own text size (KOReader's unit, as its text viewer's),
+-- a setting of the plugin's: window_font_size
+M.FONT_SIZE_DEFAULT = 20
+M.FONT_SIZE_MIN = 12
+M.FONT_SIZE_MAX = 30
+M.font_size = M.FONT_SIZE_DEFAULT
+M._save_font_size = nil
+
+--- Read the window's text size from the settings of the instance that
+-- opens the window, and save it there when the reader changes it.
+function M.useSettings(quran)
+    local settings = quran and quran.settings
+    if not (settings and settings.readSetting) then return end
+    local size = tonumber(settings:readSetting("window_font_size"))
+    if size and size >= M.FONT_SIZE_MIN and size <= M.FONT_SIZE_MAX then
+        M.font_size = size
+    end
+    M._save_font_size = function(value)
+        settings:saveSetting("window_font_size", value)
+        if settings.flush then settings:flush() end
+    end
+end
+
+function M.setFontSize(value)
+    M.font_size = value
+    if M._save_font_size then M._save_font_size(value) end
+end
+
+-- The text size in pixels, as KOReader scales its own
+local function pixelSize()
+    local ok, Device = pcall(require, "device")
+    if ok and Device and Device.screen and Device.screen.scaleBySize then
+        return Device.screen:scaleBySize(M.font_size)
+    end
+    return M.font_size
+end
+
+-- The language of KOReader's own words, for the page's labels
+local function uiLang()
+    local lang = G_reader_settings and G_reader_settings.readSetting
+        and G_reader_settings:readSetting("language")
+    if type(lang) ~= "string" or lang == "" or lang == "C" then return "en" end
+    return (lang:gsub("_", "-"))
+end
+
+--- The page of a surface that comes as blocks: its body, its stylesheet,
+-- its font folder and its words (quran_page.lua, build).
+function M.buildPage(spec)
+    local P = M._pageModule()
+    if not P then error("quran_page.lua unavailable") end
+    local faces, folder = M._prepareFaces(P, spec.plugin_dir)
+    return P.build(spec.blocks, {
+        faces = faces,
+        folder = folder,
+        layout = M.text_layout,
+        lang = uiLang(),
+        display_arabic = spec.display_arabic,
+        size = pixelSize(),
+    })
+end
+
+--- A text held in the window, looked up as KOReader's note popup looks one
+-- up: the dictionary, or Wikipedia after a hold of three seconds or more.
+-- done: called when the lookup's window closes.
+function M.lookupText(quran, text, hold_duration, done)
+    local ui = quran and quran.ui
+    if not (ui and ui.handleEvent) then
+        if done then done() end
+        return false
+    end
+    local Event = require("ui/event")
+    local time = require("ui/time")
+    local target = (hold_duration and hold_duration >= time.s(3)) and "LookupWikipedia" or "LookupWord"
+    ui:handleEvent(Event:new(target, text, nil, nil, nil, nil, done))
+    return true
+end
+
+-- Close one surface to show the other kind in its place: the way back
+-- (the hop stack) stays, only the handle goes.
+local function closeForSwitch(v)
+    local UIManager = require("ui/uimanager")
+    M._switching = true
+    local ok, err = pcall(UIManager.close, UIManager, v)
+    M._switching = false
+    if M._viewer == v then M._viewer = nil end
+    v._qr_active = nil
+    if not ok then logger.warn("quran.koplugin: closing the surface failed:", err) end
+end
+
+-- Rebuild the window's page for the surface on screen (a new text size or
+-- text layout), shown from where the reader was
+function M.relayout(win)
+    if not (win and win._qr_active and win == M._viewer and M._spec and M._spec.blocks) then
+        return false
+    end
+    local ok, err = pcall(function()
+        win:update({ page = M.buildPage(M._spec), size = pixelSize() }, true)
+    end)
+    if not ok then
+        logger.warn("quran.koplugin: the window's new layout failed:", err)
+        return false
+    end
+    return true
+end
+
+--- The window's menu (its title bar's left button): the text size, the
+-- one text-layout knob and the paging direction, as the text view's menu.
+function M.showWindowMenu(win)
+    local ButtonDialog = require("ui/widget/buttondialog")
+    local UIManager = require("ui/uimanager")
+    local anchor = function()
+        local btn = win.titlebar and win.titlebar.left_button
+        return btn and btn.image and btn.image.dimen
+    end
+    local dialog
+    local buttons = {
+        {{
+            text_func = function()
+                return _("Font size: ") .. M.font_size
+            end,
+            align = "left",
+            callback = function()
+                UIManager:close(dialog)
+                local SpinWidget = require("ui/widget/spinwidget")
+                UIManager:show(SpinWidget:new{
+                    title_text = _("Font size"),
+                    value = M.font_size,
+                    value_min = M.FONT_SIZE_MIN,
+                    value_max = M.FONT_SIZE_MAX,
+                    default_value = M.FONT_SIZE_DEFAULT,
+                    keep_shown_on_apply = true,
+                    callback = function(spin)
+                        M.setFontSize(spin.value)
+                        M.relayout(win)
+                    end,
+                })
+            end,
+        }},
+        {{
+            text_func = function()
+                return _("Text layout: ") .. M.layoutLabel()
+            end,
+            align = "left",
+            callback = function()
+                M.cycleTextLayout()
+                M.relayout(win)
+                UIManager:close(dialog)
+                M.showWindowMenu(win)
+            end,
+        }},
+        {{
+            text_func = function()
+                return _("Paging direction: ") .. M.pagingModeLabel()
+            end,
+            align = "left",
+            callback = function()
+                UIManager:close(dialog)
+                M.showPagingMenu(anchor)
+            end,
+        }},
+    }
+    dialog = ButtonDialog:new{
+        shrink_unneeded_width = true,
+        buttons = buttons,
+        anchor = anchor,
+    }
+    UIManager:show(dialog)
+    return dialog
+end
+
+-- Show a surface that comes as blocks in the window: the window on screen
+-- updated in place, or a new one (a text view on screen gives way to it).
+-- Raises when the page or the window cannot be built.
+local function showWindow(W, spec, inv, content_rtl, live)
+    local UIManager = require("ui/uimanager")
+    local page = M.buildPage(spec)
+    local fields = {
+        title = spec.title,
+        page = page,
+        size = pixelSize(),
+        page_turn_callback_prev = spec.prev,
+        page_turn_callback_next = spec.next,
+        on_word = spec.on_word,
+        on_text = spec.on_text,
+    }
+    if live and live._qr_window then
+        fields.buttons_table = { buildRow(spec, function() return live end, inv) }
+        live._qr_rtl = content_rtl
+        live:update(fields)
+        return live
+    end
+    local win
+    fields.buttons_table = { buildRow(spec, function() return win end, inv) }
+    fields.paging_inverted = function() return M.pagingInverted(win and win._qr_rtl) end
+    fields.on_menu = function(w) M.showWindowMenu(w) end
+    -- built before the text view on screen is closed: when it cannot be
+    -- built, that text view is updated in place instead
+    win = W.new(fields)
+    if live then closeForSwitch(live) end
+    win._qr_active = true
+    win._qr_window = true
+    win._qr_rtl = content_rtl
+    -- clear the handle and the hop stack however the window dies (✕, a
+    -- swipe with several fingers, the back key, our own buttons), but not
+    -- when it gives way to a text view
+    local orig_close_widget = win.onCloseWidget
+    win.onCloseWidget = function(w)
+        if M._viewer == w then M._viewer = nil end
+        if not M._switching then
+            M._stack = {}
+            M._spec = nil
+        end
+        w._qr_active = nil
+        if orig_close_widget then return orig_close_widget(w) end
+    end
+    M._viewer = win
+    UIManager:show(win)
+    return win
+end
+
 --- Show a full-screen reading surface. spec:
 --   title        viewer title
 --   text         PTF-formatted body
+--   blocks       optional: the surface as blocks for the page builder,
+--                shown in the plugin's own window (then text is the text
+--                view for when the window cannot be built); with
+--                plugin_dir, display_arabic, and the holds on_word(info,
+--                done) and on_text(text, hold_duration, done)
 --   back_label   first button ("← …"); closes the viewer (whatever was
 --                beneath — book or browser — is untouched, design D9)
 --   prev/next    optional callbacks: ◀ ▶ buttons + page-turn keys past
@@ -682,6 +960,19 @@ function M.show(spec)
             tostring(spec.kind))
     end
     M._spec = spec
+    local W = spec.blocks and M._windowModule()
+    if W then
+        local ok, shown = pcall(showWindow, W, spec, inv, content_rtl, live)
+        if ok and shown then return shown end
+        logger.warn("quran.koplugin: the window failed, the text view instead:", shown)
+        live = activeViewer()
+    end
+    if live and live._qr_window then
+        -- a window is on screen and this surface is text: a text view
+        -- takes its place
+        closeForSwitch(live)
+        live = nil
+    end
     if live then
         live.title = spec.title
         live.text = spec.text
@@ -737,12 +1028,15 @@ function M.show(spec)
     }
     viewer._qr_active = true
     -- clear the module handle AND the hop stack however the viewer
-    -- dies (titlebar ✕, tap-outside, back key, our own buttons)
+    -- dies (titlebar ✕, tap-outside, back key, our own buttons), but not
+    -- when it gives way to the plugin's window
     local orig_close_widget = viewer.onCloseWidget
     viewer.onCloseWidget = function(v)
         if M._viewer == v then M._viewer = nil end
-        M._stack = {}
-        M._spec = nil
+        if not M._switching then
+            M._stack = {}
+            M._spec = nil
+        end
         v._qr_active = nil
         if orig_close_widget then return orig_close_widget(v) end
     end
@@ -824,13 +1118,38 @@ function M.showAyah(quran, surah, ayah, opts)
 
     -- KFGQPC → display-normalized (QPC trio renders as wrong/%-looking
     -- marks in the TextViewer's UI fonts; quran:displayArabic = the
-    -- word-dict 1.1c mapping)
-    local arabic = quran.displayArabic
-        and quran:displayArabic(entry.text) or entry.text
+    -- word-dict 1.1c mapping): the text view only, and the window when
+    -- it has no King Fahd face (quran_page.lua, R3)
+    local display_arabic = quran.displayArabic
+        and function(t) return quran:displayArabic(t) end or nil
+    local arabic = display_arabic and display_arabic(entry.text) or entry.text
+    -- the window: the package's Hafs text in its own King Fahd face, a
+    -- link on each word (the hold looks up that very occurrence), each
+    -- translation in the direction of its language
+    local blocks = {
+        { kind = "label", class = "meta", text = table.concat(meta, " · ") },
+        { kind = "ayah", riwayah = "hafs", script = "uthmani",
+          surah = surah, ayah = ayah, text = entry.text },
+    }
+    for _i, t in ipairs(translations or {}) do
+        blocks[#blocks + 1] = { kind = "translation", name = t.name, lang = t.lang, text = t.text }
+    end
+    M.useSettings(quran)
     M.show{
         kind = "ayah",  -- hop-stack surface identity (D-R2-8)
         title = string.format("%s %d:%d", name, surah, ayah),
         text = M.renderAyahText(meta, arabic, translations),
+        blocks = blocks,
+        plugin_dir = quran.path,
+        display_arabic = display_arabic,
+        on_word = function(info, done)
+            if not (quran.lookupQuranWord and quran:lookupQuranWord(info, done)) then
+                if done then done() end
+            end
+        end,
+        on_text = function(text, hold_duration, done)
+            M.lookupText(quran, text, hold_duration, done)
+        end,
         -- the Quran-text surface pages like the mushaf in "follow
         -- content" mode even when translations outweigh the ayah
         content_rtl = true,

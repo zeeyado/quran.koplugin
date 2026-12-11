@@ -4079,6 +4079,108 @@ do (function()
     package.loaded["apps/reader/modules/readerlink"] = keep_rl
 end)() end
 
+-- plugin-page-builder (2026-12-11): a Quran word held in the plugin's own
+-- window is looked up with its place, S:A:W (Quran:lookupQuranWord). The
+-- lookup patch keeps the results that name that word, else those of its
+-- ayah, else all of them; the flag is its own lookup's alone; the word
+-- buttons take that ayah. The hooks extracted live, as in the block before.
+do (function()
+    local chunk = "local _ = function(s) return s end\n"
+        .. "local logger = { dbg = function() end, info = function() end, warn = function() end }\n"
+        .. "local DictQuickLookup, UIManager, Event = ...\n"
+        .. "local Quran = {}\n"
+        .. extract("local UTF8_CHAR = ", "-- Juz boundary data")
+        .. extract("--- Parse a dictionary lookup word", "-- ---------------------------------------------------------------------------")
+        .. extract("--- Strip the entry's own leading centered header", "--- Create a TXT ON/OFF toggle button")
+        .. extract("-- Active plugin instance for use inside monkeypatches", "-- Plugin methods")
+        .. extract("function Quran:supportsLanguage", "--- Standalone plugin settings menu")
+        .. extract("--- Open a FRESH ayah-keyed dictionary popup", "--- Common setup for all Quran custom popups.")
+        .. extract("--- Build the custom button layout", "function Quran:onDictButtonsReady")
+        .. assert(src:match("function Quran:_filterWordResultsByPosition.-\nend"))
+        .. "\n" .. assert(src:match("function Quran:lookupQuranWord.-\nend"))
+        .. "\nreturn Quran, applyMonkeyPatches\n"
+    local DQL = { init = function() end, update = function() end }
+    local got = {}
+    local RD = {
+        showDict = function(_, word, results, _boxes, _link, close)
+            got[#got + 1] = { word = word, results = results, close = close }
+        end,
+        onLookupWord = function() end,
+        -- KOReader's cleanSelection, cut down: punctuation off both ends
+        cleanSelection = function(_, t) return (t:gsub("^%p+", ""):gsub("%p+$", "")) end,
+    }
+    local keep_rd = package.loaded["apps/reader/modules/readerdictionary"]
+    local keep_rl = package.loaded["apps/reader/modules/readerlink"]
+    package.loaded["apps/reader/modules/readerdictionary"] = RD
+    package.loaded["apps/reader/modules/readerlink"] = { onGotoLink = function() end }
+    local EV = { new = function(_, name, ...) return { name = name, args = { ... } } end }
+    local Q, apply = assert(loadstring(chunk))(DQL, { show = function() end }, EV)
+    local rdict = setmetatable({ dismissLookupInfo = function() end }, { __index = RD })
+    local results_now
+    local events = {}
+    local q = setmetatable({
+        _is_quran_book = true,
+        settings = { nilOrTrue = function() return true end,
+            readSetting = function(_, _k, d) return d end },
+        _holdIsPresent = function() return false end,
+        ui = { document = {}, dictionary = rdict },
+    }, { __index = Q })
+    -- KOReader's lookup as the event starts it: the word cleaned, then a
+    -- coroutine of its own that ends in the window
+    local function koreaderLookup(_, ev)
+        events[#events + 1] = ev
+        local word = RD.cleanSelection(rdict, ev.args[1])
+        local co = coroutine.create(function()
+            RD.showDict(rdict, word, results_now, nil, nil, ev.args[6])
+        end)
+        assert(coroutine.resume(co))
+        return true
+    end
+    q.ui.handleEvent = koreaderLookup
+    apply(q)
+
+    local A = { dict = "w", definition = "<!-- ref:2:255:7,3:2:5 --> A" }
+    local B = { dict = "w", definition = "<!-- ref:2:255:3 --> B" }
+    local C = { dict = "w", definition = "<!-- ref:1:1:1 --> C" }
+    local PLAIN = { dict = "other", definition = "plain" }
+    local WORD = { surah = 2, ayah = 255, word = 7, text = "ٱلۡقَيُّومُۚ" }
+    local closed = function() end
+    results_now = { C, A, B, PLAIN }
+    eq(q:lookupQuranWord(WORD, closed), true, "word-ref: a word held in the window is looked up")
+    eq(events[1] and events[1].name, "LookupWord", "word-ref: by KOReader's own lookup event")
+    local last = got[#got]
+    eq(last.word, WORD.text, "word-ref: the word as held")
+    eq(#last.results == 1 and last.results[1] == A, true,
+        "word-ref: the results keep the entry that names the held occurrence")
+    eq(last.close, closed, "word-ref: the window's closing callback reaches the dictionary window")
+    eq(DQL._quran_word_ref, nil, "word-ref: the flag is used up by its lookup")
+    eq(q._last_word_ayah and (q._last_word_ayah.surah .. ":" .. q._last_word_ayah.ayah), "2:255",
+        "word-ref: the word buttons take the held word's ayah")
+    results_now = { C, B, PLAIN }
+    q:lookupQuranWord(WORD)
+    last = got[#got]
+    eq(#last.results == 1 and last.results[1] == B, true,
+        "word-ref: no entry names the word: the entries of its ayah")
+    results_now = { C, PLAIN }
+    q:lookupQuranWord(WORD)
+    eq(#got[#got].results, 2, "word-ref: none names its ayah: all the results")
+    results_now = { C }
+    q:lookupQuranWord(WORD)
+    eq(got[#got].results[1], C, "word-ref: one result stays as it is")
+    -- a flag whose lookup never showed a window acts on no other lookup
+    q.ui.handleEvent = function() return true end
+    q:lookupQuranWord(WORD)
+    q.ui.handleEvent = koreaderLookup
+    results_now = { C, A, B }
+    RD.showDict(rdict, "other", results_now)
+    eq(#got[#got].results, 3, "word-ref: another word's lookup keeps all its results")
+    eq(q:lookupQuranWord(nil), false, "word-ref: nothing held, nothing looked up")
+    local bare = setmetatable({ ui = {} }, { __index = Q })
+    eq(bare:lookupQuranWord(WORD), false, "word-ref: no dictionary: false, the caller lets the highlight go")
+    package.loaded["apps/reader/modules/readerdictionary"] = keep_rd
+    package.loaded["apps/reader/modules/readerlink"] = keep_rl
+end)() end
+
 -- plugin-taps-fixes: the marker sheet closes with its book, and lets go
 -- of its field when the reader closes it.
 do (function()
@@ -7341,6 +7443,197 @@ else
     harness.skip("reader-ayah tests (staged extract or sqlite binding unavailable)")
 end
 
+-- quran_reader: the ayah screen in the plugin's own window (2026-12-11).
+-- The window is a stand-in here (KOReader's widgets are not), the page is
+-- the real builder's. Checked: the page (a link on each word, the King
+-- Fahd face from the one folder, each translation in its direction), ▶ in
+-- place, the way to the tafsir's text view and back to a window, the close,
+-- the text view when the window or its page cannot be built (and its
+-- update in place), the menu, the text size setting, and the two holds.
+do (function()
+    local made = {}
+    local function standIn(fail)
+        return {
+            new = function(fields)
+                if fail then error("no window here") end
+                local w = { updates = 0 }
+                for k, v in pairs(fields) do w[k] = v end
+                function w:update(f, keep)
+                    self.updates = self.updates + 1
+                    self.kept_place = keep
+                    for k, v in pairs(f) do self[k] = v end
+                end
+                made[#made + 1] = w
+                return w
+            end,
+        }
+    end
+    local keep_window, keep_faces = QRD._window, QRD._faces_ready
+    local keep_ev, keep_time = package.loaded["ui/event"], package.loaded["ui/time"]
+    package.loaded["ui/event"] = { new = function(_, name, ...) return { name = name, args = { ... } } end }
+    package.loaded["ui/time"] = { s = function(n) return n * 1000000 end }
+    QRD._window = standIn(false)
+    QRD._faces_ready = { faces = { hafs_v22 = { regular = "UthmanicHafs_V22-297700.ttf" },
+        sans = { regular = "NotoSans-Regular-10.ttf" } }, folder = "/data/quran_fonts" }
+    local AYAH = {
+        ["1:1"] = "بِسۡمِ ٱللَّهِ ٱلرَّحۡمَٰنِ ٱلرَّحِيمِ",
+        ["1:2"] = "ٱلۡحَمۡدُ لِلَّهِ رَبِّ ٱلۡعَٰلَمِينَ",
+    }
+    local QTF = {
+        ensureDb = function() return {} end,
+        ayah = function(_c, _r, s, a)
+            local t = AYAH[s .. ":" .. a]
+            return t and { text = t, juz = 1, page = 1 } or nil
+        end,
+        enabledTranslations = function(_q, _c, s, a)
+            return { { name = "Saheeh International", lang = "en", text = "In the name " .. s .. ":" .. a },
+                     { name = "Urdu", lang = "ur", text = "اللہ کے نام سے" } }
+        end,
+    }
+    local saved, looked, events = {}, {}, {}
+    local wq = {
+        path = PLUGIN_DIR,
+        surahName = function(_, s) return "Surah" .. s end,
+        _hafsCounts = function() return C114 end,
+        _textModule = function() return QTF end,
+        canReaderTafsir = function() return true end,
+        _ayahDictKeys = function(_, s, a) return { "K" .. s .. ":" .. a } end,
+        _rawDefinition = function() return "tafsir body text" end,
+        _htmlToText = function(_, s) return s end,
+        openTafsirReader = function(self_q, s, a, o)
+            return QRD.showTafsir(self_q, s, a, { dict = "TDict", explore = o and o.explore })
+        end,
+        settings = {
+            readSetting = function(_, k) return saved[k] end,
+            saveSetting = function(_, k, v) saved[k] = v end,
+            flush = function() end,
+        },
+        lookupQuranWord = function(_, info, done)
+            looked[#looked + 1] = info
+            looked.done = done
+            return true
+        end,
+        ui = { handleEvent = function(_, ev) events[#events + 1] = ev; return true end },
+    }
+
+    eq(QRD.showAyah(wq, 1, 1), true, "window: the ayah screen opens")
+    local w1 = _shown
+    eq(made[#made] == w1 and QRD._viewer == w1, true, "window: the ayah screen is the plugin's own window")
+    eq(w1.title, "Surah1 1:1", "window: its title")
+    eq(w1.page.folder, "/data/quran_fonts", "window: the page's faces come from the one folder")
+    eq(w1.page.body:find('<a class="w" href="w:1:1:1">بِسۡمِ</a>', 1, true) ~= nil, true,
+        "window: each Quran word is a link w:S:A:W")
+    eq(w1.page.words["w:1:1:4"] and w1.page.words["w:1:1:4"].text, "ٱلرَّحِيمِ",
+        "window: the words keep their text and their place")
+    eq(w1.page.body:find('<p class="ayah qh"', 1, true) ~= nil, true,
+        "window: the ayah in the King Fahd face")
+    eq(w1.page.css:find("url('UthmanicHafs_V22-297700.ttf')", 1, true) ~= nil, true,
+        "window: the stylesheet names the face's file in the folder")
+    eq(w1.page.body:find('<p class="trans" dir="rtl" lang="ur">', 1, true) ~= nil, true,
+        "window: the Urdu translation runs right to left")
+    eq(w1.page.body:find('<p class="trans" dir="ltr" lang="en">In the name 1:1', 1, true) ~= nil, true,
+        "window: the English one left to right")
+    eq(w1.size, 20, "window: the text size, 20 as KOReader's text viewer")
+    eq(#w1.buttons_table[1], 4, "window: ← ◀ ▶ and Tafsir")
+    eq(w1.buttons_table[1][2].enabled, false, "window: ◀ dead at 1:1")
+    eq(w1.paging_inverted(), false, "window: paging follows the book (here: standard)")
+    QRD.paging_mode = "content"
+    eq(w1.paging_inverted(), true, "window: follow content: the ayah screen pages like the mushaf")
+    QRD.paging_mode = "auto"
+    local shows = _show_count
+    w1.buttons_table[1][3].callback()   -- ▶
+    eq(_shown == w1 and _show_count == shows and w1.updates == 1, true,
+        "window: ▶ updates the window in place")
+    eq(w1.title, "Surah1 1:2", "window: ▶ steps to 1:2")
+    eq(w1.page.words["w:1:2:1"] ~= nil and w1.page.words["w:1:1:1"] == nil, true,
+        "window: the new page's words alone")
+    eq(type(w1.page_turn_callback_prev), "function", "window: the page keys step past the first page")
+
+    -- the holds
+    local done_hits = 0
+    local function done() done_hits = done_hits + 1 end
+    w1.on_word({ surah = 1, ayah = 2, word = 3, text = "رَبِّ" }, done)
+    eq(looked[1] and looked[1].word, 3, "window: a held Quran word is looked up at its place")
+    eq(looked.done, done, "window: the lookup gets the callback that clears the highlight")
+    local keep_lookup = wq.lookupQuranWord
+    wq.lookupQuranWord = nil
+    w1.on_word({ surah = 1, ayah = 2, word = 3, text = "رَبِّ" }, done)
+    eq(done_hits, 1, "window: no lookup to ask: the highlight goes at once")
+    wq.lookupQuranWord = keep_lookup
+    w1.on_text("mercy", 1, done)
+    eq(events[1] and events[1].name, "LookupWord", "window: other text: the dictionary, as KOReader's note popup")
+    eq(events[1].args[1] == "mercy" and events[1].args[6] == done, true,
+        "window: with the word and the closing callback in KOReader's places")
+    w1.on_text("mercy", 4000000, done)
+    eq(events[2] and events[2].name, "LookupWikipedia", "window: a hold of three seconds or more: Wikipedia")
+
+    -- to the tafsir's text view and back
+    w1.buttons_table[1][4].callback()   -- Tafsir
+    local tv = _shown
+    eq(tv ~= w1 and type(tv.text), "string", "window: the tafsir opens in a text view")
+    eq(QRD._viewer == tv and w1._qr_active == nil, true, "window: the window gave way to it")
+    eq(#QRD._stack, 1, "window: the way back holds the ayah screen")
+    eq(tv.buttons_table[1][1].text:find("Surah1 1:2", 1, true) ~= nil, true,
+        "window: the text view's back button names the ayah screen")
+    tv.buttons_table[1][1].callback()   -- ← back
+    local w2 = _shown
+    eq(w2 ~= tv and made[#made] == w2 and QRD._viewer == w2, true,
+        "window: back opens the ayah screen in a window again")
+    eq(w2.title, "Surah1 1:2", "window: at the same ayah")
+    eq(#QRD._stack, 0, "window: the way back is used up")
+    eq(w2.buttons_table[1][1].text:find("Book", 1, true) ~= nil, true, "window: and ← names the book again")
+    w2:onCloseWidget()
+    eq(QRD._viewer == nil and QRD._spec == nil and #QRD._stack == 0, true,
+        "window: closing the window ends the surface and its way back")
+
+    -- the text size: the plugin's setting, the menu, a new layout in place
+    saved.window_font_size = 26
+    QRD.showAyah(wq, 1, 1)
+    local w3 = _shown
+    eq(QRD.font_size == 26 and w3.size == 26, true, "window: the text size from the plugin's setting")
+    QRD.setFontSize(24)
+    eq(saved.window_font_size, 24, "window: a new text size is saved")
+    eq(QRD.relayout(w3), true, "window: a new size lays the page out again")
+    eq(w3.size == 24 and w3.kept_place == true, true, "window: in the new size, from the same place")
+    saved.window_font_size = 99
+    QRD.useSettings(wq)
+    eq(QRD.font_size, 24, "window: a size out of range is not taken")
+    local dlg = QRD.showWindowMenu(w3)
+    eq(dlg.buttons[1][1].text_func(), "Font size: 24", "window menu: the text size first")
+    local before, ups = QRD.text_layout, w3.updates
+    dlg.buttons[2][1].callback()
+    eq(QRD.text_layout ~= before and w3.updates == ups + 1, true,
+        "window menu: the layout knob lays the page out again")
+    QRD.setTextLayout(before)
+    eq(dlg.buttons[3][1].text_func():find("Paging direction", 1, true), 1, "window menu: the paging row last")
+    w3:onCloseWidget()
+    eq(QRD.relayout(w3), false, "window: a closed window is not laid out again")
+
+    -- the text view when the window cannot be built
+    QRD._window = standIn(true)
+    QRD.showAyah(wq, 1, 1)
+    local tv2 = _shown
+    eq(type(tv2.text) == "string" and tv2.text:find("Saheeh International", 1, true) ~= nil, true,
+        "window fallback: the text view, when the window cannot be built")
+    shows = _show_count
+    tv2.buttons_table[1][3].callback()   -- ▶
+    eq(_shown == tv2 and _show_count == shows and tv2.title == "Surah1 1:2", true,
+        "window fallback: and ▶ updates that text view in place")
+    tv2.buttons_table[1][1].callback()   -- ← close
+    QRD._window = standIn(false)
+    local keep_page = QRD._page
+    QRD._page = { build = function() error("broken page") end, prepareFaces = function() return {}, nil end }
+    QRD.showAyah(wq, 1, 1)
+    eq(type(_shown.text) == "string" and QRD._viewer == _shown, true,
+        "window fallback: a page that cannot be built: the text view")
+    _shown.buttons_table[1][1].callback()
+    QRD._page = keep_page
+
+    QRD._window, QRD._faces_ready = keep_window, keep_faces
+    QRD.font_size, QRD._save_font_size = QRD.FONT_SIZE_DEFAULT, nil
+    package.loaded["ui/event"], package.loaded["ui/time"] = keep_ev, keep_time
+end)() end
+
 -- quran_reader.showTafsir: headless fetch + group-aware nav (fetch faked).
 -- The fetch key comes from the instance's _ayahDictKeys (the dicts index
 -- "Al-Baqarah 255"-style headwords, NOT "2:255" — the 2026-07 browser
@@ -7416,6 +7709,387 @@ local tq2 = {
 }
 QRD.showTafsir(tq2, 1, 2, { dict = "T" })
 eq(_shown.text, "legacy", "reader-tafsir: legacy key fallback without _ayahDictKeys")
+
+-- quran_page (2026-12-11): the page builder of the HTML windows. One case
+-- for each rule R1 to R11 (the module's head), each failing when its rule
+-- is broken; then the one font folder with stand-in folders. Run inside a
+-- function of its own: the main chunk is at LuaJIT's limit of locals.
+do (function()
+    local P = dofile(PLUGIN_DIR .. "/quran_page.lua")
+    local FACES = {
+        sans = { regular = "NotoSans-Regular-1.ttf", bold = "NotoSans-Bold-2.ttf" },
+        hafs_v22 = { regular = "UthmanicHafs_V22-3.ttf" },
+        warsh_v21 = { regular = "uthmanic_warsh_v21-4.ttf" },
+        indopak = { regular = "indopak-5.ttf" },
+        naskh = { regular = "NotoNaskhArabic-Regular-6.ttf", bold = "NotoNaskhArabic-Bold-7.ttf" },
+        bengali = { regular = "NotoSansBengaliUI-Regular-8.ttf" },
+        devanagari = { regular = "NotoSansDevanagariUI-Regular-9.ttf" },
+    }
+    local function without(key)
+        local f = {}
+        for k, v in pairs(FACES) do if k ~= key then f[k] = v end end
+        return f
+    end
+    local A255 = "ٱللَّهُ لَآ إِلَٰهَ إِلَّا هُوَ ٱلۡحَيُّ ٱلۡقَيُّومُۚ"
+    local HIZB = "۞\194\160إِنَّ ٱللَّهَ لَا يَسۡتَحۡيِۦٓ"
+    -- every block tag of a body, with its attributes
+    local function blockTags(body)
+        local out = {}
+        for tag, attrs in body:gmatch("<(%a[%w]*)([^>]*)>") do
+            if tag == "p" or tag == "li" or tag == "td" or tag == "th" or tag == "table"
+                    or tag == "ul" or tag == "ol" or tag == "div" or tag:match("^h%d$") then
+                out[#out + 1] = { tag = tag, attrs = attrs }
+            end
+        end
+        return out
+    end
+    local function urls(css)
+        local out = {}
+        for u in css:gmatch("url%('([^']*)'%)") do out[#out + 1] = u end
+        return out
+    end
+
+    -- R1: a stylesheet or a script in an entry never reaches the body
+    local page = P.build({ { kind = "html", lang = "en",
+        html = "<style>p { color: red }</style><p>One</p><script>x()</script><p>Two</p>" } },
+        { faces = FACES })
+    eq(page.body:find("<style", 1, true) == nil and page.body:find("<script", 1, true) == nil
+        and page.body:find("color: red", 1, true) == nil and page.body:find("x()", 1, true) == nil,
+        true, "page R1: no <style> or <script> from an entry in the body")
+    eq(page.css:find("<style", 1, true), nil, "page R1: the stylesheet is plain rules for the widget's css")
+    eq(page.body:find("One", 1, true) ~= nil and page.body:find("Two", 1, true) ~= nil, true,
+        "page R1: the entry's text stays")
+
+    -- R2: every face a page declares is a file of the folder, and only the
+    -- faces it uses
+    page = P.build({
+        { kind = "ayah", riwayah = "hafs", surah = 2, ayah = 255, text = A255 },
+        { kind = "translation", name = "Saheeh", lang = "en", text = "Allah, الله, there is no deity 2:255" },
+    }, { faces = FACES })
+    local files = {}
+    for _k, f in pairs(FACES) do
+        files[f.regular] = true
+        if f.bold then files[f.bold] = true end
+    end
+    local all_in = #urls(page.css) > 0
+    for _i, u in ipairs(urls(page.css)) do
+        if not files[u] then all_in = false end
+    end
+    eq(all_in, true, "page R2: every url() of the stylesheet is a file of the font folder")
+    eq(page.css:find("QP Bengali", 1, true) == nil and page.css:find("QP Warsh", 1, true) == nil,
+        true, "page R2: a face the page does not use is not declared")
+    eq(page.css:find("font-family: 'QP Sans'", 1, true) ~= nil, true,
+        "page R2: Latin text in a face of the folder (Noto Sans), not the engine's default")
+    page = P.build({ { kind = "translation", name = "T", lang = "en", text = "Allah, الله" } },
+        { faces = without("naskh") })
+    eq(page.body:find('class="ar"', 1, true), nil,
+        "page R2: no face in the folder, no span that names it")
+    eq(page.css:find("QP Naskh", 1, true), nil, "page R2: and no rule for it")
+    page = P.build({ { kind = "translation", name = "T", lang = "en", text = "plain English" } },
+        { faces = FACES })
+    eq(page.css:find("QP Hafs", 1, true) == nil and page.css:find("QP Naskh", 1, true) == nil, true,
+        "page R2: an English page declares no Arabic face")
+
+    -- R3: Quran text in its pair's face, never another
+    local mapped = 0
+    local function mapping(t) mapped = mapped + 1; return t end
+    page = P.build({ { kind = "ayah", riwayah = "hafs", script = "uthmani", face = "indopak",
+        surah = 2, ayah = 255, text = A255 } }, { faces = FACES, display_arabic = mapping })
+    eq(page.body:find('class="ayah qh"', 1, true) ~= nil, true,
+        "page R3: the Hafs text in King Fahd Hafs V22")
+    eq(page.body:find('class="ayah qi"', 1, true) == nil and page.css:find("QP IndoPak", 1, true) == nil,
+        true, "page R3: never the Hafs text in the IndoPak face, though the book asks for it")
+    eq(mapped, 0, "page R3: no tanween mapping in the text's own face")
+    page = P.build({ { kind = "ayah", riwayah = "hafs", surah = 2, ayah = 255, text = A255 } },
+        { faces = without("hafs_v22"), display_arabic = mapping })
+    eq(page.body:find('class="ayah ar"', 1, true) ~= nil and mapped == 1, true,
+        "page R3: without its face, the face for Arabic prose with the tanween mapping")
+    page = P.build({ { kind = "ayah", riwayah = "warsh", surah = 2, ayah = 255, text = A255 } },
+        { faces = FACES })
+    eq(page.body:find('class="ayah qw"', 1, true) ~= nil, true, "page R3: a Warsh text in Warsh V21")
+    page = P.build({ { kind = "ayah", riwayah = "warsh", surah = 2, ayah = 255, text = A255 } },
+        { faces = without("warsh_v21") })
+    eq(page.body:find('class="ayah qh"', 1, true), nil, "page R3: never a Warsh text in the Hafs face")
+    eq(P.pairFace("hafs", "indopak"), "indopak", "page R3: the IndoPak face pairs with an IndoPak text only")
+
+    -- R4: every block carries dir and lang
+    page = P.build({
+        { kind = "label", class = "meta", text = "2:255 · Juz 3" },
+        { kind = "ayah", riwayah = "hafs", surah = 2, ayah = 255, text = A255 },
+        { kind = "translation", name = "Urdu", lang = "ur", text = "اللہ وہ ہے" },
+        { kind = "translation", name = "English", lang = "en", text = "Allah" },
+        { kind = "html", lang = "en", html = "<p>English</p><p>عربي نص طويل هنا</p><h2>Head</h2><ul><li>a</li></ul><table><tr><td>x</td></tr></table>" },
+    }, { faces = FACES })
+    local missing = 0
+    local tags = blockTags(page.body)
+    for _i, t in ipairs(tags) do
+        if not (t.attrs:find(' dir="', 1, true) and t.attrs:find(' lang="', 1, true)) then missing = missing + 1 end
+    end
+    eq(#tags > 8 and missing == 0, true, "page R4: every block carries dir and lang (" .. missing .. " without)")
+    eq(page.body:find('<p class="trans" dir="rtl" lang="ur">', 1, true) ~= nil, true,
+        "page R4: a right-to-left language's translation is right to left")
+    eq(page.body:find('<p class="trans" dir="ltr" lang="en">', 1, true) ~= nil, true,
+        "page R4: an English translation left to right")
+    eq(page.body:find('<p dir="rtl" lang="en">', 1, true) ~= nil, true,
+        "page R4: an Arabic paragraph of an English entry takes its own direction")
+    page = P.build({ { kind = "translation", name = "E", lang = "en", text = "Allah" } },
+        { faces = FACES, layout = "rtl" })
+    eq(page.body:find('class="trans" dir="rtl"', 1, true) ~= nil, true,
+        "page R4: the reader's layout choice forces the direction")
+
+    -- R5: script runs in spans with their face
+    page = P.build({
+        { kind = "translation", name = "E", lang = "en", text = "He said: بِسۡمِ ٱللَّهِ, then left." },
+        { kind = "translation", name = "B", lang = "bn", text = "আল্লাহ" },
+        { kind = "translation", name = "H", lang = "hi", text = "अल्लाह" },
+    }, { faces = FACES })
+    eq(page.body:find('<span class="ar">بِسۡمِ ٱللَّهِ</span>', 1, true) ~= nil, true,
+        "page R5: an Arabic run inside English, one span over its space")
+    eq(page.body:find('<span class="bn">', 1, true) ~= nil and page.body:find('<span class="dv">', 1, true) ~= nil,
+        true, "page R5: Bengali and Devanagari runs in their faces")
+    page = P.build({ { kind = "translation", name = "B", lang = "bn", text = "আল্লাহ" } },
+        { faces = FACES, bengali = false })
+    eq(page.body:find('class="bn"', 1, true), nil, "page R5: bengali = false leaves Bengali in the window's font")
+
+    -- R6: no dir on a span and no <bdi>; an LRM where a direction is forced;
+    -- direction marks off a held word
+    page = P.build({
+        { kind = "translation", name = "E", lang = "en", text = "See البقرة 2:255 and more" },
+        { kind = "html", lang = "en", html = '<p>x <span dir="rtl">عربي</span> <bdi>y</bdi></p>' },
+    }, { faces = FACES })
+    eq(page.body:find("<span[^>]* dir=") == nil and page.body:find("<bdi", 1, true) == nil, true,
+        "page R6: no dir on a span and no <bdi>")
+    eq(page.body:find("</span>" .. P.LRM .. " 2:255", 1, true) ~= nil, true,
+        "page R6: an LRM keeps the digits after an Arabic run in place")
+    eq(P.cleanWord("\226\128\142ٱللَّهِ\226\128\143"), "ٱللَّهِ", "page R6: LRM and RLM off a held word")
+    eq(P.cleanWord("\194\160\194\171x\194\187\194\160"), "\194\171x\194\187",
+        "page R6: no-break spaces off, the letters around them whole")
+
+    -- R7: one block per paragraph, no <br>
+    page = P.build({
+        { kind = "html", lang = "en", html = "<p>one<br>two<br/>three</p><h2>a<br>b</h2>" },
+        { kind = "translation", name = "E", lang = "en", text = "first\nsecond" },
+    }, { faces = FACES })
+    eq(page.body:find("<br", 1, true), nil, "page R7: no <br> in the body")
+    local _p_count = select(2, page.body:gsub('<p dir="ltr" lang="en">', ""))
+    eq(_p_count, 3, "page R7: a paragraph's lines are three paragraphs")
+    eq(select(2, page.body:gsub('<div class="line"', "")), 2, "page R7: a heading's lines are line blocks")
+    eq(select(2, page.body:gsub('<p class="trans"', "")), 2, "page R7: a translation's lines are paragraphs")
+
+    -- R8: a style change around whole words with their marks
+    page = P.build({ { kind = "pair",
+        a = { surah = 2, ayah = 255, text = A255, marks = { [2] = true }, label = "2:255" },
+        b = { surah = 3, ayah = 2, text = A255, marks = { [1] = true }, label = "3:2" } } },
+        { faces = FACES })
+    eq(page.body:find('<b><a class="w" href="w:2:255:2">لَآ</a></b>', 1, true) ~= nil, true,
+        "page R8: a marked word in bold around its whole anchor")
+    eq(page.body:find("<a [^>]*>[^<]*<b>") == nil and page.body:find("<b>[^<]+</b>[^ <]") == nil, true,
+        "page R8: no bold that starts or ends inside a word")
+    eq(page.css:find("font-weight: bold; src: url('UthmanicHafs_V22-3.ttf')", 1, true) ~= nil, true,
+        "page R8: the Quran face's bold is declared (MuPDF thickens it)")
+
+    -- R9: lists and tables in a right-to-left entry
+    page = P.build({
+        { kind = "html", lang = "ar", html = "<ul><li>عربي</li><li>نص</li></ul><ol><li>one</li><li>two</li></ol>" },
+        { kind = "html", lang = "en", html = "<ul><li>one</li><li>two</li></ul>" },
+        { kind = "html", lang = "ar", html = "<table><tr><td>أ</td><td>ب</td><td>ج</td></tr><tr><td>د</td></tr></table>" },
+    }, { faces = FACES })
+    eq(page.body:find('<p class="item" dir="rtl" lang="ar">\226\128\162 <span class="ar">عربي</span>', 1, true) ~= nil,
+        true, "page R9: a right-to-left list's items are paragraphs with a written marker")
+    eq(page.body:find('<ul dir="ltr" lang="en"><li dir="ltr" lang="en">one</li>', 1, true) ~= nil, true,
+        "page R9: a left-to-right list stays a list")
+    local row = page.body:match("<table[^>]*><tr>(.-)</tr>")
+    local cells = {}
+    for c in (row or ""):gmatch('<span class="ar">(.-)</span>') do cells[#cells + 1] = c end
+    eq(table.concat(cells, ","), "ج,ب,أ", "page R9: a right-to-left table's cells in reverse")
+    local row2 = page.body:match("</tr><tr>(.-)</tr>") or ""
+    eq(row2:find("^<td></td><td></td><td"), 1, "page R9: a short row filled up so its cells keep their columns")
+    eq(page.css:find("table-layout: fixed", 1, true) ~= nil, true, "page R9: table-layout: fixed")
+
+    -- R10: each Quran word an anchor of the class a.w, its place in words
+    page = P.build({
+        { kind = "ayah", riwayah = "hafs", surah = 2, ayah = 255, text = A255 },
+        { kind = "ayah", riwayah = "hafs", surah = 2, ayah = 26, text = HIZB },
+        { kind = "html", lang = "en", html = '<p><a href="bword://x">a link</a></p>' },
+    }, { faces = FACES })
+    local classless = 0
+    for attrs in page.body:gmatch("<a([^>]*)>") do
+        if not (attrs:find(' class="w"', 1, true) or attrs:find(' class="n"', 1, true)) then classless = classless + 1 end
+    end
+    eq(classless, 0, "page R10: no link without its class (a foreign link is unwrapped)")
+    eq(page.css:find("a.w, a.n {", 1, true) ~= nil, true, "page R10: the anchors styled by a class rule")
+    eq(page.css:find("[\n,]%s*a%s*[{,]") == nil and page.css:find("^a%s*[{,]") == nil, true,
+        "page R10: no element rule a {} (MuPDF's link style beats it)")
+    local w7 = page.words["w:2:255:7"]
+    eq(w7 and w7.surah == 2 and w7.ayah == 255 and w7.word == 7 and w7.text == "ٱلۡقَيُّومُۚ", true,
+        "page R10: the words map an anchor to surah, ayah, word and its text")
+    eq(page.body:find('۞\194\160<a class="w" href="w:2:26:1">إِنَّ</a>', 1, true) ~= nil, true,
+        "page R10: the hizb sign is no word; the word after it is word 1")
+    eq(#P.ayahWords(HIZB), 4, "page R10: an ayah's words as the dictionary counts them")
+    eq(page.body:find('<a class="n" href="n:2:255">٢٥٥</a>', 1, true) ~= nil, true,
+        "page R10: the ayah's number at its end, in Arabic-Indic digits")
+    page = P.build({ { kind = "ayah", riwayah = "hafs", surah = 2, ayah = 255, text = A255 } },
+        { faces = FACES, links = false })
+    eq(page.body:find("<a", 1, true) == nil and next(page.words) == nil, true, "page R10: links = false, no anchors")
+
+    -- R11: sizes in em and percent; the base size is the window's
+    page = P.build({ { kind = "ayah", riwayah = "hafs", surah = 2, ayah = 255, text = A255 } },
+        { faces = FACES, size = 23 })
+    eq(page.css:find("%d+px") == nil and page.css:find("%d+pt") == nil, true, "page R11: no px or pt in the stylesheet")
+    eq(page.size, 23, "page R11: the window's base size handed back for the widget")
+    page = P.build({ { kind = "translation", name = "E", lang = "en", text = "x" } },
+        { faces = FACES, layout = "justify" })
+    eq(page.css:find("text-align: justify; }", 1, true) ~= nil, true, "page: the justified layout")
+
+    -- the font folder: each face copied once, its size in its name, through
+    -- a part file renamed over it; a missing face left out
+    local data = harness.tmp("page_data")
+    local kofonts = harness.tmp("page_kofonts")
+    os.execute("mkdir -p '" .. data .. "' '" .. kofonts .. "/noto'")
+    local fh = io.open(kofonts .. "/noto/NotoSans-Regular.ttf", "wb")
+    fh:write("0123456789")
+    fh:close()
+    local sizes = {}
+    local keep = { P._dataDir, P._fontsDir, P._fileSize, P._makeDir, P._copyFile }
+    P._dataDir = function() return data end
+    P._fontsDir = function() return kofonts end
+    P._fileSize = function(path)
+        local f = io.open(path, "rb")
+        if not f then return nil end
+        local n = f:seek("end")
+        f:close()
+        return n
+    end
+    P._makeDir = function(dir)
+        os.execute("mkdir -p '" .. dir .. "'")
+        return true
+    end
+    local copies = 0
+    local real_copy = keep[5]
+    P._copyFile = function(from, to)
+        copies = copies + 1
+        sizes[#sizes + 1] = to
+        return real_copy(from, to)
+    end
+    local faces, folder = P.prepareFaces({ "hafs_v22", "sans", "naskh" }, PLUGIN_DIR)
+    eq(folder, data .. "/quran_fonts", "font folder: one folder of the plugin's own in KOReader's data folder")
+    eq(faces.hafs_v22 and faces.hafs_v22.regular, "UthmanicHafs_V22-297700.ttf",
+        "font folder: the bundled King Fahd Hafs V22, its size in its name")
+    eq(faces.sans and faces.sans.regular, "NotoSans-Regular-10.ttf", "font folder: a face of KOReader's fonts folder")
+    eq(faces.sans and faces.sans.bold, nil, "font folder: a missing bold file is left out")
+    eq(faces.naskh, nil, "font folder: a missing face is left out")
+    eq(P._fileSize(folder .. "/UthmanicHafs_V22-297700.ttf"), 297700, "font folder: the copy is whole")
+    eq(io.open(folder .. "/UthmanicHafs_V22-297700.ttf.part", "rb"), nil, "font folder: no part file left")
+    eq(copies, 2, "font folder: two faces copied")
+    P.prepareFaces({ "hafs_v22", "sans" }, PLUGIN_DIR)
+    eq(copies, 2, "font folder: a face already there is not copied again")
+    P._dataDir, P._fontsDir, P._fileSize, P._makeDir, P._copyFile = keep[1], keep[2], keep[3], keep[4], keep[5]
+end)() end
+
+-- quran_window (2026-12-11): the parts of the plugin's own window that need
+-- no KOReader widget. The gestures (each event its one gesture: the pan of
+-- a hold on hold_pan, never on hold), what a hold took by the anchors under
+-- its two ends, the hold on a Quran word or the ayah's number through the
+-- page's links with a stand-in HTML box, the word under a finger in a line
+-- that mixes directions, and the place kept by first words.
+do (function()
+    local QW = dofile(PLUGIN_DIR .. "/quran_window.lua")
+    local seen, count = {}, 0
+    local twice = false
+    for _name, ges in pairs(QW.GESTURES) do
+        count = count + 1
+        if seen[ges] then twice = true end
+        seen[ges] = true
+    end
+    eq(twice, false, "window: no gesture starts two events (the order of a gesture table never matters)")
+    eq(QW.GESTURES.HoldStartText, "hold", "window: a hold starts on hold")
+    eq(QW.GESTURES.HoldPanText, "hold_pan", "window: the pan of a hold is bound to hold_pan, never to hold")
+    eq(QW.GESTURES.HoldReleaseText, "hold_release", "window: and ends on hold_release")
+    eq(count, 8, "window: eight gestures")
+
+    local INFO = { surah = 2, ayah = 255, word = 7, text = "ٱلۡقَيُّومُۚ" }
+    local WORDS = { ["w:2:255:7"] = INFO }
+    local kind, info = QW.heldThing(WORDS, "w:2:255:7", "w:2:255:7")
+    eq(kind == "word" and info == INFO, true, "window: both ends on one word's link: that word")
+    eq(QW.heldThing(WORDS, "w:2:255:7", "w:2:255:8"), "text", "window: ends on two words: text")
+    eq(QW.heldThing(WORDS, "n:2:255", "n:2:255"), "number", "window: on the ayah's number: the number")
+    eq(QW.heldThing(WORDS, nil, nil), "text", "window: off every link: text")
+    eq(QW.heldThing(WORDS, "w:9:9:9", "w:9:9:9"), "text", "window: a link the page did not write: text")
+    eq(QW.cleanWord("\226\128\143" .. INFO.text .. "\226\128\142"), INFO.text,
+        "window: a held word goes without its direction marks")
+
+    -- a hold through the page's links, on a stand-in HTML box
+    local keep_geom = package.loaded["ui/geometry"]
+    package.loaded["ui/geometry"] = { new = function(_, t) return t end }
+    local opened = 0
+    local LINKS = {
+        { x0 = 0, y0 = 0, x1 = 40, y1 = 20, uri = "w:2:255:7" },
+        { x0 = 50, y0 = 0, x1 = 70, y1 = 20, uri = "n:2:255" },
+    }
+    local doc = { openPage = function()
+        opened = opened + 1
+        return { getPageLinks = function() return LINKS end, close = function() end }
+    end }
+    local box = {
+        document = doc, page_number = 1,
+        updateHighlight = function(self)
+            self.highlight_text = "own"
+            self.highlight_rects = { { x = 1, y = 1, w = 1, h = 1 } }
+            return true
+        end,
+    }
+    eq(QW.installSelection(box, WORDS), true, "window: the selection goes onto the box")
+    box.hold_start_pos, box.hold_end_pos = { x = 5, y = 5 }, { x = 30, y = 10 }
+    box:updateHighlight()
+    eq(box._qp_held and box._qp_held.kind, "word", "window: a hold on a word's link holds that word")
+    eq(box.highlight_text, INFO.text, "window: the held text is the page's own word")
+    local r = box.highlight_rects and box.highlight_rects[1]
+    eq(r and (r.x .. "," .. r.y .. "," .. r.w .. "," .. r.h), "0,0,40,20", "window: the mark is the link's box")
+    box.hold_end_pos = { x = 45, y = 10 }
+    box:updateHighlight()
+    eq(box._qp_held == nil and box.highlight_text == "own", true,
+        "window: a hold that leaves the word is KOReader's own selection")
+    box.hold_start_pos, box.hold_end_pos = { x = 55, y = 5 }, { x = 60, y = 5 }
+    box:updateHighlight()
+    eq(box._qp_held and box._qp_held.kind, "number", "window: a hold on the ayah's number")
+    eq(opened, 1, "window: the page's links are read once for the page")
+    box.page_number = 2
+    box.hold_start_pos, box.hold_end_pos = { x = 5, y = 5 }, { x = 6, y = 5 }
+    box:updateHighlight()
+    eq(opened, 2, "window: and again for another page")
+    package.loaded["ui/geometry"] = keep_geom
+
+    -- a line that mixes directions: the word under the finger by its letters
+    local S = QW.Selection
+    local line = { x0 = 0, x1 = 100, y0 = 0, y1 = 10,
+        { word = "the", x0 = 0, x1 = 10, y0 = 0, y1 = 10 },
+        { word = "عربي", x0 = 50, x1 = 80, y0 = 0, y1 = 10 },
+        { word = "text", x0 = 20, x1 = 40, y0 = 0, y1 = 10 },
+    }
+    eq(S.direction(line), 0, "window: a line whose words run both ways is mixed")
+    local text, rects = S.select({ line }, { x = 60, y = 5 }, { x = 60, y = 5 })
+    eq(text, "عربي", "window: the word under the finger in a mixed line")
+    eq(rects and rects[1] and (rects[1].x .. "," .. rects[1].w), "50,30", "window: marked where it stands")
+    local plain = { x0 = 0, x1 = 100, y0 = 0, y1 = 10,
+        { word = "one", x0 = 0, x1 = 20, y0 = 0, y1 = 10 },
+        { word = "two", x0 = 30, x1 = 50, y0 = 0, y1 = 10 },
+    }
+    eq(S.onMixedLine({ plain }, { x = 35, y = 5 }), false, "window: a line of one direction keeps KOReader's walk")
+
+    -- the place kept by first words
+    local P = QW.Place
+    local words = P.anchor("In the name of Allah, the Entirely Merciful, the Especially Merciful.")
+    eq(words and #words, 8, "window: a place is named by its first eight words")
+    eq(P.anchor("a b"), nil, "window: too little to find again names no place")
+    local pages = {
+        { number = 3, text = "In the name of Allah the Entirely Merciful" },
+        { number = 4, text = "nothing here" },
+        { number = 5, text = "In the name of Allah the Entirely Merciful again" },
+    }
+    eq(P.findPage(pages, { "In", "the", "name", "of", "Allah" }, 5), 5, "window: the copy nearest where the reader was")
+    eq(P.findPage(pages, { "In", "the", "name", "of", "Allah" }, 3), 3, "window: either way")
+    eq(P.findPage(pages, { "absent", "words", "here" }, 4), nil, "window: words on no page: no page")
+end)() end
 
 -- openTafsirReader (extracted live): preferred-tafsir resolution
 local ochunk = "local Quran = {}\n"

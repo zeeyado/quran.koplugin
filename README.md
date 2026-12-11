@@ -177,6 +177,13 @@ rig. See [`dev/README.md`](dev/README.md). The plugin's asset builders
 
 [GPL-3.0](LICENSE). Data and font credits are listed in the
 [quran-ebook README](https://github.com/zeeyado/quran-ebook#credits).
+The plugin carries one font: King Fahd Hafs V22
+(`fonts/UthmanicHafs_V22.ttf`, as the King Fahd Glorious Quran Printing
+Complex publishes it), the face of the Quran text in the plugin's own
+windows. Parts of the page builder and of the window (`quran_page.lua`,
+`quran_window.lua`) follow
+[KOAssistant](https://github.com/zeeyado/koassistant.koplugin) (GPL-3.0),
+as each file says.
 
 ## Corrections and removal
 

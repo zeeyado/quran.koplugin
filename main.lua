@@ -969,20 +969,23 @@ end
 -- refreshed on every Quran:init().
 local _active_quran = nil
 
--- The lookup flags. The plugin leaves three notes on DictQuickLookup for
+-- The lookup flags. The plugin leaves four notes on DictQuickLookup for
 -- a lookup still to come: _quran_suppress_next (a held mark's own window
 -- opens instead of the lookup's), _quran_next_lookup (the window that
--- opens is one of the plugin's popups) and _quran_update_popup (an open
--- popup is updated in place instead). Each is a record of ONE lookup: the
+-- opens is one of the plugin's popups), _quran_update_popup (an open
+-- popup is updated in place instead) and _quran_word_ref (the place of a
+-- Quran word held in the plugin's own window: the lookup keeps that
+-- occurrence, Quran:lookupQuranWord). Each is a record of ONE lookup: the
 -- dictionary that looks up and the word it looks up, as KOReader's lookup
 -- hands that word on. KOReader runs every lookup in a coroutine of its
 -- own (Trapper:wrap); a flag set inside a lookup (the hooks) names that
 -- coroutine, and a flag the plugin sets for a lookup it starts itself is
 -- bound to it the first time a hook sees that lookup. A flag acts on its
--- own lookup alone. A new hold lets all three go, and a flag whose lookup
--- has ended (a quick cancel, "No results found") is let go at the next
--- lookup, so none waits for whatever comes next.
-local LOOKUP_FLAGS = { "_quran_suppress_next", "_quran_next_lookup", "_quran_update_popup" }
+-- own lookup alone. A new hold lets all of them go, and a flag whose
+-- lookup has ended (a quick cancel, "No results found") is let go at the
+-- next lookup, so none waits for whatever comes next.
+local LOOKUP_FLAGS = { "_quran_suppress_next", "_quran_next_lookup", "_quran_update_popup",
+    "_quran_word_ref" }
 
 --- A flag for the lookup of `word` by `dictionary`. inside: the caller
 -- runs inside that lookup (a hook), the word is the lookup's own and the
@@ -1033,6 +1036,35 @@ local function tidyLookupFlags(all, dictionary, word)
             end
         end
     end
+end
+
+--- The results of a lookup that keep one occurrence of a Quran word (ref:
+-- surah, ayah, word, its place in the plugin's own window): those whose
+-- <!-- ref:S:A:W --> comments name that word, else those that name its
+-- ayah, else all of them. Fewer than two results stay as they are.
+local function resultsForWordRef(results, ref)
+    if type(results) ~= "table" or #results < 2 or type(ref) ~= "table" then
+        return results
+    end
+    local word = string.format("%s:%s:%s", tostring(ref.surah), tostring(ref.ayah), tostring(ref.word))
+    local prefix = string.format("%s:%s:", tostring(ref.surah), tostring(ref.ayah))
+    local same_word, same_ayah = {}, {}
+    for _, result in ipairs(results) do
+        local hit_word, hit_ayah = false, false
+        if type(result.definition) == "string" then
+            for refs in result.definition:gmatch("<!%-%- ref:(.-) %-%->") do
+                for one in refs:gmatch("[^,%s]+") do
+                    if one == word then hit_word = true end
+                    if one:sub(1, #prefix) == prefix then hit_ayah = true end
+                end
+            end
+        end
+        if hit_word then same_word[#same_word + 1] = result end
+        if hit_ayah then same_ayah[#same_ayah + 1] = result end
+    end
+    if #same_word > 0 then return same_word end
+    if #same_ayah > 0 then return same_ayah end
+    return results
 end
 
 -- ⑤C popup chrome eligibility: a Quran BOOK, or NO book at all (the
@@ -1153,6 +1185,19 @@ local function applyMonkeyPatches(quran)
                         end
                     end
                 end
+            end
+        end
+        -- A Quran word held in the plugin's own window names its place,
+        -- S:A:W (Quran:lookupQuranWord): the results keep that occurrence,
+        -- as a word held in a Quran book keeps its own by its position, and
+        -- the word buttons take that ayah.
+        local word_ref = DictQuickLookup._quran_word_ref
+        if flagFits(word_ref, self_dict, word) then
+            DictQuickLookup._quran_word_ref = nil
+            local ref = word_ref.ref
+            if _active_quran and results and type(ref) == "table" then
+                results = resultsForWordRef(results, ref)
+                _active_quran._last_word_ayah = { surah = ref.surah, ayah = ref.ayah, word = ref.word }
             end
         end
         -- ND-25 P1 KIND PARTITION (owner sign-off 2026-07-27): our ayah
@@ -3214,6 +3259,26 @@ function Quran:_filterWordResultsByPosition(results)
     end
     logger.info("QURAN: no ref matched prefix", ref_prefix)
     return results
+end
+
+--- A Quran word held in the plugin's own window (quran_window.lua, through
+-- the Reader), looked up as a word held in a Quran book is, with its place
+-- known. info: surah, ayah, word (its number in the ayah) and text; the
+-- lookup patch keeps the results of that occurrence (resultsForWordRef).
+-- done: called when the lookup's window closes. false when there is no
+-- dictionary to ask.
+function Quran:lookupQuranWord(info, done)
+    local rdict = self.ui and self.ui.dictionary
+    if not (rdict and self.ui.handleEvent and type(info) == "table"
+            and type(info.text) == "string") then
+        return false
+    end
+    local flag = lookupFlag(rdict, info.text)
+    flag.ref = { surah = info.surah, ayah = info.ayah, word = info.word }
+    DictQuickLookup._quran_word_ref = flag
+    logger.info("quran.koplugin: window word lookup", info.surah, info.ayah, info.word)
+    self.ui:handleEvent(Event:new("LookupWord", info.text, nil, nil, nil, nil, done))
+    return true
 end
 
 --- Append the word-level buttons to WORD popups (R4 unification;
