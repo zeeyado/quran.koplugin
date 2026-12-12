@@ -223,6 +223,83 @@ local _ = require("gettext")
 
 local M = {}
 
+--- The words of Setup that a reader sees in its notice, its questions and
+--- the rows of its menu, through KOReader's translations, in one place:
+--- the texts below are built from them, and a check in the real app reads
+--- them to compare what it sees with the plugin's own words (the lines of
+--- each text and their order it keeps itself, so a line that goes missing
+--- still shows). A new word that such a check compares with goes here.
+--- KOReader's own names for its switches stay where they are used: they
+--- are KOReader's words, not the plugin's.
+function M.words()
+    return {
+        -- the notice after a new book was set up (noticeText)
+        notice_head = _("The Quran plugin set this book up:"),
+        notice_style = _("style and fonts: on (your default: off)"),
+        notice_weight = _("font weight: 0 (your default: %s)"),
+        notice_top = _("top margin: %d, for the top bar"),
+        notice_sides = _("side margins: %s, for the page numbers"),
+        turns_line = _("page turns: right to left"),
+        notice_once = _("The plugin does this once per book."),
+        notice_change = _("Change anything in Quran menu > Setup."),
+        -- where the next page is, under the page turns' line (turnsHint)
+        hint_both = _("(next page: tap left or swipe right)"),
+        hint_tap = _("(next page: tap left)"),
+        hint_swipe = _("(next page: swipe right)"),
+        -- a switch of KOReader's with its state, by KOReader's own name
+        switch_on = _("%s: on"),
+        switch_off = _("%s: off"),
+        switch_none = _("%s: none"),
+        -- two side margins that differ (pairWords)
+        pair = _("%d and %d"),
+        -- the questions to raise a margin (askTopMargin, askSideMargins)
+        top_needs = _("The top bar needs more room."),
+        top_ask = _("Top margin: %s?"),
+        sides_needs = _("Page numbers need more room."),
+        sides_ask = _("Side margins: %s?"),
+        layout_again = _("KOReader lays the book out again."),
+        set_one = _("Set %d"),
+        set_pair = _("Set %s"),
+        leave_it = _("Leave it"),
+        leave_them = _("Leave them"),
+        -- "Set this book up again": what it would change, its button, or
+        -- that nothing is to do (changesText, askSetUpAgain)
+        again_head = _("Set up as a new Quran book:"),
+        again_style = _("style and fonts: on"),
+        again_weight = _("font weight: %s"),
+        again_top = _("top margin: %s"),
+        again_sides = _("side margins: %s"),
+        again_set = _("Set up"),
+        again_done = _("This book is set up as a new Quran book would be."),
+        nothing = _("Nothing to do."),
+        -- a tap on the margins row with nothing to set (nothingToDo)
+        bar_off = _("The top bar is off."),
+        top_holds = _("The top margin holds the top bar."),
+        numbers_off = _("The page numbers in the margin are off."),
+        sides_hold = _("The side margins hold the page numbers."),
+        -- the margins row (marginWords)
+        margins_row = _("Margins: top %s, %s"),
+        sides_same = _("sides %s"),
+        sides_two = _("left %s, right %s"),
+        -- the rows of the Setup menu
+        row_style_closed = _("Embedded style and fonts (open a Quran book)"),
+        row_style_on = _("Embedded style and fonts: on"),
+        row_style_off = _("Embedded style and fonts: off (tap to switch on)"),
+        row_weight_closed = _("Font weight (open a Quran book)"),
+        row_weight_zero = _("Font weight: 0"),
+        row_weight = _("Font weight: %s (tap to set 0)"),
+        row_margins_closed = _("Margins (open a Quran book)"),
+        row_turns_rtl = _("Page turns: right to left"),
+        row_turns_ltr = _("Page turns: left to right"),
+        row_turns_closed = _("Page turns (open a Quran book)"),
+        single_page = _("This only works in single-page mode."),
+        row_again = _("Set this book up again"),
+        row_again_closed = _("Set this book up again (open a Quran book)"),
+        row_auto = _("Set up new Quran books automatically"),
+        row_popups = _("Popups: Arabic, Bengali and Hindi in their own fonts"),
+    }
+end
+
 -- [style-guard] pure helpers; the harness extracts this block by its
 -- markers and runs it without KOReader, so keep it free of upvalues.
 
@@ -705,9 +782,10 @@ local function turnsHint()
     local zones = read("page_turns_tap_zones")
     local taps = read("page_turns_disable_tap") ~= true and zones ~= "top_bottom" and zones ~= "bottom_top"
     local swipes = read("page_turns_disable_swipe") ~= true
-    if taps and swipes then return _("(next page: tap left or swipe right)") end
-    if taps then return _("(next page: tap left)") end
-    if swipes then return _("(next page: swipe right)") end
+    local W = M.words()
+    if taps and swipes then return W.hint_both end
+    if taps then return W.hint_tap end
+    if swipes then return W.hint_swipe end
     return nil
 end
 
@@ -1048,7 +1126,7 @@ end
 -- A pair of side margins in a sentence: "10", or "10 and 20"
 local function pairWords(p)
     if p[1] == p[2] then return tostring(p[1]) end
-    return string.format(_("%d and %d"), p[1], p[2])
+    return string.format(M.words().pair, p[1], p[2])
 end
 
 -- One line of a list in a notice or a question: a bullet (U+2022) first
@@ -1108,12 +1186,12 @@ end
 -- as KOReader translates it), so that a reader finds the same words there.
 -- The notes: "Hide non-linear fragments" (first tab of KOReader's menu).
 local function notesLine()
-    return string.format(_("%s: on"), _("Hide non-linear fragments"))
+    return string.format(M.words().switch_on, _("Hide non-linear fragments"))
 end
 -- The page numbers of the print in the margin: "Show stable page numbers
 -- in margin" (first tab of KOReader's menu > Settings > Stable page numbers)
 local function labelsLine()
-    return string.format(_("%s: on"), _("Show stable page numbers in margin"))
+    return string.format(M.words().switch_on, _("Show stable page numbers in margin"))
 end
 
 -- What the plugin did to a new book, as a short list: one line for each
@@ -1126,24 +1204,25 @@ end
 -- on a line of its own: a sentence set beside another one was read as
 -- belonging to it. nil when there is nothing to say.
 local function noticeText(style, weight, top_to, sides_to, turns, hint, notes, labels)
+    local W = M.words()
     local lines = {}
     if style then
-        lines[#lines + 1] = bullet(_("style and fonts: on (your default: off)"))
+        lines[#lines + 1] = bullet(W.notice_style)
     end
     if weight ~= nil then
-        lines[#lines + 1] = bullet(string.format(_("font weight: 0 (your default: %s)"), weightText(weight)))
+        lines[#lines + 1] = bullet(string.format(W.notice_weight, weightText(weight)))
     end
     if top_to ~= nil then
-        lines[#lines + 1] = bullet(string.format(_("top margin: %d, for the top bar"), top_to))
+        lines[#lines + 1] = bullet(string.format(W.notice_top, top_to))
     end
     if labels then
         lines[#lines + 1] = bullet(labelsLine())
     end
     if sides_to ~= nil then
-        lines[#lines + 1] = bullet(string.format(_("side margins: %s, for the page numbers"), pairWords(sides_to)))
+        lines[#lines + 1] = bullet(string.format(W.notice_sides, pairWords(sides_to)))
     end
     if turns then
-        lines[#lines + 1] = bullet(_("page turns: right to left"))
+        lines[#lines + 1] = bullet(W.turns_line)
         if hint then
             lines[#lines + 1] = "   " .. hint
         end
@@ -1152,9 +1231,9 @@ local function noticeText(style, weight, top_to, sides_to, turns, hint, notes, l
         lines[#lines + 1] = bullet(notesLine())
     end
     if #lines == 0 then return nil end
-    return _("The Quran plugin set this book up:") .. "\n\n" .. table.concat(lines, "\n") .. "\n\n"
-        .. _("The plugin does this once per book.") .. "\n"
-        .. _("Change anything in Quran menu > Setup.")
+    return W.notice_head .. "\n\n" .. table.concat(lines, "\n") .. "\n\n"
+        .. W.notice_once .. "\n"
+        .. W.notice_change
 end
 
 -- The notice's box: wider than KOReader's usual one and without its icon,
@@ -1553,13 +1632,14 @@ function M.askTopMargin(quran)
     local fit, now, doc = st.fit_top, st.top, quran.ui.document
     local UIManager = require("ui/uimanager")
     local ConfirmBox = require("ui/widget/confirmbox")
+    local W = M.words()
     UIManager:show(ConfirmBox:new{
         text = sentences(
-            _("The top bar needs more room."),
-            string.format(_("Top margin: %s?"), now .. ARROW .. fit),
-            _("KOReader lays the book out again.")),
-        ok_text = string.format(_("Set %d"), fit),
-        cancel_text = _("Leave it"),
+            W.top_needs,
+            string.format(W.top_ask, now .. ARROW .. fit),
+            W.layout_again),
+        ok_text = string.format(W.set_one, fit),
+        cancel_text = W.leave_it,
         ok_callback = function()
             -- still the same open book? (the reader may have left meanwhile)
             if quran.ui and quran.ui.document == doc then M.setMargins(quran, fit, nil) end
@@ -1583,13 +1663,14 @@ function M.askSideMargins(quran, done)
     local doc = quran.ui.document
     local UIManager = require("ui/uimanager")
     local ConfirmBox = require("ui/widget/confirmbox")
+    local W = M.words()
     UIManager:show(ConfirmBox:new{
         text = sentences(
-            _("Page numbers need more room."),
-            string.format(_("Side margins: %s?"), pairShort(st.sides) .. ARROW .. pairShort(to)),
-            _("KOReader lays the book out again.")),
-        ok_text = string.format(_("Set %s"), pairWords(to)),
-        cancel_text = _("Leave them"),
+            W.sides_needs,
+            string.format(W.sides_ask, pairShort(st.sides) .. ARROW .. pairShort(to)),
+            W.layout_again),
+        ok_text = string.format(W.set_pair, pairWords(to)),
+        cancel_text = W.leave_them,
         ok_callback = function()
             -- still the same open book? (the reader may have left meanwhile)
             if quran.ui and quran.ui.document == doc then
@@ -1798,37 +1879,39 @@ local function oneWords(now, to)
     return tostring(now) .. ARROW .. tostring(to)
 end
 local function marginWords(top, top_to, sides, sides_to)
+    local W = M.words()
     local s
     if sides_to == nil or (sides_to[1] == sides[1] and sides_to[2] == sides[2]) then
         if sides[1] == sides[2] then
-            s = string.format(_("sides %s"), tostring(sides[1]))
+            s = string.format(W.sides_same, tostring(sides[1]))
         else
-            s = string.format(_("left %s, right %s"), tostring(sides[1]), tostring(sides[2]))
+            s = string.format(W.sides_two, tostring(sides[1]), tostring(sides[2]))
         end
     elseif sides_to[1] == sides_to[2] then
         local from = (sides[1] == sides[2]) and tostring(sides[1]) or (sides[1] .. ", " .. sides[2])
-        s = string.format(_("sides %s"), from .. ARROW .. sides_to[1])
+        s = string.format(W.sides_same, from .. ARROW .. sides_to[1])
     else
-        s = string.format(_("left %s, right %s"), oneWords(sides[1], sides_to[1]), oneWords(sides[2], sides_to[2]))
+        s = string.format(W.sides_two, oneWords(sides[1], sides_to[1]), oneWords(sides[2], sides_to[2]))
     end
-    return string.format(_("Margins: top %s, %s"), oneWords(top, top_to), s)
+    return string.format(W.margins_row, oneWords(top, top_to), s)
 end
 
 -- What a tap on the margins row says when there is nothing to set: one
 -- sentence on a line
 local function nothingToDo(st)
+    local W = M.words()
     local parts = {}
     if st.fit_top == nil then
-        parts[#parts + 1] = _("The top bar is off.")
+        parts[#parts + 1] = W.bar_off
     else
-        parts[#parts + 1] = _("The top margin holds the top bar.")
+        parts[#parts + 1] = W.top_holds
     end
     if st.fit_side == nil then
-        parts[#parts + 1] = _("The page numbers in the margin are off.")
+        parts[#parts + 1] = W.numbers_off
     else
-        parts[#parts + 1] = _("The side margins hold the page numbers.")
+        parts[#parts + 1] = W.sides_hold
     end
-    parts[#parts + 1] = _("Nothing to do.")
+    parts[#parts + 1] = W.nothing
     return table.concat(parts, "\n")
 end
 
@@ -1839,32 +1922,34 @@ end
 -- the row is greyed then, and with more words the longest name would be
 -- cut off).
 local function switchRow(name, state)
-    if state == "on" then return string.format(_("%s: on"), name) end
-    if state == "off" then return string.format(_("%s: off"), name) end
-    if state == "none" then return string.format(_("%s: none"), name) end
+    local W = M.words()
+    if state == "on" then return string.format(W.switch_on, name) end
+    if state == "off" then return string.format(W.switch_off, name) end
+    if state == "none" then return string.format(W.switch_none, name) end
     return name
 end
 
 -- What "Set this book up again" would change, as a list in the notice's
 -- form, for its question; `ch` = M.setupState(quran)
 local function changesText(ch)
+    local W = M.words()
     local lines = {}
-    if ch.style then lines[#lines + 1] = bullet(_("style and fonts: on")) end
+    if ch.style then lines[#lines + 1] = bullet(W.again_style) end
     if ch.weight ~= nil then
-        lines[#lines + 1] = bullet(string.format(_("font weight: %s"), weightText(ch.weight) .. ARROW .. "0"))
+        lines[#lines + 1] = bullet(string.format(W.again_weight, weightText(ch.weight) .. ARROW .. "0"))
     end
     if ch.top_to ~= nil then
-        lines[#lines + 1] = bullet(string.format(_("top margin: %s"), tostring(ch.top) .. ARROW .. tostring(ch.top_to)))
+        lines[#lines + 1] = bullet(string.format(W.again_top, tostring(ch.top) .. ARROW .. tostring(ch.top_to)))
     end
     if ch.labels then lines[#lines + 1] = bullet(labelsLine()) end
     if ch.sides_to ~= nil then
-        lines[#lines + 1] = bullet(string.format(_("side margins: %s"),
+        lines[#lines + 1] = bullet(string.format(W.again_sides,
             pairWords(ch.sides) .. ARROW .. pairWords(ch.sides_to)))
     end
-    if ch.turns ~= nil then lines[#lines + 1] = bullet(_("page turns: right to left")) end
+    if ch.turns ~= nil then lines[#lines + 1] = bullet(W.turns_line) end
     if ch.notes then lines[#lines + 1] = bullet(notesLine()) end
-    local text = _("Set up as a new Quran book:") .. "\n\n" .. table.concat(lines, "\n")
-    if ch.layout then text = text .. "\n\n" .. _("KOReader lays the book out again.") end
+    local text = W.again_head .. "\n\n" .. table.concat(lines, "\n")
+    if ch.layout then text = text .. "\n\n" .. W.layout_again end
     return text
 end
 
@@ -1879,15 +1964,14 @@ function M.askSetUpAgain(quran, done, closing)
     local UIManager = require("ui/uimanager")
     if not ch then
         local InfoMessage = require("ui/widget/infomessage")
+        local W = M.words()
         UIManager:show(InfoMessage:new{
-            text = sentences(
-                _("This book is set up as a new Quran book would be."),
-                _("Nothing to do.")),
+            text = sentences(W.again_done, W.nothing),
         })
         return "nothing"
     end
     local doc = quran.ui.document
-    askList(changesText(ch), _("Set up"), _("Cancel"), function()
+    askList(changesText(ch), M.words().again_set, _("Cancel"), function()
         -- still the same open book? (the reader may have left meanwhile)
         if not (quran.ui and quran.ui.document == doc) then return end
         if (ch.style or ch.notes) and closing then closing() end
@@ -1923,6 +2007,7 @@ function M.menuItem(quran)
     local NOTES_NAME = _("Hide non-linear fragments")
     local USE_NAME = _("Use stable page numbers")
     local MARGIN_NAME = _("Show stable page numbers in margin")
+    local W = M.words()
     -- what the plugin sets for a new Quran book, as a list: for the help of
     -- the two rows that do it
     local function setupList(margins)
@@ -1930,7 +2015,7 @@ function M.menuItem(quran)
             bullet(_("embedded style and fonts: on")),
             bullet(_("font weight: 0")),
             bullet(margins),
-            bullet(_("page turns: right to left")),
+            bullet(W.turns_line),
             bullet(notesLine()),
             bullet(labelsLine()))
     end
@@ -1944,11 +2029,11 @@ function M.menuItem(quran)
                 text_func = function()
                     local state = M.styleState(quran)
                     if state == "on" then
-                        return _("Embedded style and fonts: on")
+                        return W.row_style_on
                     elseif state == "off" then
-                        return _("Embedded style and fonts: off (tap to switch on)")
+                        return W.row_style_off
                     end
-                    return _("Embedded style and fonts (open a Quran book)")
+                    return W.row_style_closed
                 end,
                 help_text = sentences(
                     _("A Quran book needs \"Embedded Style\" and \"Embedded Fonts\" on."),
@@ -1964,7 +2049,7 @@ function M.menuItem(quran)
                         M.switchOn(quran)
                     else
                         UIManager:show(InfoMessage:new{
-                            text = sentences(_("Embedded style and fonts are on."), _("Nothing to do.")),
+                            text = sentences(_("Embedded style and fonts are on."), W.nothing),
                         })
                     end
                 end,
@@ -1973,11 +2058,11 @@ function M.menuItem(quran)
                 text_func = function()
                     local w = M.weightState(quran)
                     if w == nil then
-                        return _("Font weight (open a Quran book)")
+                        return W.row_weight_closed
                     elseif w == 0 then
-                        return _("Font weight: 0")
+                        return W.row_weight_zero
                     end
-                    return string.format(_("Font weight: %s (tap to set 0)"), weightText(w))
+                    return string.format(W.row_weight, weightText(w))
                 end,
                 help_text = sentences(
                     _("The Quran fonts have one weight."),
@@ -1994,7 +2079,7 @@ function M.menuItem(quran)
                         end
                     else
                         UIManager:show(InfoMessage:new{
-                            text = sentences(_("The font weight is 0."), _("Nothing to do.")),
+                            text = sentences(_("The font weight is 0."), W.nothing),
                         })
                     end
                 end,
@@ -2002,7 +2087,7 @@ function M.menuItem(quran)
             {
                 text_func = function()
                     local st = M.marginState(quran)
-                    if st == nil then return _("Margins (open a Quran book)") end
+                    if st == nil then return W.row_margins_closed end
                     local t, s = marginPlan(st.top, st.fit_top, st.sides, st.fit_side)
                     return marginWords(st.top, t, st.sides, s)
                 end,
@@ -2032,11 +2117,11 @@ function M.menuItem(quran)
                 text_func = function()
                     local state = M.turnsState(quran)
                     if state == "rtl" then
-                        return _("Page turns: right to left")
+                        return W.row_turns_rtl
                     elseif state == "ltr" then
-                        return _("Page turns: left to right")
+                        return W.row_turns_ltr
                     end
-                    return _("Page turns (open a Quran book)")
+                    return W.row_turns_closed
                 end,
                 help_text = sentences(
                     _("Which way this book's pages turn."),
@@ -2064,7 +2149,7 @@ function M.menuItem(quran)
                     _("The texts still open from their marks and from the contents list."),
                     _("A tap here switches it for this book, as KOReader's own row does."),
                     _("KOReader's page count follows once KOReader has laid the book out again."),
-                    _("This only works in single-page mode."),
+                    W.single_page,
                     _("In KOReader: first tab of the menu.")),
                 enabled_func = function()
                     local state = M.notesState(quran)
@@ -2078,7 +2163,7 @@ function M.menuItem(quran)
                         -- KOReader's own row is greyed here: say why
                         UIManager:show(InfoMessage:new{
                             text = (why == "custom") and _("Custom hidden flows are in use for this book.")
-                                or _("This only works in single-page mode."),
+                                or W.single_page,
                         })
                         return
                     end
@@ -2143,8 +2228,8 @@ function M.menuItem(quran)
             },
             {
                 text_func = function()
-                    if M.styleState(quran) == "none" then return _("Set this book up again (open a Quran book)") end
-                    return _("Set this book up again")
+                    if M.styleState(quran) == "none" then return W.row_again_closed end
+                    return W.row_again
                 end,
                 help_text = sentences(
                     _("Sets the open book up as the plugin sets up a new Quran book:"),
@@ -2166,7 +2251,7 @@ function M.menuItem(quran)
                 end,
             },
             {
-                text = _("Set up new Quran books automatically"),
+                text = W.row_auto,
                 help_text = sentences(
                     _("When the plugin first meets a Quran book of this project, it sets it up:"),
                     setupList(_("margins: raised for the top bar and the page numbers")),
@@ -2181,7 +2266,7 @@ function M.menuItem(quran)
                 end,
             },
             {
-                text = _("Popups: Arabic, Bengali and Hindi in their own fonts"),
+                text = W.row_popups,
                 help_text = sentences(
                     _("KOReader draws a note popup, and a dictionary entry shown as HTML, in Noto Sans."),
                     _("Arabic, Urdu, Persian, Bengali and Hindi letters come from a fallback font, and two Arabic signs of blessing show as empty boxes."),
