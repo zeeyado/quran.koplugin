@@ -2116,12 +2116,8 @@ do
     eq(labels[3], "y", "picker: a name that stands alone is shown alone")
     eq(labels_of({ "/a/x.epub" })[1], "x", "picker: one file, its name")
     eq(#labels_of({}), 0, "picker: no files safe")
-    eq(src:find('self:_shortPath(dir, 32)', 1, true) ~= nil, true,
-        "folder row: the row shows as much of the path as it holds")
-    eq(src:find('(dir:match("([^/]+)/?$") or dir)', 1, true), nil,
-        "folder row: the last folder alone is gone")
-    eq(src:find('_("Now:") .. " " .. dir', 1, true) ~= nil, true,
-        "folder row: a long press names the whole path")
+    -- the folder row: read in the menu as built (the registry's block,
+    -- plugin-settings-registry)
 end
 
 -- My books (Phase 1 + owner feedback 2026-07-22): every book list uses the
@@ -5327,20 +5323,8 @@ mkq(false):_askHeaderMargin()
 eq(asked, 1, "bar-ask: outside a Quran book nothing is asked")
 eq(pcall(NQ._askHeaderMargin, mkq(true, true)), true, "bar-ask: a fault in the question cannot raise")
 eq(src:find("_nudgeHeaderMargin", 1, true), nil, "bar-ask: the old nudge is gone from main.lua")
-do
-    -- the menu's switch asks only when switching on; the font size asks
-    -- after it is saved
-    local a = src:find('text = _("Show header bar")', 1, true)
-    local b = src:find('text = _("Show juz")', a, true)
-    local row = src:sub(a, b)
-    eq(row:find("if on then self:_askHeaderMargin() end", 1, true) ~= nil, true,
-        "bar-ask: the menu's switch asks when it switches the bar on")
-    local f = src:find('title_text = _("Header font size")', 1, true)
-    local saved = src:find('saveSetting("header_font_size", spin.value)', f, true)
-    local ask = src:find("self:_askHeaderMargin()", f, true)
-    eq(saved ~= nil and ask ~= nil and saved < ask and ask - saved < 400, true,
-        "bar-ask: a new font size asks, after it is saved")
-end
+-- the menu's switch and its font size: pressed in the menu as built (the
+-- registry's block, plugin-settings-registry)
 -- the quick panel's and the gesture's toggle: asks on OFF to ON only
 local asks = 0
 local sq = {
@@ -6452,7 +6436,18 @@ do
     local st, mod = {}, {}
     mig(fs(st), mod)
     eq(mod.text_layout, "auto", "layout-mig: fresh profile -> auto")
-    eq(st.reader_text_layout, "auto", "layout-mig: fresh profile persisted")
+    -- plugin-settings-registry (2026-12-18): it stored "auto" before, so
+    -- that the default read as the reader's own choice from then on
+    eq(next(st), nil, "layout-mig: a fresh profile stores nothing")
+    -- a stored false read as no layout before, and was rewritten "auto"
+    st, mod = { reader_text_layout = false }, {}
+    mig(fs(st), mod)
+    eq(mod.text_layout .. " " .. tostring(st.reader_text_layout), "auto false",
+        "layout-mig: a stored false reads as the default and stays as it is")
+    st, mod = { reader_justify = false }, {}
+    mig(fs(st), mod)
+    eq(mod.text_layout .. " " .. tostring(st.reader_text_layout) .. " " .. tostring(st.reader_justify), "auto auto nil",
+        "layout-mig: an old profile with justify off migrates to automatic, as before")
     st, mod = { reader_justify = true, reader_text_direction = "rtl" }, {}
     mig(fs(st), mod)
     eq(mod.text_layout, "justify", "layout-mig: old justify wins")
@@ -9352,15 +9347,9 @@ eq(tgq:_popupButtonOn("readfull"), true,
 
 -- ND-4: the Settings text-layout row is a RADIO GROUP (the tap-cycle
 -- looked inert there: KOReader menu items don't re-render on tap); the
--- reading windows' hamburger keeps the cycle knob
+-- reading windows' hamburger keeps the cycle knob. The menu's side reads
+-- the menu as built (the registry's block, plugin-settings-registry)
 do
-    local msrc4 = io.open(PLUGIN_DIR .. "/main.lua"):read("*a")
-    eq(msrc4:find("sub_item_table = readerLayoutItems()", 1, true) ~= nil,
-        true, "nd4: settings layout row opens a radio submenu")
-    eq(msrc4:find("local function readerLayoutItems", 1, true) ~= nil,
-        true, "nd4: radio builder present")
-    eq(msrc4:find("Tap to cycle", 1, true), nil,
-        "nd4: no tap-cycle wording left in settings")
     local rsrc4 = io.open(PLUGIN_DIR .. "/quran_reader.lua"):read("*a")
     eq(rsrc4:find("M.cycleTextLayout()", 1, true) ~= nil, true,
         "nd4: reading windows keep the cycle knob")
@@ -11317,6 +11306,8 @@ do
         "main.lua", "quran_actions.lua", "quran_ayahpopup.lua",
         "quran_browser.lua", "quran_marks.lua", "quran_qul.lua",
         "quran_reader.lua", "quran_roots.lua", "quran_bands.lua",
+        -- the menu's words (plugin-settings-registry, 2026-12-18)
+        "quran_settings.lua", "quran_menu.lua",
     }
     local tsrcs = {}
     for _i, f in ipairs(tfiles) do
@@ -11349,42 +11340,6 @@ do
     eq(canon.themes.label, "Themes", "r3-terms: theme layer canonical")
     eq(canon.similar.label, "Similar ayahs",
         "r3-terms: similar layer canonical")
-end
-
--- Settings menu reorg (owner 2026-07-21): the flat top-level list is grouped
--- into thematic submenus (sub-groupings) delimited by gray-bar separators.
--- Source-position pin: group parents appear in the intended top-level order,
--- and relocated rows sit INSIDE their group (between its parent and the next).
-do
-    local fh = assert(io.open(PLUGIN_DIR .. "/main.lua", "r"))
-    local msrc = fh:read("*a"); fh:close()
-    -- match the menu-ROW form ('text = _("…")'); some labels also appear as
-    -- dialog titles ('title = _("Quran dictionary order")') earlier in the file
-    local function pos(name) return msrc:find('text = _("' .. name .. '")', 1, true) end
-    -- new sub-grouping submenus exist
-    for _i, g in ipairs({ "Reading windows", "Lookups & popups",
-        "Dictionaries & translations", "Connections & marking", "Book & library" }) do
-        eq(pos(g) ~= nil, true, "menu-reorg: '" .. g .. "' sub-grouping present")
-    end
-    -- top-level order: launchers, then the config groups, then the bars, then book
-    local order = { "Open quick panel", "Open Quran Explorer", "Reading windows",
-        "Lookups & popups", "Dictionaries & translations", "Connections & marking",
-        "Status bar", "Header bar", "Book & library" }
-    local prev = 0
-    for _i, name in ipairs(order) do
-        local p = pos(name)
-        eq(p ~= nil and p > prev, true, "menu-reorg: '" .. name .. "' in top-level order")
-        prev = p or prev
-    end
-    -- relocated children nest under their group (position between parents)
-    eq(pos("Quran dictionary order") > pos("Dictionaries & translations")
-        and pos("Quran dictionary order") < pos("Connections & marking"), true,
-        "menu-reorg: dictionary order nested under Dictionaries & translations")
-    eq(pos("Restore book data after update") > pos("Book & library"), true,
-        "menu-reorg: Restore book data relocated into Book & library")
-    -- the dense bars keep internal separators between their metric groups
-    local sepcount = select(2, msrc:gsub("separator = true", ""))
-    eq(sepcount >= 9, true, "menu-reorg: separators divide the groups (>= 9)")
 end
 
 -- plugin-menu-fixes (2026-12-11): the settings' defaults. KOReader's
@@ -11544,15 +11499,25 @@ do (function()
         st.ayah_longpress_action = "popup"
         eq(QS.read(settings, "ayah_longpress_action"), "popup", "settings: the reader's own value wins")
         clear()
-        -- each default as the code that acts on it read it before
+        -- each default as the code that acts on it read it before; since the
+        -- registry (2026-12-18) the switches' defaults stand here too, each
+        -- as its read takes an absent key (isTrue: false; nilOrTrue and
+        -- "not isFalse": true)
         local pairs_ = {}
         for k, v in pairs(QS.DEFAULTS) do pairs_[#pairs_ + 1] = k .. "=" .. tostring(v) end
         table.sort(pairs_)
-        eq(table.concat(pairs_, " "), "ayah_longpress_action=card header_font_size=13"
+        eq(table.concat(pairs_, " "), "ayah_longpress_action=card grammar_lookup=true header_font_size=13"
             .. " header_juz_display=ordinal_arabic header_page_display=arabic"
-            .. " header_surah_display=arabic_with_surat header_text_gray=5"
-            .. " juz_display=number_arabic reader_paging_mode=auto reader_text_layout=auto"
-            .. " similar_min_score=80 surah_display=auto",
+            .. " header_show_surah=true header_surah_display=arabic_with_surat"
+            .. " header_text_gray=5 juz_display=number_arabic note_popups=true"
+            .. " popup_script_fonts=true quran_marker_override=false quran_marker_tap=off"
+            .. " quran_panel_left_align=true quran_simple_mode=false reader_paging_mode=auto"
+            .. " reader_text_layout=auto show_header_overlay=false show_hizb_in_footer=false"
+            .. " show_hizb_in_header=false show_juz_in_footer=true show_juz_in_header=true"
+            .. " show_manzil_in_footer=false show_manzil_in_header=false"
+            .. " show_page_in_header=false show_rub_in_footer=false show_rub_in_header=false"
+            .. " show_ruku_in_footer=false show_ruku_in_header=false show_surah_in_footer=false"
+            .. " similar_min_score=80 style_guard=true surah_display=auto",
             "settings: the defaults, each as the code that acts on it read it before")
         local ar = {}
         for k in pairs(QS.ARABIC_JUZ) do ar[#ar + 1] = k end
@@ -11745,6 +11710,1115 @@ do (function()
         eq(table.concat(unwritten, ", "), "",
             "settings-menu: each choice of grammar dictionary is written to disk at once")
         clear()
+    end
+end)() end
+
+-- plugin-settings-registry (2026-12-18): every setting of the plugin is
+-- declared once, as a row of quran_settings.lua's registry, and the Quran
+-- menu is built from the rows by quran_menu.lua. The pins of the menu that
+-- read main.lua's text before (the groups' order and nesting, the layout
+-- row's radios, the folder row, the header bar's question, the popup's
+-- switches, the marker rows) read the menu as built here, in a book and in
+-- the file browser; the registry is checked for what its rows need.
+do (function()
+    local QS = require("quran_settings")
+    local QMK = dofile(PLUGIN_DIR .. "/quran_marks.lua")
+    local QMR = dofile(PLUGIN_DIR .. "/quran_marker.lua")
+    -- a reader module of its own: another block may have left a layout set
+    local RD = dofile(PLUGIN_DIR .. "/quran_reader.lua")
+    -- the plugin, standing in: its settings as KOReader's LuaSettings keeps
+    -- them, and a log of what it was asked to do
+    local function newQ(bookless, st)
+        st = st or {}
+        local log = {}
+        return {
+            log = log,
+            settings = {
+                data = st,
+                readSetting = function(_, k, d)
+                    if d ~= nil and st[k] == nil then st[k] = d end
+                    return st[k]
+                end,
+                saveSetting = function(_, k, v)
+                    st[k] = v
+                    log[#log + 1] = "save " .. k .. "=" .. tostring(v)
+                end,
+                delSetting = function(_, k)
+                    st[k] = nil
+                    log[#log + 1] = "del " .. k
+                end,
+                isTrue = function(_, k) return st[k] == true end,
+                isFalse = function(_, k) return st[k] == false end,
+                nilOrTrue = function(_, k) return st[k] == nil or st[k] == true end,
+                flush = function() log[#log + 1] = "flush" end,
+            },
+            ui = bookless and {} or { document = {}, view = {} },
+            _is_quran_book = not bookless,
+            _readerModule = function() return RD end,
+            _marksModule = function() return QMK end,
+            _markerModule = function() return QMR end,
+            _bandsModule = function() return nil end,
+            _actionsModule = function() return nil end,
+            _translationMenuItems = function() return {} end,
+            _booksFolder = function() return st.books_folder end,
+            _shortPath = function(_, p, n)
+                log[#log + 1] = "shortPath " .. n
+                return "\226\128\166" .. p:sub(-n)
+            end,
+            _setupModule = function()
+                return { menuItem = function() return { text = "Setup (standing in)", sub_item_table = {} } end }
+            end,
+            _refreshFooter = function() log[#log + 1] = "footer" end,
+            _askHeaderMargin = function() log[#log + 1] = "ask margin" end,
+            launch = function() log[#log + 1] = "launch" end,
+        }
+    end
+    -- the menu, built by main.lua's own addToMainMenu, with main.lua's
+    -- switch of the hizb feature
+    local hizb_flag = src:match("\nlocal HIZB_FEATURE_ENABLED = (%a+)\n")
+    eq(hizb_flag == "true" or hizb_flag == "false", true, "registry-menu: main.lua's hizb switch is read")
+    local MQ = assert(loadstring("local _ = function(s) return s end\nlocal Quran = {}\n"
+        .. "local HIZB_FEATURE_ENABLED = " .. tostring(hizb_flag == "true") .. "\n"
+        .. extract("function Quran:addToMainMenu(menu_items)", "\nreturn Quran")
+        .. "\nreturn Quran\n"))()
+    local function menuOf(q)
+        local mi = {}
+        local ok, err = pcall(MQ.addToMainMenu, q, mi)
+        return ok and mi.quran or nil, err
+    end
+    local function textOf(it)
+        if it.text ~= nil then return tostring(it.text) end
+        if it.text_func then
+            local ok, v = pcall(it.text_func)
+            return ok and tostring(v) or ("ERROR " .. tostring(v))
+        end
+        return "(no text)"
+    end
+    local function subOf(it)
+        if type(it.sub_item_table) == "table" then return it.sub_item_table end
+        if it.sub_item_table_func then
+            local ok, v = pcall(it.sub_item_table_func)
+            if ok and type(v) == "table" then return v end
+        end
+    end
+    -- every row at every depth, in the menu's order: { path, item }
+    local function rowsOf(top)
+        local rows = {}
+        local function walk(items, path)
+            for _i, it in ipairs(items) do
+                local p = (path == "" and "" or (path .. " > ")) .. textOf(it)
+                rows[#rows + 1] = { path = p, item = it }
+                local sub = subOf(it)
+                if sub then walk(sub, p) end
+            end
+        end
+        walk(top and top.sub_item_table or {}, "")
+        return rows
+    end
+    local function find(rows, path)
+        for _i, r in ipairs(rows) do
+            if r.path == path then return r.item end
+        end
+    end
+
+    local book, berr = menuOf(newQ(false))
+    eq(book ~= nil, true, "registry-menu: the menu builds in a book" .. (book and "" or (": " .. tostring(berr))))
+    local browser, ferr = menuOf(newQ(true))
+    eq(browser ~= nil, true, "registry-menu: the menu builds in the file browser"
+        .. (browser and "" or (": " .. tostring(ferr))))
+    local rows, brows = rowsOf(book), rowsOf(browser)
+    -- the rows of the Quran menu in a book with nothing stored, every
+    -- depth, as main.lua's own menu gave them before the registry
+    -- (86ec11f, 2026-12-18; the translations' rows and Setup's stand in)
+    local BOOK_ROWS = [[
+Quran home
+Open quick panel
+Open Quran Explorer
+Reading windows
+Reading windows > Paging direction: match book
+Reading windows > Paging direction: match book > Match book
+Reading windows > Paging direction: match book > Left to right (forward on the right)
+Reading windows > Paging direction: match book > Right to left (forward on the left)
+Reading windows > Paging direction: match book > Follow content
+Reading windows > Reading text layout: automatic
+Reading windows > Reading text layout: automatic > automatic
+Reading windows > Reading text layout: automatic > right to left
+Reading windows > Reading text layout: automatic > left to right
+Reading windows > Reading text layout: automatic > justified
+Lookups & popups
+Lookups & popups > Ayah long-press opens: ayah card
+Lookups & popups > Ayah long-press opens: ayah card > Ayah card · connections & reading
+Lookups & popups > Ayah long-press opens: ayah card > Resources popup
+Lookups & popups > Ayah long-press opens: ayah card > Preferred tafsir
+Lookups & popups > Ayah long-press opens: ayah card > Ayah page (Explorer)
+Lookups & popups > Ayah long-press opens: ayah card > Translations
+Lookups & popups > Minimal popups
+Lookups & popups > Dictionary windows
+Lookups & popups > Dictionary windows > Tafsir opens in: automatic
+Lookups & popups > Dictionary windows > Tafsir opens in: automatic > Automatic (full screen; popup when Minimal popups is on)
+Lookups & popups > Dictionary windows > Tafsir opens in: automatic > Full screen
+Lookups & popups > Dictionary windows > Tafsir opens in: automatic > Dictionary popup
+Lookups & popups > Dictionary windows > Grammar opens in: popup (locked)
+Lookups & popups > Dictionary windows > I'rab opens in: automatic
+Lookups & popups > Dictionary windows > I'rab opens in: automatic > Automatic (full screen; popup when Minimal popups is on)
+Lookups & popups > Dictionary windows > I'rab opens in: automatic > Full screen
+Lookups & popups > Dictionary windows > I'rab opens in: automatic > Dictionary popup
+Lookups & popups > Dictionary windows > Asbab al-Nuzul opens in: automatic
+Lookups & popups > Dictionary windows > Asbab al-Nuzul opens in: automatic > Automatic (full screen; popup when Minimal popups is on)
+Lookups & popups > Dictionary windows > Asbab al-Nuzul opens in: automatic > Full screen
+Lookups & popups > Dictionary windows > Asbab al-Nuzul opens in: automatic > Dictionary popup
+Lookups & popups > Dictionary windows > Surah overview opens in: automatic
+Lookups & popups > Dictionary windows > Surah overview opens in: automatic > Automatic (full screen; popup when Minimal popups is on)
+Lookups & popups > Dictionary windows > Surah overview opens in: automatic > Full screen
+Lookups & popups > Dictionary windows > Surah overview opens in: automatic > Dictionary popup
+Lookups & popups > Dictionary windows > Popup: Explorer button
+Lookups & popups > Dictionary windows > Popup: Full screen button
+Lookups & popups > Dictionary windows > Popup: Word study buttons
+Lookups & popups > Dictionary windows > Popup: More button (other resource kinds)
+Lookups & popups > Ayah marker tap: off
+Lookups & popups > Ayah marker tap: off > Off (marker taps do nothing)
+Lookups & popups > Ayah marker tap: off > Translation
+Lookups & popups > Ayah marker tap: off > Preferred tafsir
+Lookups & popups > Ayah marker tap: off > Ayah card
+Lookups & popups > Ayah marker tap: off > Override built-in tap popups
+Dictionaries & translations
+Dictionaries & translations > Ayah resources: order & visibility
+Dictionaries & translations > Ayah resources: order & visibility > Tafsir
+Dictionaries & translations > Ayah resources: order & visibility > Grammar
+Dictionaries & translations > Ayah resources: order & visibility > Surah overviews
+Dictionaries & translations > Quran dictionary order
+Dictionaries & translations > Translations
+Dictionaries & translations > Preferred grammar dictionary: auto
+Dictionaries & translations > Preferred grammar dictionary: auto > Auto (fullest installed)
+Dictionaries & translations > Preferred grammar dictionary: auto > Quran Grammar
+Dictionaries & translations > Preferred grammar dictionary: auto > Quran Grammar (Lite)
+Connections & marking
+Connections & marking > In-book marking
+Connections & marking > In-book marking > Repeated phrases (mutashabihat)
+Connections & marking > In-book marking > Themes
+Connections & marking > In-book marking > Similar ayahs
+Connections & marking > In-book marking > Repeated phrases style: underline
+Connections & marking > In-book marking > Repeated phrases style: underline > Gray highlight
+Connections & marking > In-book marking > Repeated phrases style: underline > Underline
+Connections & marking > In-book marking > Repeated phrases style: underline > Margin bar
+Connections & marking > In-book marking > Themes style: margin bar
+Connections & marking > In-book marking > Themes style: margin bar > Gray highlight
+Connections & marking > In-book marking > Themes style: margin bar > Underline
+Connections & marking > In-book marking > Themes style: margin bar > Margin bar
+Connections & marking > In-book marking > Similar ayahs style: underline
+Connections & marking > In-book marking > Similar ayahs style: underline > Gray highlight
+Connections & marking > In-book marking > Similar ayahs style: underline > Underline
+Connections & marking > In-book marking > Similar ayahs style: underline > Margin bar
+Connections & marking > In-book marking > Theme headings in the text
+Connections & marking > Similar ayahs: strong matches
+Connections & marking > Similar ayahs: strong matches > Strong matches only
+Connections & marking > Similar ayahs: strong matches > All matches
+Status bar
+Status bar > Show juz in status bar
+Status bar > Juz format: جزء ٣٠
+Status bar > Juz format: جزء ٣٠ > جزء ١، جزء ٢، ... جزء ٣٠
+Status bar > Juz format: جزء ٣٠ > جزء عم، جزء تبارك، ... جزء آلم
+Status bar > Juz format: جزء ٣٠ > الجزء الأول، الجزء الثاني، ... الجزء الثلاثون
+Status bar > Juz format: جزء ٣٠ > عم، تبارك، ... آلم
+Status bar > Juz format: جزء ٣٠ > Juz 1, Juz 2, ... Juz 30
+Status bar > Juz format: جزء ٣٠ > Juz' 'Amma, Juz' Tabaraka, ... Juz' Alif Lam Mim
+Status bar > Juz format: جزء ٣٠ > 'Amma, Tabaraka, ... Alif Lam Mim
+Status bar > Show manzil
+Status bar > Show hizb
+Status bar > Show hizb quarter (rub' al-hizb)
+Status bar > Show ruku (ع)
+Status bar > Show surah name
+Status bar > Surah format: auto
+Status bar > Surah format: auto > Auto (match juz format)
+Status bar > Surah format: auto > الفاتحة، البقرة، ...
+Status bar > Surah format: auto > سورة الفاتحة، سورة البقرة، ...
+Status bar > Surah format: auto > Al-Fatihah, Al-Baqarah, ...
+Status bar > Surah format: auto > Surat Al-Fatihah, Surat Al-Baqarah, ...
+Header bar
+Header bar > Show header bar
+Header bar > Show juz
+Header bar > Juz format: الجزء الثلاثون
+Header bar > Juz format: الجزء الثلاثون > جزء ١، جزء ٢، ... جزء ٣٠
+Header bar > Juz format: الجزء الثلاثون > جزء عم، جزء تبارك، ... جزء آلم
+Header bar > Juz format: الجزء الثلاثون > الجزء الأول، الجزء الثاني، ... الجزء الثلاثون
+Header bar > Juz format: الجزء الثلاثون > عم، تبارك، ... آلم
+Header bar > Juz format: الجزء الثلاثون > Juz 1, Juz 2, ... Juz 30
+Header bar > Juz format: الجزء الثلاثون > Juz' 'Amma, Juz' Tabaraka, ... Juz' Alif Lam Mim
+Header bar > Juz format: الجزء الثلاثون > 'Amma, Tabaraka, ... Alif Lam Mim
+Header bar > Show manzil
+Header bar > Show hizb
+Header bar > Show hizb quarter (rub' al-hizb)
+Header bar > Show ruku (ع)
+Header bar > Show surah name
+Header bar > Show mushaf page
+Header bar > Page format: ٦٠٤
+Header bar > Page format: ٦٠٤ > ٦٠٤
+Header bar > Page format: ٦٠٤ > ص ٦٠٤
+Header bar > Page format: ٦٠٤ > 604
+Header bar > Page format: ٦٠٤ > p. 604
+Header bar > Surah format: سورة الفاتحة
+Header bar > Surah format: سورة الفاتحة > Auto (match juz format)
+Header bar > Surah format: سورة الفاتحة > الفاتحة، البقرة، ...
+Header bar > Surah format: سورة الفاتحة > سورة الفاتحة، سورة البقرة، ...
+Header bar > Surah format: سورة الفاتحة > Al-Fatihah, Al-Baqarah, ...
+Header bar > Surah format: سورة الفاتحة > Surat Al-Fatihah, Surat Al-Baqarah, ...
+Header bar > Font size: 13
+Header bar > Text gray: 5
+Book & library
+Book & library > Preferred Quran book: not set
+Book & library > Quran books folder: not set
+Book & library > Restore book data after update
+Setup (standing in)
+]]
+
+    -- Settings menu reorg (owner 2026-07-21): the flat top-level list is
+    -- grouped into thematic submenus delimited by gray-bar separators; the
+    -- groups stand in the intended top-level order, and relocated rows sit
+    -- INSIDE their group
+    local top = {}
+    for i, it in ipairs(book and book.sub_item_table or {}) do top[i] = textOf(it) end
+    local function at(name)
+        for i, t in ipairs(top) do
+            if t == name then return i end
+        end
+    end
+    for _i, g in ipairs({ "Reading windows", "Lookups & popups",
+        "Dictionaries & translations", "Connections & marking", "Book & library" }) do
+        eq(at(g) ~= nil, true, "menu-reorg: '" .. g .. "' sub-grouping present")
+    end
+    local order = { "Open quick panel", "Open Quran Explorer", "Reading windows",
+        "Lookups & popups", "Dictionaries & translations", "Connections & marking",
+        "Status bar", "Header bar", "Book & library" }
+    local prev = 0
+    for _i, name in ipairs(order) do
+        local p = at(name)
+        eq(p ~= nil and p > prev, true, "menu-reorg: '" .. name .. "' in top-level order")
+        prev = p or prev
+    end
+    eq(find(rows, "Dictionaries & translations > Quran dictionary order") ~= nil, true,
+        "menu-reorg: dictionary order nested under Dictionaries & translations")
+    eq(find(rows, "Book & library > Restore book data after update") ~= nil, true,
+        "menu-reorg: Restore book data relocated into Book & library")
+    local seps = 0
+    for _i, r in ipairs(rows) do
+        if r.item.separator then seps = seps + 1 end
+    end
+    eq(seps >= 9, true, "menu-reorg: separators divide the groups (>= 9; " .. seps .. ")")
+
+    -- ND-4: the Settings text-layout row is a RADIO GROUP (the tap-cycle
+    -- looked inert there: KOReader menu items don't re-render on tap); the
+    -- reading windows' hamburger keeps the cycle knob
+    local layout = find(rows, "Reading windows > Reading text layout: automatic")
+    local radios = layout and subOf(layout)
+    local all_radio = radios ~= nil and #radios > 0
+    for _i, it in ipairs(radios or {}) do
+        if not it.radio then all_radio = false end
+    end
+    eq(all_radio, true, "nd4: settings layout row opens a radio submenu")
+    eq(QS.row("reader_text_layout").kind, "choice",
+        "nd4: the registry declares the layout row a choice (the menu's radios)")
+    local cyc = {}
+    for _i, r in ipairs(rows) do
+        local h = r.item.help_text
+        if r.path:find("Tap to cycle", 1, true) or (type(h) == "string" and h:find("Tap to cycle", 1, true)) then
+            cyc[#cyc + 1] = r.path
+        end
+    end
+    eq(table.concat(cyc, " | "), "", "nd4: no tap-cycle wording left in settings")
+
+    -- F31 string parity: the popup's switches renamed, their keys frozen
+    -- (M3 precedent: rename strings, never keys)
+    local btn = QS.row("popup_btn")
+    local blabel = {}
+    for _i, m in ipairs(btn and btn.members or {}) do blabel[m.key] = m.label end
+    eq(btn ~= nil and btn.key == "popup_btn_" and blabel.explore == "Explorer button"
+        and find(rows, "Lookups & popups > Dictionary windows > Popup: Explorer button") ~= nil, true,
+        "f31: explore knob relabeled, key unchanged")
+    eq(btn ~= nil and btn.key == "popup_btn_" and blabel.readfull == "Full screen button"
+        and find(rows, "Lookups & popups > Dictionary windows > Popup: Full screen button") ~= nil, true,
+        "f31: readfull knob relabeled, key unchanged")
+    eq(blabel.more ~= nil and blabel.more:find("^More button") ~= nil
+        and find(rows, "Lookups & popups > Dictionary windows > Popup: " .. blabel.more) ~= nil, true,
+        "nd25-pin: More button has its popup-layer knob")
+    local shelves = find(rows, "Dictionaries & translations > Ayah resources: order & visibility")
+    local shelf_rows = {}
+    for _i, it in ipairs(shelves and subOf(shelves) or {}) do shelf_rows[#shelf_rows + 1] = textOf(it) end
+    eq(table.concat(shelf_rows, ", "), "Tafsir, Grammar, Surah overviews",
+        "nd25-pin: Settings per-shelf organizer door")
+    -- ND-26: the marker-tap layer (marker-as-anchor; override = a setting,
+    -- default defer)
+    local tap = QS.row("quran_marker_tap")
+    eq(tap ~= nil and tap.kind == "choice" and find(rows, "Lookups & popups > Ayah marker tap: off") ~= nil, true,
+        "nd26-pin: mode setting key")
+    local ovr = QS.row("quran_marker_override")
+    eq(ovr ~= nil and ovr.kind == "switch" and ovr.default == false, true,
+        "nd26-pin: override setting key (default defer)")
+    eq(find(rows, "Lookups & popups > Ayah marker tap: off > Override built-in tap popups") ~= nil, true,
+        "nd26-pin: override row in Settings")
+    -- a mode the marker module has before the row has a word for it shows
+    -- by its own name; a paging value that is no mode, by the default's
+    -- (both as before the registry)
+    do
+        local mq = newQ(false, { reader_paging_mode = "sideways" })
+        mq._markerModule = function()
+            return { MODES = QMR.MODES, mode = function() return "word" end }
+        end
+        local mtap, mpage
+        for _i, r in ipairs(rowsOf(menuOf(mq))) do
+            if r.path:find("^Lookups & popups > Ayah marker tap: [^>]*$") then mtap = r.path end
+            if r.path:find("^Reading windows > Paging direction: [^>]*$") then mpage = r.path end
+        end
+        eq(tostring(mtap) .. " / " .. tostring(mpage),
+            "Lookups & popups > Ayah marker tap: word / Reading windows > Paging direction: match book",
+            "nd26-pin: a marker mode with no word in the row shows by its name; a paging value that is no mode, by the default's")
+    end
+
+    -- 2026-11-20: the top bar's switch and its font size hand over to the
+    -- Setup module, which asks the reader when the open book's top margin
+    -- is too small for the bar: the menu's switch asks only when it
+    -- switches the bar on, and a new font size asks after it is saved
+    local hq = newQ(false)
+    local hrows = rowsOf(menuOf(hq))
+    local sw = find(hrows, "Header bar > Show header bar")
+    if sw then
+        sw.callback()
+        local on = table.concat(hq.log, ", ")
+        for k in pairs(hq.log) do hq.log[k] = nil end
+        sw.callback()
+        eq(on .. " / " .. table.concat(hq.log, ", "),
+            "save show_header_overlay=true, flush, ask margin / save show_header_overlay=false, flush",
+            "bar-ask: the menu's switch asks when it switches the bar on")
+        eq(hq._header_overlay_enabled, false, "bar-ask: the menu's switch sets the bar the page draws")
+    else
+        eq(sw ~= nil, true, "bar-ask: the menu's switch asks when it switches the bar on (the row)")
+    end
+    for k in pairs(hq.log) do hq.log[k] = nil end
+    hq.settings.data.show_header_overlay = true
+    local fsz = find(rowsOf(menuOf(hq)), "Header bar > Font size: 13")
+    local keep_show, keep_spin = UIM.show, package.loaded["ui/widget/spinwidget"]
+    local shown
+    UIM.show = function(_, w) shown = w end
+    package.loaded["ui/widget/spinwidget"] = { new = function(_, t) return t end }
+    if fsz then
+        fsz.callback({ updateItems = function() hq.log[#hq.log + 1] = "menu rows" end })
+    end
+    UIM.show, package.loaded["ui/widget/spinwidget"] = keep_show, keep_spin
+    eq(shown and shown.value .. " " .. shown.value_min .. "-" .. shown.value_max .. " (" .. shown.default_value .. ") "
+        .. shown.title_text, "13 8-30 (13) Header font size",
+        "bar-ask: the font size opens its spin box at the value the row shows")
+    if shown and shown.callback then shown.callback({ value = 20 }) end
+    eq(table.concat(hq.log, ", "), "save header_font_size=20, flush, menu rows, ask margin",
+        "bar-ask: a new font size asks, after it is saved")
+
+    -- 2026-12-01: the books folder's row shows where the folder is: as much
+    -- of the path's end as the row holds (a row is one line; the last
+    -- folder alone did not say where that folder is), and a long press
+    -- names the whole path
+    local dir = "/a/long/way/down/to/the/folder/of/the/Quran/books"
+    local fq = newQ(false, { books_folder = dir })
+    local folder
+    for _i, r in ipairs(rowsOf(menuOf(fq))) do
+        if r.path:find("^Book & library > Quran books folder: ") then folder = r end
+    end
+    eq(folder and folder.path, "Book & library > Quran books folder: \226\128\166" .. dir:sub(-32),
+        "folder row: the row shows as much of the path as it holds")
+    eq(folder ~= nil and not folder.path:find(": books$") and fq.log[1] == "shortPath 32", true,
+        "folder row: the last folder alone is gone")
+    local fhelp = folder and folder.item.help_text_func and folder.item.help_text_func()
+    eq(type(fhelp) == "string" and fhelp:sub(-#dir - 7), "\n\nNow: " .. dir,
+        "folder row: a long press names the whole path")
+
+    -- the Quran home: the plugin's one way in, the first launcher of the
+    -- Quran menu in a book and in the file browser
+    local hm = newQ(false)
+    local first = menuOf(hm)
+    first = first and first.sub_item_table[1]
+    eq(first and textOf(first) .. " / " .. textOf(browser.sub_item_table[1]), "Quran home / Quran home",
+        "home-way-in: the Quran menu's first launcher")
+    if first and first.callback then first.callback() end
+    eq(hm.log[1], "launch", "home-way-in: the row opens the home")
+
+    -- Setup's row stands last in the Quran menu (Setup makes it), and a
+    -- fault in Setup leaves the row out, never the menu
+    local sq = newQ(false)
+    local last = book and book.sub_item_table[#book.sub_item_table]
+    sq._setupModule = function() return { menuItem = function() error("boom") end } end
+    local faulty, ferr2 = menuOf(sq)
+    local after = faulty and faulty.sub_item_table[#faulty.sub_item_table]
+    eq((last and textOf(last) or "?") .. " / " .. (faulty and #faulty.sub_item_table or tostring(ferr2)) .. " rows, last "
+        .. (after and textOf(after) or "?"),
+        "Setup (standing in) / " .. (book and (#book.sub_item_table - 1) or 0) .. " rows, last Book & library",
+        "guard-wire: the Setup row is added to the Quran menu, and a fault in it cannot take the menu down")
+
+    -- ── the registry: what each row needs ────────────────────────────────
+    local function each(fn)
+        local bad = {}
+        for _i, r in ipairs(QS.ROWS) do
+            local why = fn(r)
+            if why then bad[#bad + 1] = r.id .. ": " .. why end
+        end
+        return table.concat(bad, " | ")
+    end
+    local KINDS = { switch = true, choice = true, number = true, folder = true, book = true,
+        value = true, old = true, group = true, door = true }
+    eq(each(function(r) if not KINDS[r.kind] then return tostring(r.kind) end end), "",
+        "registry: every row has a kind the menu knows")
+    -- a field's name written wrong would be passed over without a word
+    local FIELDS = {}
+    for name in ([[id key kind default lenient label prefix text help choices shorts fallback as_is members
+        member_default scope get set apply refresh enabled at separator separator_after_choices only
+        lazy needs open items item panel owner locked min max title info now pattern]]):gmatch("%S+") do
+        FIELDS[name] = true
+    end
+    local PANEL_FIELDS = { id = true, label = true, help = true, when = true, needs = true }
+    eq(each(function(r)
+        local odd = {}
+        for k in pairs(r) do
+            if not FIELDS[k] then odd[#odd + 1] = tostring(k) end
+        end
+        for k in pairs(r.panel or {}) do
+            if not PANEL_FIELDS[k] then odd[#odd + 1] = "panel." .. tostring(k) end
+        end
+        table.sort(odd)
+        if #odd > 0 then return table.concat(odd, " ") end
+    end), "", "registry: every field of a row is one the registry knows (a misspelt one is no field)")
+    eq(each(function(r) if r.at and not QS.row(r.at) then return r.at end end), "",
+        "registry: every row stands in a row of the registry")
+    eq(each(function(r)
+        for _j, name in ipairs(r.refresh or {}) do
+            if not QS.REFRESH[name] then return name end
+        end
+    end), "", "registry: every refresh a row names is one the registry has")
+    eq(each(function(r)
+        if type(r.enabled) == "table" then
+            for _j, name in ipairs(r.enabled) do
+                local s = QS.row(name)
+                if name ~= "hizb" and not (s and s.kind == "switch") then return name end
+            end
+        end
+    end), "", "registry: a row waits only on switches (and the hizb feature)")
+    eq(each(function(r)
+        if r.at and not (r.label or r.text or r.prefix or r.item) then return "no words" end
+    end), "", "registry: every row of the menu has its words")
+    local reg_keys, twice = {}, {}
+    for _i, r in ipairs(QS.ROWS) do
+        local k = r.key or r.pattern
+        if k then
+            if reg_keys[k] then twice[#twice + 1] = k end
+            reg_keys[k] = r
+        end
+    end
+    eq(table.concat(twice, " "), "", "registry: one row for each key (a family's keys by the part they share)")
+    local off_table = {}
+    for _i, r in ipairs(QS.ROWS) do
+        if r.key and not r.members and QS.DEFAULTS[r.key] ~= r.default then off_table[#off_table + 1] = r.key end
+    end
+    for k in pairs(QS.DEFAULTS) do
+        local r = reg_keys[k]
+        if not r or r.members then off_table[#off_table + 1] = k end
+    end
+    eq(table.concat(off_table, " "), "", "registry: every key has one default, its row's (the defaults' table holds no other)")
+    local dq = newQ(false)
+    eq(each(function(r)
+        if r.kind ~= "choice" then return nil end
+        local choices = QS.choicesOf(dq, r) or {}
+        local members = r.members and (QS.membersOf(dq, r) or {}) or { false }
+        for _j, m in ipairs(members) do
+            local d = QS.defaultOf(r, m or nil)
+            local found = false
+            for _k, c in ipairs(choices) do
+                if c.value == d then found = true end
+            end
+            if not found then return "default " .. tostring(d) .. " is no choice" end
+        end
+    end), "", "registry: a choice's default is one of its choices (the lists of other modules too)")
+
+    -- The plugin's code, scanned: every key it passes to its own settings
+    -- as a literal (a family's by the literal it starts with) has its row,
+    -- and every read of a switch agrees with the row's default: isTrue
+    -- reads an absent key as off, nilOrTrue and "not isFalse" as on. The
+    -- plugin's settings go by five names (self.settings in main.lua,
+    -- quran.settings and q.settings in the modules, and the local names
+    -- settings and s that main.lua, quran_reader.lua and quran_text.lua
+    -- give them); KOReader's own settings and a book's go by others, and
+    -- the delivery layer keeps a file of its own (quran_assets.lua).
+    local function strip(s)
+        s = s:gsub("%-%-%[(=*)%[.-%]%1%]", "")
+        return (s:gsub("%-%-[^\n]*", ""))
+    end
+    local METHODS = { "readSetting", "saveSetting", "delSetting", "isTrue", "isFalse", "nilOrTrue", "nilOrFalse",
+        "has", "hasNot", "flipNilOrTrue", "flipNilOrFalse", "flipTrue", "flipFalse" }
+    local OURS = { ["self.settings"] = true, ["quran.settings"] = true, ["q.settings"] = true,
+        settings = true, s = true }
+    local function settingCalls(text)
+        local found = {}
+        for _i, m in ipairs(METHODS) do
+            for before, recv, key, cat in text:gmatch("([^%w_%.]?)([%w_%.]+):" .. m .. "%(%s*\"([%w_]+)\"(%s*%.?%.?)") do
+                if OURS[recv] and before ~= "." then
+                    found[#found + 1] = { method = m, key = key, family = cat:find("..", 1, true) ~= nil }
+                end
+            end
+        end
+        return found
+    end
+    local probe = table.concat({
+        'if self.settings:isTrue("a_key") then end',
+        '-- self.settings:isTrue("in_a_comment")',
+        '--[[ quran.settings:saveSetting("in_a_long_comment", 1) ]]',
+        'local x = not s:isFalse("b_" .. k)',
+        'local y = G_reader_settings:isTrue("koreader_own")',
+        'local w = self.ui.doc_settings:readSetting("the_books_own")',
+        'local v = ds:readSetting("percent_finished")',
+        'local z = quran.settings:nilOrTrue( "c_key" )',
+        'settings:saveSetting("d_key", 2)',
+    }, "\n")
+    local pr = {}
+    for _i, f in ipairs(settingCalls(strip(probe))) do pr[#pr + 1] = f.method .. " " .. f.key .. (f.family and ".." or "") end
+    table.sort(pr)
+    eq(table.concat(pr, ", "), "isFalse b_.., isTrue a_key, nilOrTrue c_key, saveSetting d_key",
+        "registry-scan: on a known text the scan finds the plugin's four calls, and only those")
+    local function rowOfKey(key, family)
+        local r = reg_keys[key]
+        if r and family == (r.members ~= nil) then return r end
+    end
+    local texts, undeclared_keys, disagree, n_calls = {}, {}, {}, 0
+    local lh = io.popen("ls -1 '" .. PLUGIN_DIR .. "'")
+    for name in (lh and lh:lines() or function() end) do
+        if name:match("%.lua$") then
+            local fh = io.open(PLUGIN_DIR .. "/" .. name, "r")
+            if fh then
+                texts[name] = fh:read("*a")
+                fh:close()
+            end
+        end
+    end
+    if lh then lh:close() end
+    for name, text in pairs(texts) do
+        if name ~= "quran_settings.lua" and name ~= "quran_menu.lua" and name ~= "quran_assets.lua" then
+            for _i, f in ipairs(settingCalls(strip(text))) do
+                n_calls = n_calls + 1
+                local r = rowOfKey(f.key, f.family)
+                local key = f.key .. (f.family and ".." or "")
+                if not r then
+                    undeclared_keys[#undeclared_keys + 1] = name .. ": " .. key
+                elseif f.method == "isTrue" or f.method == "nilOrTrue" or f.method == "isFalse" then
+                    local agrees = r.kind == "switch" and (
+                        (f.method == "isTrue" and r.default == false)
+                        or (f.method == "nilOrTrue" and r.default == true and not r.lenient)
+                        or (f.method == "isFalse" and r.default == true and r.lenient))
+                    if not agrees then disagree[#disagree + 1] = name .. ": " .. f.method .. " " .. key end
+                end
+            end
+        end
+    end
+    table.sort(undeclared_keys)
+    table.sort(disagree)
+    eq(n_calls > 50, true, "registry-scan: the scan sees the plugin's calls of its settings (" .. n_calls .. ")")
+    eq(table.concat(undeclared_keys, " | "), "",
+        "registry-scan: every key the plugin keeps in its settings has its row in the registry")
+    eq(table.concat(disagree, " | "), "",
+        "registry-scan: every read of a switch agrees with its row's default")
+    local unused = {}
+    for _i, r in ipairs(QS.ROWS) do
+        if r.key then
+            local used = false
+            for name, text in pairs(texts) do
+                if name ~= "quran_settings.lua" and text:find('"' .. r.key .. '"', 1, true) then used = true end
+            end
+            if not used then unused[#unused + 1] = r.key end
+        end
+    end
+    eq(table.concat(unused, " "), "", "registry-scan: every key of the registry is one the plugin uses")
+
+    -- ── the menu: its rows in each place, each from a declaration ────────
+    local function listOf(rlist)
+        local l = {}
+        for _i, r in ipairs(rlist) do l[#l + 1] = r.path end
+        return l
+    end
+    local function firstApart(got, want)
+        for i = 1, math.max(#got, #want) do
+            if got[i] ~= want[i] then
+                return "row " .. i .. ": " .. tostring(got[i]) .. " (want " .. tostring(want[i]) .. ")"
+            end
+        end
+    end
+    local want_book = {}
+    for line in BOOK_ROWS:gmatch("[^\n]+") do want_book[#want_book + 1] = line end
+    eq(firstApart(listOf(rows), want_book), nil,
+        "registry-menu: in a book with nothing stored, the menu's rows as before (" .. #rows .. ")")
+    local want_browser = {}
+    for _i, p in ipairs(want_book) do
+        if p ~= "Open quick panel" then want_browser[#want_browser + 1] = p end
+    end
+    eq(firstApart(listOf(brows), want_browser), nil,
+        "registry-menu: in the file browser the same rows, without the quick panel's (" .. #brows .. ")")
+    local QMN = require("quran_menu")
+    local function undeclared(top_item)
+        local bad = {}
+        local function walk(items, path, others)
+            for _i, it in ipairs(items) do
+                local p = path .. " > " .. textOf(it)
+                local m = QMN.made(it)
+                if not m and not others then bad[#bad + 1] = p end
+                local sub = subOf(it)
+                if sub then walk(sub, p, others or (m ~= nil and (m.row.item or m.row.items) ~= nil)) end
+            end
+        end
+        if not (top_item and QMN.made(top_item)) then bad[#bad + 1] = "Quran" end
+        walk(top_item and top_item.sub_item_table or {}, "Quran", false)
+        return table.concat(bad, " | ")
+    end
+    eq(undeclared(book), "",
+        "registry-menu: in a book, every row of the menu comes from a row of the registry")
+    eq(undeclared(browser), "",
+        "registry-menu: in the file browser, every row of the menu comes from a row of the registry")
+
+    -- ── one path for a switch with two doors ─────────────────────────────
+    -- The quick panel's tile and the menu's row call the same change and
+    -- the same refresh: a change at either door shows at the other, and
+    -- both write the same (the gestures of the header bar and of the juz
+    -- in the status bar too)
+    local PH = {
+        close_then = function(fn) return fn end,
+        toggle_then = function(fn) return fn end,
+        chip = function(on, label) return (on and "on: " or "off: ") .. label end,
+        notifyWarn = function() end,
+        describe = function() end,
+        sentences = function(...) return table.concat({ ... }, "\n") end,
+        currentPosition = function() return 2, 255 end,
+    }
+    local function doorQ()
+        local door_q = newQ(false)
+        door_q._bandsModule = function()
+            return {
+                enabled = function(q) return q._bands_on == true end,
+                setEnabled = function(q, on)
+                    q._bands_on = on
+                    q.log[#q.log + 1] = "bands " .. tostring(on)
+                    return true
+                end,
+            }
+        end
+        return door_q
+    end
+    local DOORS = {
+        { "header_bar", "Header bar > Show header bar", "toggleHeader" },
+        { "juz_footer", "Status bar > Show juz in status bar", "toggleJuzFooter" },
+        { "minimal_popups", "Lookups & popups > Minimal popups" },
+        { "theme_headings", "Connections & marking > In-book marking > Theme headings in the text" },
+        { "mark_mutashabihat", "Connections & marking > In-book marking > Repeated phrases (mutashabihat)" },
+        { "mark_themes", "Connections & marking > In-book marking > Themes" },
+        { "mark_similar", "Connections & marking > In-book marking > Similar ayahs" },
+    }
+    local apart, n_doors = {}, 0
+    for _i, d in ipairs(DOORS) do
+        -- the menu's row first: the tile shows it
+        local mq = doorQ()
+        local mrow = find(rowsOf(menuOf(mq)), d[2])
+        local mspec = QA._panelRegistry(mq)[d[1]]
+        if not (mrow and mspec) then
+            apart[#apart + 1] = d[1] .. ": no " .. (mrow and "tile" or "row")
+        else
+            n_doors = n_doors + 1
+            local was = mrow.checked_func() and true or false
+            mrow.callback()
+            local now = mrow.checked_func() and true or false
+            local mtile = mspec.build(mq, {}, PH)
+            local after_menu = mtile and mtile.text
+            -- the tile first: the menu's row shows it
+            local tq = doorQ()
+            local tile_row = find(rowsOf(menuOf(tq)), d[2])
+            local ttile = QA._panelRegistry(tq)[d[1]].build(tq, {}, PH)
+            local tile_was = ttile.text
+            ttile.callback()
+            local after_tile = tile_row.checked_func() and true or false
+            local mlog, tlog = table.concat(mq.log, ", "), table.concat(tq.log, ", ")
+            local function chip(on) return (on and "on: " or "off: ") .. mspec.label end
+            if now == was then apart[#apart + 1] = d[1] .. ": the menu's press changed nothing" end
+            if tile_was ~= chip(was) then apart[#apart + 1] = d[1] .. ": the tile shows " .. tostring(tile_was) .. " before" end
+            if after_menu ~= chip(now) then apart[#apart + 1] = d[1] .. ": the tile after the menu shows " .. tostring(after_menu) end
+            if after_tile ~= now then apart[#apart + 1] = d[1] .. ": the row after the tile shows " .. tostring(after_tile) end
+            if mlog ~= tlog then apart[#apart + 1] = d[1] .. ": the menu did " .. mlog .. "; the tile did " .. tlog end
+            if d[3] then
+                local gest_q = doorQ()
+                QA[d[3]](gest_q)
+                local glog = table.concat(gest_q.log, ", ")
+                if glog ~= mlog then apart[#apart + 1] = d[1] .. ": the gesture did " .. glog .. "; the menu did " .. mlog end
+            end
+        end
+    end
+    eq(n_doors .. " / " .. table.concat(apart, " | "), "7 / ",
+        "registry-panel: each of the seven switch tiles and its menu row take one path (a change at one door shows at the other; both write the same)")
+
+    -- ── what a press does ────────────────────────────────────────────────
+    -- Every row of the menu pressed once, each on a plugin of its own with
+    -- nothing stored, in a book and in the file browser: what the press
+    -- wrote and renewed, what it opened (a spin box with its limits, then
+    -- confirmed two above; the folder chooser, then a folder chosen; a
+    -- message), and what the row shows after it. Before each row's press,
+    -- its marks: a radio, ticked, greyed (or able to grey), a line under
+    -- it, the menu kept open, rows inside (built when opened), and a
+    -- digest of its help. PRESSES is main.lua's own menu's before the
+    -- registry (86ec11f, 2026-12-18): a row that writes, renews or opens
+    -- something else than it did fails here, by its row. A change made on
+    -- purpose takes the record again: HARNESS_PRESS_RECORD=<file> writes
+    -- what the presses did into that file
+    do
+        local UI = require("ui/uimanager")
+        local R_CHUNK = assert(loadfile(PLUGIN_DIR .. "/quran_reader.lua"))
+        local K_CHUNK = assert(loadfile(PLUGIN_DIR .. "/quran_marks.lua"))
+        local M_CHUNK = assert(loadfile(PLUGIN_DIR .. "/quran_marker.lua"))
+        local cur
+        local function note(s) cur.log[#cur.log + 1] = s end
+        -- the plugin with nothing stored, its modules loaded anew (a press
+        -- leaves nothing for the next), and a note of every way out
+        local function pressQ(bookless)
+            local press_q = newQ(bookless)
+            local settings = press_q.settings
+            local rd, mk, mr = R_CHUNK(), K_CHUNK(), M_CHUNK()
+            -- as main.lua's _readerModule wires the reading windows' module
+            rd._save_paging = function(value)
+                settings:saveSetting("reader_paging_mode", value)
+                settings:flush()
+            end
+            rd._save_view = function()
+                settings:saveSetting("reader_text_layout", rd.text_layout)
+                settings:flush()
+            end
+            local marks = setmetatable({
+                invalidate = function(q)
+                    note("marks cache")
+                    return mk.invalidate(q)
+                end,
+            }, { __index = mk })
+            local bands_on = false
+            local actions = {
+                showQuickPanel = function() note("quick panel") end,
+                showBrowser = function() note("explorer") end,
+                -- the grammar shelf empty: no grammar dictionary installed
+                dictShelfSpec = function(_, key)
+                    return { key = key, default = function() return key == "grammar" and {} or { key } end }
+                end,
+                showSurfOrganizer = function(_, spec) note("organizer " .. spec.key) end,
+            }
+            press_q._readerModule = function() return rd end
+            press_q._marksModule = function() return marks end
+            press_q._markerModule = function() return mr end
+            press_q._actionsModule = function() return actions end
+            press_q._bandsModule = function()
+                return {
+                    enabled = function() return bands_on end,
+                    setEnabled = function(_, on)
+                        bands_on = on
+                        note("theme headings " .. tostring(on))
+                        return true
+                    end,
+                }
+            end
+            press_q.showQuranDictOrder = function() note("dictionary order") end
+            press_q._pickPreferredBook = function() note("book picker") end
+            press_q.restoreBookData = function() note("restore book data") end
+            return press_q
+        end
+        local function plainError(e)
+            return (tostring(e):gsub("^[^\n]-:%d+: ", ""))
+        end
+        local function digest(s)
+            local h = 0
+            for i = 1, #s do h = (h * 31 + s:byte(i)) % 4294967296 end
+            return string.format("%08x", h)
+        end
+        local function call(fn, ...)
+            local ok, v = pcall(fn, ...)
+            if ok then return v end
+            return "fails: " .. plainError(v)
+        end
+        local function marksOf(it)
+            local m = {}
+            if it.radio then m[#m + 1] = "radio" end
+            if it.checked_func then m[#m + 1] = call(it.checked_func) and "ticked" or "unticked" end
+            if it.enabled_func then m[#m + 1] = call(it.enabled_func) and "can grey" or "greyed" end
+            if it.separator then m[#m + 1] = "line" end
+            if it.keep_menu_open then m[#m + 1] = "stays open" end
+            if it.sub_item_table then m[#m + 1] = "rows inside" end
+            if it.sub_item_table_func then m[#m + 1] = "rows inside when opened" end
+            if it.hold_callback then m[#m + 1] = "hold" end
+            local help = it.help_text
+            if it.help_text_func then help = call(it.help_text_func) end
+            m[#m + 1] = type(help) == "string" and ("help " .. digest(help)) or "no help"
+            return table.concat(m, ", ")
+        end
+        local function shownOf(it)
+            return {
+                text = it.text_func and tostring(call(it.text_func)),
+                ticked = it.checked_func and (call(it.checked_func) and "ticked" or "unticked"),
+                greyed = it.enabled_func and (call(it.enabled_func) and "can grey" or "greyed"),
+            }
+        end
+        local MENU = {
+            updateItems = function() note("menu rows") end,
+            closeMenu = function() note("menu closed") end,
+        }
+        local keep = {
+            show = UI.show, close = UI.close, setDirty = UI.setDirty, broadcastEvent = UI.broadcastEvent,
+            spin = package.loaded["ui/widget/spinwidget"],
+            chooser = package.loaded["ui/widget/pathchooser"],
+            info = package.loaded["ui/widget/infomessage"],
+            confirm = package.loaded["ui/widget/confirmbox"],
+        }
+        local function standIn(kind)
+            return { new = function(_, t) t._shown_as = kind; return t end }
+        end
+        package.loaded["ui/widget/spinwidget"] = standIn("spin box")
+        package.loaded["ui/widget/pathchooser"] = standIn("folder chooser")
+        package.loaded["ui/widget/infomessage"] = standIn("message")
+        package.loaded["ui/widget/confirmbox"] = standIn("question")
+        UI.show = function(_, w)
+            local kind = type(w) == "table" and w._shown_as or "a window"
+            if kind == "spin box" then
+                note("spin box " .. tostring(w.value) .. " in " .. tostring(w.value_min) .. "-" .. tostring(w.value_max)
+                    .. " (default " .. tostring(w.default_value) .. ") " .. tostring(w.title_text)
+                    .. (w.info_text and (" / " .. digest(w.info_text)) or ""))
+                if w.callback then w.callback({ value = (tonumber(w.value) or 0) + 2 }) end
+            elseif kind == "folder chooser" then
+                note("folder chooser at " .. tostring(w.path))
+                if w.onConfirm then w.onConfirm("/chosen/folder") end
+            elseif kind == "message" then
+                note("message " .. digest(tostring(w.text)))
+            else
+                note("shows " .. kind)
+            end
+        end
+        UI.close = function() note("closes a window") end
+        UI.setDirty = function(_, target, mode)
+            local what = target == nil and "nothing" or target == "all" and "all"
+                or (cur.ui and target == cur.ui.view) and "the page" or type(target)
+            note("redraw " .. what .. " " .. tostring(mode))
+        end
+        UI.broadcastEvent = function(_, ev) note("event " .. tostring(type(ev) == "table" and ev.name or ev)) end
+        local function pressAll(bookless)
+            local lines = {}
+            cur = pressQ(bookless)
+            local all = rowsOf(menuOf(cur))
+            for i, r in ipairs(all) do
+                cur = pressQ(bookless)
+                local here = rowsOf(menuOf(cur))[i]
+                if not here or here.path ~= r.path then
+                    lines[#lines + 1] = r.path .. ": the menu built again shows " .. tostring(here and here.path)
+                else
+                    local it = here.item
+                    local line = r.path .. " [" .. marksOf(it) .. "]"
+                    if it.callback then
+                        local before = shownOf(it)
+                        for k in pairs(cur.log) do cur.log[k] = nil end
+                        local ok, err = pcall(it.callback, MENU)
+                        if not ok then note("fails: " .. plainError(err)) end
+                        local did = #cur.log > 0 and table.concat(cur.log, ", ") or "nothing"
+                        local now = shownOf(it)
+                        local changed = {}
+                        for _j, k in ipairs({ "text", "ticked", "greyed" }) do
+                            if now[k] ~= before[k] then changed[#changed + 1] = tostring(now[k]) end
+                        end
+                        line = line .. " => " .. did
+                            .. (#changed > 0 and (" => then " .. table.concat(changed, ", ")) or "")
+                    end
+                    lines[#lines + 1] = line
+                end
+            end
+            return lines
+        end
+        local okb, book_lines = pcall(pressAll, false)
+        local okf, browser_lines = pcall(pressAll, true)
+        UI.show, UI.close, UI.setDirty, UI.broadcastEvent = keep.show, keep.close, keep.setDirty, keep.broadcastEvent
+        package.loaded["ui/widget/spinwidget"] = keep.spin
+        package.loaded["ui/widget/pathchooser"] = keep.chooser
+        package.loaded["ui/widget/infomessage"] = keep.info
+        package.loaded["ui/widget/confirmbox"] = keep.confirm
+        local got
+        if not (okb and okf) then
+            got = "the presses fail: " .. plainError(okb and browser_lines or book_lines)
+        else
+            -- the file browser's lines where they are not the book's
+            local in_book = {}
+            for _i, l in ipairs(book_lines) do in_book[l] = true end
+            local out = {}
+            for _i, l in ipairs(book_lines) do out[#out + 1] = l end
+            for _i, l in ipairs(browser_lines) do
+                if not in_book[l] then out[#out + 1] = "file browser: " .. l end
+            end
+            got = table.concat(out, "\n") .. "\n"
+        end
+        local record = os.getenv("HARNESS_PRESS_RECORD")
+        if record then
+            local f = assert(io.open(record, "w"))
+            f:write(got)
+            f:close()
+        end
+        local PRESSES = [[
+Quran home [help b80db246] => launch
+Open quick panel [help d16e1701] => quick panel
+Open Quran Explorer [line, help bea210b5] => explorer
+Reading windows [rows inside, help 1228a639]
+Reading windows > Paging direction: match book [rows inside, help 981bfffd]
+Reading windows > Paging direction: match book > Match book [radio, ticked, help b0253a91] => save reader_paging_mode=auto, flush
+Reading windows > Paging direction: match book > Left to right (forward on the right) [radio, unticked, help bf3acd52] => save reader_paging_mode=standard, flush => then ticked
+Reading windows > Paging direction: match book > Right to left (forward on the left) [radio, unticked, help d39a9554] => save reader_paging_mode=inverted, flush => then ticked
+Reading windows > Paging direction: match book > Follow content [radio, unticked, help 83e6ae3a] => save reader_paging_mode=content, flush => then ticked
+Reading windows > Reading text layout: automatic [rows inside, help 92e6bc77]
+Reading windows > Reading text layout: automatic > automatic [radio, ticked, no help] => save reader_text_layout=auto, flush
+Reading windows > Reading text layout: automatic > right to left [radio, unticked, no help] => save reader_text_layout=rtl, flush => then ticked
+Reading windows > Reading text layout: automatic > left to right [radio, unticked, no help] => save reader_text_layout=ltr, flush => then ticked
+Reading windows > Reading text layout: automatic > justified [radio, unticked, no help] => save reader_text_layout=justify, flush => then ticked
+Lookups & popups [rows inside, help 16123447]
+Lookups & popups > Ayah long-press opens: ayah card [rows inside, help 5231b313]
+Lookups & popups > Ayah long-press opens: ayah card > Ayah card · connections & reading [radio, ticked, help d67e56ac] => save ayah_longpress_action=card, flush
+Lookups & popups > Ayah long-press opens: ayah card > Resources popup [radio, unticked, help afd242d4] => save ayah_longpress_action=popup, flush => then ticked
+Lookups & popups > Ayah long-press opens: ayah card > Preferred tafsir [radio, unticked, help 71a6e95d] => save ayah_longpress_action=tafsir, flush => then ticked
+Lookups & popups > Ayah long-press opens: ayah card > Ayah page (Explorer) [radio, unticked, help 352064ea] => save ayah_longpress_action=ayah_page, flush => then ticked
+Lookups & popups > Ayah long-press opens: ayah card > Translations [radio, unticked, help 175ebb33] => save ayah_longpress_action=translation, flush => then ticked
+Lookups & popups > Minimal popups [unticked, help 4a3fa323] => save quran_simple_mode=true, flush => then ticked
+Lookups & popups > Dictionary windows [rows inside, help fe5ec5a0]
+Lookups & popups > Dictionary windows > Tafsir opens in: automatic [rows inside, no help]
+Lookups & popups > Dictionary windows > Tafsir opens in: automatic > Automatic (full screen; popup when Minimal popups is on) [radio, ticked, no help] => save open_target_tafsir=nil, flush
+Lookups & popups > Dictionary windows > Tafsir opens in: automatic > Full screen [radio, unticked, no help] => save open_target_tafsir=reader, flush => then ticked
+Lookups & popups > Dictionary windows > Tafsir opens in: automatic > Dictionary popup [radio, unticked, no help] => save open_target_tafsir=popup, flush => then ticked
+Lookups & popups > Dictionary windows > Grammar opens in: popup (locked) [stays open, help 552c438f] => message 552c438f
+Lookups & popups > Dictionary windows > I'rab opens in: automatic [rows inside, no help]
+Lookups & popups > Dictionary windows > I'rab opens in: automatic > Automatic (full screen; popup when Minimal popups is on) [radio, ticked, no help] => save open_target_irab=nil, flush
+Lookups & popups > Dictionary windows > I'rab opens in: automatic > Full screen [radio, unticked, no help] => save open_target_irab=reader, flush => then ticked
+Lookups & popups > Dictionary windows > I'rab opens in: automatic > Dictionary popup [radio, unticked, no help] => save open_target_irab=popup, flush => then ticked
+Lookups & popups > Dictionary windows > Asbab al-Nuzul opens in: automatic [rows inside, no help]
+Lookups & popups > Dictionary windows > Asbab al-Nuzul opens in: automatic > Automatic (full screen; popup when Minimal popups is on) [radio, ticked, no help] => save open_target_asbab=nil, flush
+Lookups & popups > Dictionary windows > Asbab al-Nuzul opens in: automatic > Full screen [radio, unticked, no help] => save open_target_asbab=reader, flush => then ticked
+Lookups & popups > Dictionary windows > Asbab al-Nuzul opens in: automatic > Dictionary popup [radio, unticked, no help] => save open_target_asbab=popup, flush => then ticked
+Lookups & popups > Dictionary windows > Surah overview opens in: automatic [line, rows inside, no help]
+Lookups & popups > Dictionary windows > Surah overview opens in: automatic > Automatic (full screen; popup when Minimal popups is on) [radio, ticked, no help] => save open_target_overview=nil, flush
+Lookups & popups > Dictionary windows > Surah overview opens in: automatic > Full screen [radio, unticked, no help] => save open_target_overview=reader, flush => then ticked
+Lookups & popups > Dictionary windows > Surah overview opens in: automatic > Dictionary popup [radio, unticked, no help] => save open_target_overview=popup, flush => then ticked
+Lookups & popups > Dictionary windows > Popup: Explorer button [ticked, no help] => save popup_btn_explore=false, flush => then unticked
+Lookups & popups > Dictionary windows > Popup: Full screen button [ticked, no help] => save popup_btn_readfull=false, flush => then unticked
+Lookups & popups > Dictionary windows > Popup: Word study buttons [ticked, no help] => save popup_btn_wordstudy=false, flush => then unticked
+Lookups & popups > Dictionary windows > Popup: More button (other resource kinds) [ticked, no help] => save popup_btn_more=false, flush => then unticked
+Lookups & popups > Ayah marker tap: off [rows inside when opened, help 28189951]
+Lookups & popups > Ayah marker tap: off > Off (marker taps do nothing) [radio, ticked, no help] => save quran_marker_tap=off, flush
+Lookups & popups > Ayah marker tap: off > Translation [radio, unticked, no help] => save quran_marker_tap=translation, flush => then ticked
+Lookups & popups > Ayah marker tap: off > Preferred tafsir [radio, unticked, no help] => save quran_marker_tap=tafsir, flush => then ticked
+Lookups & popups > Ayah marker tap: off > Ayah card [radio, unticked, line, no help] => save quran_marker_tap=card, flush => then ticked
+Lookups & popups > Ayah marker tap: off > Override built-in tap popups [unticked, help f11790d2] => save quran_marker_override=true, flush => then ticked
+Dictionaries & translations [rows inside, help 51ec201d]
+Dictionaries & translations > Ayah resources: order & visibility [rows inside, help e8a3a690]
+Dictionaries & translations > Ayah resources: order & visibility > Tafsir [can grey, no help] => organizer tafsir
+Dictionaries & translations > Ayah resources: order & visibility > Grammar [greyed, no help] => organizer grammar
+Dictionaries & translations > Ayah resources: order & visibility > Surah overviews [can grey, no help] => organizer overview
+Dictionaries & translations > Quran dictionary order [help 5acf3105] => dictionary order
+Dictionaries & translations > Translations [rows inside when opened, help b10bccda]
+Dictionaries & translations > Preferred grammar dictionary: auto [rows inside, help 185711f9]
+Dictionaries & translations > Preferred grammar dictionary: auto > Auto (fullest installed) [radio, ticked, no help] => save preferred_grammar=nil, flush
+Dictionaries & translations > Preferred grammar dictionary: auto > Quran Grammar [radio, unticked, no help] => save preferred_grammar=Quran Grammar, flush => then ticked
+Dictionaries & translations > Preferred grammar dictionary: auto > Quran Grammar (Lite) [radio, unticked, no help] => save preferred_grammar=Quran Grammar (Lite), flush => then ticked
+Connections & marking [line, rows inside, help 9454af53]
+Connections & marking > In-book marking [rows inside, help 8fde6031]
+Connections & marking > In-book marking > Repeated phrases (mutashabihat) [unticked, no help] => save marks_mutashabihat=true, flush, redraw all ui => then ticked
+Connections & marking > In-book marking > Themes [unticked, no help] => save marks_themes=true, flush, redraw all ui => then ticked
+Connections & marking > In-book marking > Similar ayahs [unticked, no help] => save marks_similar=true, flush, redraw all ui => then ticked
+Connections & marking > In-book marking > Repeated phrases style: underline [rows inside, no help]
+Connections & marking > In-book marking > Repeated phrases style: underline > Gray highlight [radio, unticked, no help] => save marks_style_mutashabihat=lighten, flush, redraw all ui => then ticked
+Connections & marking > In-book marking > Repeated phrases style: underline > Underline [radio, ticked, no help] => save marks_style_mutashabihat=underline, flush, redraw all ui
+Connections & marking > In-book marking > Repeated phrases style: underline > Margin bar [radio, unticked, no help] => save marks_style_mutashabihat=gutter, flush, redraw all ui => then ticked
+Connections & marking > In-book marking > Themes style: margin bar [rows inside, no help]
+Connections & marking > In-book marking > Themes style: margin bar > Gray highlight [radio, unticked, no help] => save marks_style_themes=lighten, flush, redraw all ui => then ticked
+Connections & marking > In-book marking > Themes style: margin bar > Underline [radio, unticked, no help] => save marks_style_themes=underline, flush, redraw all ui => then ticked
+Connections & marking > In-book marking > Themes style: margin bar > Margin bar [radio, ticked, no help] => save marks_style_themes=gutter, flush, redraw all ui
+Connections & marking > In-book marking > Similar ayahs style: underline [rows inside, no help]
+Connections & marking > In-book marking > Similar ayahs style: underline > Gray highlight [radio, unticked, no help] => save marks_style_similar=lighten, flush, redraw all ui => then ticked
+Connections & marking > In-book marking > Similar ayahs style: underline > Underline [radio, ticked, no help] => save marks_style_similar=underline, flush, redraw all ui
+Connections & marking > In-book marking > Similar ayahs style: underline > Margin bar [radio, unticked, no help] => save marks_style_similar=gutter, flush, redraw all ui => then ticked
+Connections & marking > In-book marking > Theme headings in the text [unticked, line, help eec2ab5d] => theme headings true => then ticked
+Connections & marking > Similar ayahs: strong matches [rows inside, help 317ce59f]
+Connections & marking > Similar ayahs: strong matches > Strong matches only [radio, ticked, help 0219d1a3] => save similar_min_score=80, flush, marks cache, redraw all ui
+Connections & marking > Similar ayahs: strong matches > All matches [radio, unticked, help dc2e9403] => save similar_min_score=0, flush, marks cache, redraw all ui => then ticked
+Status bar [rows inside, no help]
+Status bar > Show juz in status bar [ticked, help 5aa837fe] => save show_juz_in_footer=false, flush, footer => then unticked
+Status bar > Juz format: جزء ٣٠ [can grey, line, rows inside, help f988b316]
+Status bar > Juz format: جزء ٣٠ > جزء ١، جزء ٢، ... جزء ٣٠ [radio, ticked, no help] => save juz_display=number_arabic, flush, footer
+Status bar > Juz format: جزء ٣٠ > جزء عم، جزء تبارك، ... جزء آلم [radio, unticked, no help] => save juz_display=name_arabic_with_juz, flush, footer => then ticked
+Status bar > Juz format: جزء ٣٠ > الجزء الأول، الجزء الثاني، ... الجزء الثلاثون [radio, unticked, no help] => save juz_display=ordinal_arabic, flush, footer => then ticked
+Status bar > Juz format: جزء ٣٠ > عم، تبارك، ... آلم [radio, unticked, no help] => save juz_display=name_arabic, flush, footer => then ticked
+Status bar > Juz format: جزء ٣٠ > Juz 1, Juz 2, ... Juz 30 [radio, unticked, no help] => save juz_display=number_latin, flush, footer => then ticked
+Status bar > Juz format: جزء ٣٠ > Juz' 'Amma, Juz' Tabaraka, ... Juz' Alif Lam Mim [radio, unticked, no help] => save juz_display=name_latin_with_juz, flush, footer => then ticked
+Status bar > Juz format: جزء ٣٠ > 'Amma, Tabaraka, ... Alif Lam Mim [radio, unticked, no help] => save juz_display=name_latin, flush, footer => then ticked
+Status bar > Show manzil [unticked, help f6f8ef73] => save show_manzil_in_footer=true, flush, footer => then ticked
+Status bar > Show hizb [unticked, can grey, help 751fff18] => save show_hizb_in_footer=true, flush, footer => then ticked
+Status bar > Show hizb quarter (rub' al-hizb) [unticked, greyed, help 1b02ad37] => save show_rub_in_footer=true, flush, footer => then ticked
+Status bar > Show ruku (ع) [unticked, line, help 18e12813] => save show_ruku_in_footer=true, flush, footer => then ticked
+Status bar > Show surah name [unticked, help 9ad18089] => save show_surah_in_footer=true, flush, footer => then ticked
+Status bar > Surah format: auto [greyed, rows inside, help 29f8f179]
+Status bar > Surah format: auto > Auto (match juz format) [radio, ticked, help a065a504] => save surah_display=auto, flush, footer
+Status bar > Surah format: auto > الفاتحة، البقرة، ... [radio, unticked, no help] => save surah_display=arabic, flush, footer => then ticked
+Status bar > Surah format: auto > سورة الفاتحة، سورة البقرة، ... [radio, unticked, no help] => save surah_display=arabic_with_surat, flush, footer => then ticked
+Status bar > Surah format: auto > Al-Fatihah, Al-Baqarah, ... [radio, unticked, no help] => save surah_display=latin, flush, footer => then ticked
+Status bar > Surah format: auto > Surat Al-Fatihah, Surat Al-Baqarah, ... [radio, unticked, no help] => save surah_display=latin_with_surat, flush, footer => then ticked
+Header bar [line, rows inside, no help]
+Header bar > Show header bar [unticked, line, help eeed4067] => save show_header_overlay=true, flush, redraw the page ui, ask margin => then ticked
+Header bar > Show juz [ticked, greyed, help e0765df0] => save show_juz_in_header=false, flush, redraw the page ui => then unticked
+Header bar > Juz format: الجزء الثلاثون [greyed, line, rows inside, help 0a172b68]
+Header bar > Juz format: الجزء الثلاثون > جزء ١، جزء ٢، ... جزء ٣٠ [radio, unticked, no help] => save header_juz_display=number_arabic, flush => then ticked
+Header bar > Juz format: الجزء الثلاثون > جزء عم، جزء تبارك، ... جزء آلم [radio, unticked, no help] => save header_juz_display=name_arabic_with_juz, flush => then ticked
+Header bar > Juz format: الجزء الثلاثون > الجزء الأول، الجزء الثاني، ... الجزء الثلاثون [radio, ticked, no help] => save header_juz_display=ordinal_arabic, flush
+Header bar > Juz format: الجزء الثلاثون > عم، تبارك، ... آلم [radio, unticked, no help] => save header_juz_display=name_arabic, flush => then ticked
+Header bar > Juz format: الجزء الثلاثون > Juz 1, Juz 2, ... Juz 30 [radio, unticked, no help] => save header_juz_display=number_latin, flush => then ticked
+Header bar > Juz format: الجزء الثلاثون > Juz' 'Amma, Juz' Tabaraka, ... Juz' Alif Lam Mim [radio, unticked, no help] => save header_juz_display=name_latin_with_juz, flush => then ticked
+Header bar > Juz format: الجزء الثلاثون > 'Amma, Tabaraka, ... Alif Lam Mim [radio, unticked, no help] => save header_juz_display=name_latin, flush => then ticked
+Header bar > Show manzil [unticked, greyed, help c5e23376] => save show_manzil_in_header=true, flush, redraw all ui => then ticked
+Header bar > Show hizb [unticked, greyed, help 3fc12233] => save show_hizb_in_header=true, flush, redraw all ui => then ticked
+Header bar > Show hizb quarter (rub' al-hizb) [unticked, greyed, help 1b02ad37] => save show_rub_in_header=true, flush, redraw all ui => then ticked
+Header bar > Show ruku (ع) [unticked, greyed, line, help 4d2b5099] => save show_ruku_in_header=true, flush, redraw all ui => then ticked
+Header bar > Show surah name [ticked, greyed, help 9712666a] => save header_show_surah=false, flush, redraw the page ui => then unticked
+Header bar > Show mushaf page [unticked, greyed, help 574254bb] => save show_page_in_header=true, flush, redraw the page ui => then ticked
+Header bar > Page format: ٦٠٤ [greyed, rows inside, help 294e24dc]
+Header bar > Page format: ٦٠٤ > ٦٠٤ [radio, ticked, no help] => save header_page_display=arabic, flush, redraw the page ui
+Header bar > Page format: ٦٠٤ > ص ٦٠٤ [radio, unticked, no help] => save header_page_display=arabic_with_label, flush, redraw the page ui => then ticked
+Header bar > Page format: ٦٠٤ > 604 [radio, unticked, no help] => save header_page_display=latin, flush, redraw the page ui => then ticked
+Header bar > Page format: ٦٠٤ > p. 604 [radio, unticked, no help] => save header_page_display=latin_with_label, flush, redraw the page ui => then ticked
+Header bar > Surah format: سورة الفاتحة [greyed, line, rows inside, help 6020f6b5]
+Header bar > Surah format: سورة الفاتحة > Auto (match juz format) [radio, unticked, help a065a504] => save header_surah_display=auto, flush => then ticked
+Header bar > Surah format: سورة الفاتحة > الفاتحة، البقرة، ... [radio, unticked, no help] => save header_surah_display=arabic, flush => then ticked
+Header bar > Surah format: سورة الفاتحة > سورة الفاتحة، سورة البقرة، ... [radio, ticked, no help] => save header_surah_display=arabic_with_surat, flush
+Header bar > Surah format: سورة الفاتحة > Al-Fatihah, Al-Baqarah, ... [radio, unticked, no help] => save header_surah_display=latin, flush => then ticked
+Header bar > Surah format: سورة الفاتحة > Surat Al-Fatihah, Surat Al-Baqarah, ... [radio, unticked, no help] => save header_surah_display=latin_with_surat, flush => then ticked
+Header bar > Font size: 13 [greyed, stays open, no help] => spin box 13 in 8-30 (default 13) Header font size, save header_font_size=15, flush, redraw the page ui, menu rows, ask margin => then Font size: 15
+Header bar > Text gray: 5 [greyed, stays open, help ac4bc7ec] => spin box 5 in 0-10 (default 5) Header text gray level / 45a69271, save header_text_gray=7, flush, redraw the page ui, menu rows => then Text gray: 7
+Book & library [rows inside, help f4d60394]
+Book & library > Preferred Quran book: not set [stays open, help f7e473db] => book picker
+Book & library > Quran books folder: not set [stays open, help aa5e24fb] => folder chooser at nil, save books_folder=/chosen/folder, flush, menu rows => then Quran books folder: …/chosen/folder
+Book & library > Restore book data after update [help 32ceef5e] => restore book data
+Setup (standing in) [rows inside, no help]
+file browser: Header bar > Show header bar [unticked, line, help eeed4067] => save show_header_overlay=true, flush, redraw nothing ui, ask margin => then ticked
+file browser: Header bar > Show juz [ticked, greyed, help e0765df0] => save show_juz_in_header=false, flush, redraw nothing ui => then unticked
+file browser: Header bar > Show surah name [ticked, greyed, help 9712666a] => save header_show_surah=false, flush, redraw nothing ui => then unticked
+file browser: Header bar > Show mushaf page [unticked, greyed, help 574254bb] => save show_page_in_header=true, flush, redraw nothing ui => then ticked
+file browser: Header bar > Page format: ٦٠٤ > ٦٠٤ [radio, ticked, no help] => save header_page_display=arabic, flush
+file browser: Header bar > Page format: ٦٠٤ > ص ٦٠٤ [radio, unticked, no help] => save header_page_display=arabic_with_label, flush => then ticked
+file browser: Header bar > Page format: ٦٠٤ > 604 [radio, unticked, no help] => save header_page_display=latin, flush => then ticked
+file browser: Header bar > Page format: ٦٠٤ > p. 604 [radio, unticked, no help] => save header_page_display=latin_with_label, flush => then ticked
+file browser: Header bar > Font size: 13 [greyed, stays open, no help] => spin box 13 in 8-30 (default 13) Header font size, save header_font_size=15, flush, redraw nothing ui, menu rows, ask margin => then Font size: 15
+file browser: Header bar > Text gray: 5 [greyed, stays open, help ac4bc7ec] => spin box 5 in 0-10 (default 5) Header text gray level / 45a69271, save header_text_gray=7, flush, redraw nothing ui, menu rows => then Text gray: 7
+]]
+        local function linesOf(s)
+            local t = {}
+            for l in s:gmatch("([^\n]*)\n") do t[#t + 1] = l end
+            return t
+        end
+        local want, have = linesOf(PRESSES), linesOf(got)
+        local differ = {}
+        for i = 1, math.max(#want, #have) do
+            if want[i] ~= have[i] and #differ < 8 then
+                differ[#differ + 1] = "line " .. i .. ": now " .. tostring(have[i]) .. "; was " .. tostring(want[i])
+            end
+        end
+        eq(#have .. " lines" .. (#differ > 0 and (": " .. table.concat(differ, " | ")) or ""), #want .. " lines",
+            "registry-press: each row of the menu, pressed in a book and in the file browser, does what main.lua's menu did")
     end
 end)() end
 
@@ -12152,11 +13226,8 @@ do
         "f31: no Read full button label left")
     eq(msrc:find('text = _("Explorer")', 1, true) ~= nil, true,
         "f31: popup bridge button says Explorer")
-    -- settings knobs renamed, keys frozen
-    eq(msrc:find('{ key = "explore", label = _("Explorer button") }', 1, true)
-        ~= nil, true, "f31: explore knob relabeled, key unchanged")
-    eq(msrc:find('{ key = "readfull", label = _("Full screen button") }', 1, true)
-        ~= nil, true, "f31: readfull knob relabeled, key unchanged")
+    -- settings knobs renamed, keys frozen: read from the registry and the
+    -- menu as built (the registry's block, plugin-settings-registry)
     eq(msrc:find('id = "quran_read_full"', 1, true) ~= nil, true,
         "f31: quran_read_full id unchanged")
     -- Reader: Switch names its action (grammar/asbab views share this
@@ -12200,10 +13271,6 @@ do
         "nd25-pin: in-popup nav derives the kind from the displayed dict")
     eq(msrc:find('id = "quran_more"', 1, true) ~= nil, true,
         "nd25-pin: popup carries the More (cross-kind) button")
-    eq(msrc:find('{ key = "more", label = _("More button', 1, true) ~= nil,
-        true, "nd25-pin: More button has its popup-layer knob")
-    eq(msrc:find('text = _("Ayah resources: order & visibility")', 1, true)
-        ~= nil, true, "nd25-pin: Settings per-shelf organizer door")
     eq(rsrc:find('text = _("Switch grammar")', 1, true) ~= nil, true,
         "nd25-pin: Reader within-kind grammar switch")
     eq(rsrc:find('id = "qr_more"', 1, true) ~= nil, true,
@@ -12323,12 +13390,8 @@ do
     end
     eq(msrc:find("function Quran:_markerModule", 1, true) ~= nil, true,
         "nd26-pin: lazy marker module loader")
-    eq(msrc:find('"quran_marker_tap"', 1, true) ~= nil, true,
-        "nd26-pin: mode setting key")
-    eq(msrc:find('"quran_marker_override"', 1, true) ~= nil, true,
-        "nd26-pin: override setting key (default defer)")
-    eq(msrc:find('text = _("Override built-in tap popups")', 1, true)
-        ~= nil, true, "nd26-pin: override row in Settings")
+    -- the two settings and the override's row: read from the registry and
+    -- the menu as built (the registry's block, plugin-settings-registry)
 end
 
 -- 2026-11-10: book detection refuses paged documents. A contributed
@@ -16021,9 +17084,8 @@ do
         eq(src:sub(stop, stop + 60):find("return", 1, true) ~= nil, true,
             "guard-wire: by returning from the start-up at that point")
     end
-    eq(src:find("pcall(function() return setup and setup.menuItem(self) end)", 1, true) ~= nil
-        and src:find("table.insert(menu_items.quran.sub_item_table, setup_row)", 1, true) ~= nil,
-        true, "guard-wire: the Setup row is added to the Quran menu, and a fault in it cannot take the menu down")
+    -- Setup's row in the Quran menu: pressed in the menu as built (the
+    -- registry's block, plugin-settings-registry)
 end
 
 -- 2026-12-11: Setup asks quran_book.lua whether a book is ours (task
@@ -17481,11 +18543,8 @@ do (function()
     eq(tostring(inst:launch()) .. tostring(inst:onQuranHome()) .. shown, "truetrue2",
         "home-way-in: launch() and the gesture's event open the home")
 
-    local row = src:find('text = _("Quran home")', 1, true)
-    local qp = src:find('text = _("Open quick panel")', 1, true)
-    eq(row ~= nil and qp ~= nil and row < qp, true, "home-way-in: the Quran menu's first launcher")
-    eq(row and src:sub(row, qp):find("callback = function() self:launch() end", 1, true) ~= nil, true,
-        "home-way-in: the row opens the home")
+    -- the Quran menu's row of the home: read in the menu as built (the
+    -- registry's block, plugin-settings-registry)
 
     local closed = {}
     local tdchunk = "local UIManager = ...\nlocal Quran = {}\n"

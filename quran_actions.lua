@@ -925,30 +925,20 @@ function M.openSurahOverview(quran)
     end
 end
 
---- Toggle the header overlay bar (mirrors the menu toggle).
+--- Toggle the header overlay bar: the menu row's own change and refresh
+-- (quran_settings.lua, show_header_overlay): the page is drawn again, and
+-- switched on, a top margin too small for the bar is offered a raise.
 function M.toggleHeader(quran)
-    local on = quran.settings:isTrue("show_header_overlay")
-    quran.settings:saveSetting("show_header_overlay", not on)
-    quran._header_overlay_enabled = not on
-    quran.settings:flush()
-    if quran.ui and quran.ui.view then
-        UIManager:setDirty(quran.ui.view, "ui")
-    end
-    -- switched on: a top margin too small for the bar is offered a raise
-    if not on and quran._askHeaderMargin then
-        quran:_askHeaderMargin()
-    end
+    require("quran_settings").toggle(quran, "show_header_overlay")
 end
 
---- Toggle the juz line in the status-bar footer (mirrors the menu toggle).
+--- Toggle the juz line in the status-bar footer: the menu row's own change
+-- and refresh (quran_settings.lua, show_juz_in_footer). The status-bar
+-- content func is registered for the whole book (see onReaderReady), so
+-- toggling the juz item just flips the setting and repaints the footer:
+-- no register/unregister, no reopen needed.
 function M.toggleJuzFooter(quran)
-    local on = quran.settings:nilOrTrue("show_juz_in_footer")
-    quran.settings:saveSetting("show_juz_in_footer", not on)
-    quran.settings:flush()
-    -- The status-bar content func is registered for the whole book (see
-    -- onReaderReady), so toggling the juz item just flips the setting and
-    -- repaints the footer — no register/unregister, no reopen needed.
-    quran:_refreshFooter()
+    require("quran_settings").toggle(quran, "show_juz_in_footer")
 end
 
 -- ---------------------------------------------------------------------
@@ -1348,54 +1338,22 @@ function M._panelRegistry(quran)
                 end }
         end }
 
-    reg.header_bar = { label = _("Header bar"), available = inBook,
-        build = function(q, _ctx, H)
-            return { text = H.chip(q.settings:isTrue("show_header_overlay"), _("Header bar")),
-                callback = H.toggle_then(function() M.toggleHeader(q) end),
-                hold_callback = function()
-                    -- the first sentence of the menu's "Show header bar"
-                    H.describe(_("Shows surah name (left) and juz info (right) at the top of the page, drawn inside the book's top margin."))
-                end }
-        end }
-
-    reg.juz_footer = { label = _("Juz in footer"), available = inBook,
-        build = function(q, _ctx, H)
-            return { text = H.chip(q.settings:nilOrTrue("show_juz_in_footer"), _("Juz in footer")),
-                callback = H.toggle_then(function() M.toggleJuzFooter(q) end),
-                hold_callback = function()
-                    -- the menu's "Show juz in status bar"
-                    H.describe(H.sentences(_("Shows the current juz in the footer status bar."),
-                        _("Requires 'External content' to be enabled in Status bar settings (top menu → gear icon → Status bar → Status bar items → toggle 'External content').")))
-                end }
-        end }
-
-    reg.minimal_popups = { label = _("Minimal popups"), available = inBook,
-        build = function(q, _ctx, H)
-            return { text = H.chip(q.settings:isTrue("quran_simple_mode"), _("Minimal popups")),
-                callback = H.toggle_then(function()
-                    q.settings:saveSetting("quran_simple_mode",
-                        not q.settings:isTrue("quran_simple_mode"))
-                    q.settings:flush()
-                end),
-                hold_callback = function()
-                    H.describe(H.sentences(_("Minimal popups: ayah resources open in the quick dictionary popup by default instead of full-screen reading windows."),
-                        _("Everything stays reachable.")))
-                end }
-        end }
-
-    reg.theme_headings = { label = _("Theme headings"), available = needsQul,
-        build = function(q, _ctx, H)
-            local bands = q._bandsModule and q:_bandsModule()
-            if not bands then return nil end
-            return { text = H.chip(bands.enabled(q), _("Theme headings")),
-                callback = H.toggle_then(function()
-                    local ok, err = bands.setEnabled(q, not bands.enabled(q))
-                    if not ok and err then H.notifyWarn(err) end
-                end),
-                hold_callback = function()
-                    H.describe(_("Theme headings between ayah groups, Clear-Quran style (re-renders the book when toggled)."))
-                end }
-        end }
+    -- The switches the Quran menu has rows for too (the header bar, the
+    -- juz in the status bar, Minimal popups, the theme headings, the mark
+    -- layers): each tile is made from its row in quran_settings.lua (its
+    -- `panel`), and a tap calls the row's own change and refresh, the one
+    -- the menu's row calls. The tile's words and its hold are the row's
+    -- `panel` words (some say it shorter than the menu does).
+    local QS = require("quran_settings")
+    for _ti, t in ipairs(QS.panelTiles(quran)) do
+        reg[t.id] = { label = t.label, available = t.when == "qul" and needsQul or inBook,
+            build = function(q, _ctx, H)
+                if t.needs and not t.needs(q) then return nil end
+                return { text = H.chip(QS.isOn(q, t.row, t.member), t.label),
+                    callback = H.toggle_then(function() QS.toggle(q, t.row, t.member) end),
+                    hold_callback = function() H.describe(t.help) end }
+            end }
+    end
 
     reg.more_settings = { label = _("More settings…"), available = always,
         build = function(q, _ctx, H)
@@ -1407,27 +1365,6 @@ function M._panelRegistry(quran)
                     H.describe(_("All Quran settings, same menu as the top menu bar entry."))
                 end }
         end }
-
-    -- Mark layers (labels from the marks module; render only with qul).
-    local marks = quran._marksModule and quran:_marksModule()
-    if marks and marks.LAYERS then
-        for _li, l in ipairs(marks.LAYERS) do
-            local key = l.key
-            local label = _("Mark") .. " " .. l.label:lower()
-            reg["mark_" .. key] = { label = label, available = needsQul,
-                build = function(q, _ctx, H)
-                    return { text = H.chip(marks.enabled(q, key), label),
-                        callback = H.toggle_then(function()
-                            marks.setEnabled(q, key, not marks.enabled(q, key))
-                        end),
-                        hold_callback = function()
-                            -- the menu's "In-book marking"
-                            H.describe(H.sentences(_("Mark ayahs on the page by connection layer: repeated phrases (mutashabihat), themes, similar ayahs."),
-                                _("View-only: nothing is saved into your annotations.")))
-                        end }
-                end }
-        end
-    end
 
     return reg
 end
