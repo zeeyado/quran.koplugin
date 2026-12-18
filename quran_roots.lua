@@ -32,52 +32,28 @@ M.SCHEMA_VERSION = "1"
 -- Pure helpers (unit-tested in dev/check_plugin_helpers.lua)
 -- ---------------------------------------------------------------------
 
--- Word-dict entries carry "root: \u{200E}ع-ذ-ب" (build_dictionary.py,
--- format_root dashes + LRM). Returns the bare unspaced root ("عذب") the
--- extract's root.arabic column uses, or nil.
+-- What a word-dictionary entry says of its word (its root, its place) is
+-- read in quran_dict.lua, the one file that knows an entry's form. These
+-- three names stay for their callers.
+
+-- The entry's root, bare and unspaced ("عذب"), as the extract's
+-- root.arabic column uses it, or nil.
 function M.parseRootFromDefinition(def)
-    if not def then return end
-    local seg = def:match("root:%s*([^<\n]+)")
-    if not seg then return end
-    seg = seg:gsub("\226\128\142", "")     -- strip LRM
-    seg = seg:match("^%s*(%S+)")           -- first token (stops at " · ")
-    if not seg then return end
-    seg = seg:gsub("%-", "")
-    if seg == "" then return end
-    return seg
+    return require("quran_dict").root(def)
 end
 
--- Word-dict entries open with "<!-- ref:S:A:W -->" (build_dictionary.py
--- instance refs; multi-instance entries comma-join, the first ref is the
--- entry's identity). Returns the morphology spine word_id
--- (s*1e6 + a*1e3 + w) of the first ref, or nil.
+-- The morphology spine word_id (s*1e6 + a*1e3 + w) of the first place the
+-- entry names, or nil.
 function M.parseRefWordId(def)
-    if not def then return end
-    local s, a, w = def:match("<!%-%- ref:(%d+):(%d+):(%d+)")
-    if not s then return end
-    return tonumber(s) * 1000000 + tonumber(a) * 1000 + tonumber(w)
+    return require("quran_dict").wordId(def)
 end
 
 -- Locus-aware ref pick (owner 2026-07-27, "This word doesn't always
--- match the form looked up"): multi-instance entries comma-join refs in
--- mushaf order, so the FIRST ref can be a different locus than the
--- tapped word — wrong per-locus i'rab in Word grammar, possibly wrong
--- Lane sense on the root landing. When the tap's ayah is known (the
--- position-filter detection), prefer the ref inside it; without one the
--- first ref stays the entry's identity, exactly parseRefWordId.
+-- match the form looked up"): the place the entry names inside the tapped
+-- ayah, when that ayah is known (the position-filter detection); without
+-- one, or with none there, the first place, exactly parseRefWordId.
 function M.parseRefWordIdNear(def, surah, ayah)
-    if not def then return end
-    local refs = def:match("<!%-%- ref:([%d:,]+)")
-    if not refs then return end
-    local first
-    for s, a, w in refs:gmatch("(%d+):(%d+):(%d+)") do
-        local id = tonumber(s) * 1000000 + tonumber(a) * 1000 + tonumber(w)
-        first = first or id
-        if surah and tonumber(s) == surah and tonumber(a) == ayah then
-            return id
-        end
-    end
-    return first
+    return require("quran_dict").wordIdNear(def, surah, ayah)
 end
 
 -- Display convention: dashes between radicals (matches the dict popup).

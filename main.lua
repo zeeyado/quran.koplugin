@@ -1040,31 +1040,11 @@ end
 
 --- The results of a lookup that keep one occurrence of a Quran word (ref:
 -- surah, ayah, word, its place in the plugin's own window): those whose
--- <!-- ref:S:A:W --> comments name that word, else those that name its
--- ayah, else all of them. Fewer than two results stay as they are.
+-- entries name that word, else those that name its ayah, else all of them.
+-- Fewer than two results stay as they are. How an entry names a place is
+-- quran_dict.lua's (keepWord).
 local function resultsForWordRef(results, ref)
-    if type(results) ~= "table" or #results < 2 or type(ref) ~= "table" then
-        return results
-    end
-    local word = string.format("%s:%s:%s", tostring(ref.surah), tostring(ref.ayah), tostring(ref.word))
-    local prefix = string.format("%s:%s:", tostring(ref.surah), tostring(ref.ayah))
-    local same_word, same_ayah = {}, {}
-    for _, result in ipairs(results) do
-        local hit_word, hit_ayah = false, false
-        if type(result.definition) == "string" then
-            for refs in result.definition:gmatch("<!%-%- ref:(.-) %-%->") do
-                for one in refs:gmatch("[^,%s]+") do
-                    if one == word then hit_word = true end
-                    if one:sub(1, #prefix) == prefix then hit_ayah = true end
-                end
-            end
-        end
-        if hit_word then same_word[#same_word + 1] = result end
-        if hit_ayah then same_ayah[#same_ayah + 1] = result end
-    end
-    if #same_word > 0 then return same_word end
-    if #same_ayah > 0 then return same_ayah end
-    return results
+    return require("quran_dict").keepWord(results, ref)
 end
 
 -- ⑤C popup chrome eligibility: a Quran BOOK, or NO book at all (the
@@ -1522,12 +1502,16 @@ end
 -- different locus, which showed the WRONG word's i'rab in Word grammar
 -- and could mis-target the root landing's "This word" sense.
 function Quran:_popupWordInfo(popup)
-    local roots = self:_rootsModule()
-    if not roots then return end
+    -- as before the entry's readers moved: nothing where the root
+    -- explorer's file does not load (the word buttons stay away)
+    if not self:_rootsModule() then return end
+    -- what an entry says of its word is read in quran_dict.lua: the root
+    -- from its hidden comment, else from its visible line
+    local QDict = require("quran_dict")
     local det = self._last_word_ayah
     local function parse(def)
-        local root = roots.parseRootFromDefinition(def)
-        local word_id = roots.parseRefWordIdNear(def,
+        local root = QDict.root(def)
+        local word_id = QDict.wordIdNear(def,
             det and det.surah, det and det.ayah)
         return root, word_id
     end
@@ -3191,10 +3175,10 @@ end
 
 --- Filter word-lookup results down to the instance at the pressed position.
 -- Consumes the XPointers stashed by onWordSelection, detects the pressed
--- word's surah:ayah, and keeps only results whose embedded
--- <!-- ref:S:A:W --> comment matches that ayah (instance-mode word
--- dictionaries). The detected ayah is also stashed (_last_word_ayah) for
--- the word-study buttons' locus-true ref pick — single-result lookups
+-- word's surah:ayah, and keeps only the results whose entries name a place
+-- in that ayah (the word dictionary's entries; how an entry names a place
+-- is quran_dict.lua's). The detected ayah is also stashed (_last_word_ayah)
+-- for the word-study buttons' locus-true ref pick — single-result lookups
 -- included. Returns results unchanged when detection fails or nothing
 -- matches. Runs inside the showDict patch, before the popup is built, so it
 -- works on all KOReader versions.
@@ -3207,7 +3191,7 @@ function Quran:_filterWordResultsByPosition(results)
     local word_pos1 = held and self._stashed_word_pos1 or nil
     self._stashed_word_pos0 = nil
     self._stashed_word_pos1 = nil
-    -- Tap locus for the word-study buttons' ref pick (parseRefWordIdNear):
+    -- Tap locus for the word-study buttons' ref pick (_popupWordInfo):
     -- reset on EVERY lookup so a previous tap's ayah never leaks into the
     -- next popup, set below only when this lookup's detection succeeds.
     self._last_word_ayah = nil
@@ -3215,17 +3199,11 @@ function Quran:_filterWordResultsByPosition(results)
     if not (word_pos0 and word_pos1) then
         return results
     end
-    -- Only instance-mode word-dict entries carry refs; skip the xpointer
-    -- detection for ordinary dictionary results.
-    local has_ref = false
-    for _, result in ipairs(results) do
-        if result.definition
-                and result.definition:find("<!-- ref:", 1, true) then
-            has_ref = true
-            break
-        end
-    end
-    if not has_ref then
+    -- taken here, inside the method: it is also run cut out of this file
+    local QDict = require("quran_dict")
+    -- Only a word's entries name places; skip the xpointer detection for
+    -- ordinary dictionary results.
+    if not QDict.anyPlace(results) then
         return results
     end
     local det_surah, det_ayah = self:_detectAyahFromXPointer(word_pos0, word_pos1)
@@ -3233,32 +3211,13 @@ function Quran:_filterWordResultsByPosition(results)
         return results
     end
     self._last_word_ayah = { surah = det_surah, ayah = det_ayah }
-    if #results < 2 then
-        return results
+    local kept, named = QDict.keepAyah(results, det_surah, det_ayah)
+    if named then
+        -- on every held word: the debug log (named 0: all results kept)
+        logger.dbg("quran.koplugin: word filter:", #results, "results,", named,
+            "name ayah", det_surah, det_ayah)
     end
-    logger.info("QURAN: instance match:", #results, "results")
-    local ref_prefix = det_surah .. ":" .. det_ayah .. ":"
-    -- Keep only results whose ref matches this ayah
-    local filtered = {}
-    for _, result in ipairs(results) do
-        if result.definition then
-            local refs = result.definition:match("<!%-%- ref:(.-) %-%->")
-            if refs then
-                for ref in refs:gmatch("[^,]+") do
-                    if ref:sub(1, #ref_prefix) == ref_prefix then
-                        table.insert(filtered, result)
-                        break
-                    end
-                end
-            end
-        end
-    end
-    if #filtered > 0 then
-        logger.info("QURAN: filtered", #results, "->", #filtered, "results")
-        return filtered
-    end
-    logger.info("QURAN: no ref matched prefix", ref_prefix)
-    return results
+    return kept
 end
 
 --- A Quran word held in the plugin's own window (quran_window.lua, through
@@ -3462,83 +3421,41 @@ end
 
 -- ---------------------------------------------------------------------
 -- Content-first resource enumeration (design D-R2-2): an ayah-keyed
--- dictionary's entries become browsable ITEMS by parsing its StarDict
+-- dictionary's entries become browsable ITEMS by reading its StarDict
 -- .idx directly — no data-format change, works on every installed dict.
 -- Grouped tafsirs/asbab index one key PER COVERED AYAH, all pointing at
 -- the same entry: keys sharing (offset, size) collapse into one item
--- carrying the covered range. Our builder always writes 32-bit offsets
--- (no idxoffsetbits=64), which is all this parser handles.
+-- carrying the covered range. What an index, its keys and the .ifo file
+-- beside it look like is quran_dict.lua's: the readers are there, and
+-- the names below stay for their callers.
 -- ---------------------------------------------------------------------
 
---- Parse a StarDict .idx blob: (word\0, 32-bit BE offset, 32-bit BE
--- size) records. Returns an array of { word, offset, size }.
+--- The records of a StarDict .idx file's content: { word, offset, size }.
 local function parseStarDictIdx(data)
-    local entries = {}
-    local pos, len = 1, #data
-    while pos <= len do
-        local z = data:find("\0", pos, true)
-        if not z or z + 8 > len then break end
-        local b1, b2, b3, b4, c1, c2, c3, c4 = data:byte(z + 1, z + 8)
-        entries[#entries + 1] = {
-            word = data:sub(pos, z - 1),
-            offset = ((b1 * 256 + b2) * 256 + b3) * 256 + b4,
-            size = ((c1 * 256 + c2) * 256 + c3) * 256 + c4,
-        }
-        pos = z + 9
-    end
-    return entries
+    return require("quran_dict").parseIdx(data)
 end
 
 --- Classify one idx key of an ayah-keyed dict. Returns surah, ayah —
 -- ayah nil for bare surah-name keys (the overview dict) — or nil for
--- foreign keys. Handles "Al-Baqarah 255", legacy "002:255", "Al-Baqarah".
+-- foreign keys.
 local function ayahKeyInfo(key)
-    local s3, a3 = key:match("^(%d%d%d):(%d%d%d)$")
-    if s3 then return tonumber(s3), tonumber(a3) end
-    local name, a = key:match("^(.-)%s+(%d+)$")
-    if name and SURAH_NAME_TO_NUM[name] then
-        return SURAH_NAME_TO_NUM[name], tonumber(a)
-    end
-    if SURAH_NAME_TO_NUM[key] then return SURAH_NAME_TO_NUM[key], nil end
+    return require("quran_dict").ayahKeyInfo(key, SURAH_NAME_TO_NUM)
 end
 
---- Group parsed idx entries into browsable items. Same-entry keys
--- (shared surah + offset + size — synonym keys and per-covered-ayah
--- group keys) collapse; the item carries the covered range. Returns
+--- Group parsed idx entries into browsable items: the keys that name
+-- one entry collapse, and the item carries the covered range. Returns
 --   items    { { surah, a1, a2 }, ... }  mushaf-ordered (a1/a2 nil for
 --            bare surah-name keys)
 --   by_surah { [surah] = item count }
 local function groupAyahKeys(entries)
-    local groups, items, by_surah = {}, {}, {}
-    for _i, e in ipairs(entries) do
-        local s, a = ayahKeyInfo(e.word)
-        if s then
-            local gk = s .. ":" .. e.offset .. ":" .. e.size
-            local g = groups[gk]
-            if not g then
-                g = { surah = s, a1 = a, a2 = a }
-                groups[gk] = g
-                items[#items + 1] = g
-                by_surah[s] = (by_surah[s] or 0) + 1
-            elseif a then
-                if not g.a1 or a < g.a1 then g.a1 = a end
-                if not g.a2 or a > g.a2 then g.a2 = a end
-            end
-        end
-    end
-    table.sort(items, function(x, y)
-        if x.surah ~= y.surah then return x.surah < y.surah end
-        return (x.a1 or 0) < (y.a1 or 0)
-    end)
-    return items, by_surah
+    return require("quran_dict").groupAyahKeys(entries, ayahKeyInfo)
 end
 
---- Resolve an enabled dictionary bookname to its .idx path: scan the
--- dict data dir(s) for .ifo files and read their bookname line (the
--- name↔file mapping only lives inside the .ifo). Cached per session.
+--- Resolve an enabled dictionary bookname to its .idx path: the dict
+-- data dir(s) are searched for .ifo files (the name↔file mapping only
+-- lives inside the .ifo). Cached per session.
 function Quran:_dictIdxPath(bookname)
     if not self._dict_idx_paths then
-        local map = {}
         local dirs = {}
         local dictionary = self.ui and self.ui.dictionary
         if dictionary and dictionary.data_dir then
@@ -3550,36 +3467,7 @@ function Quran:_dictIdxPath(bookname)
                 table.insert(dirs, DataStorage:getDataDir() .. "/data/dict")
             end
         end
-        local lfs_ok, lfs = pcall(require, "libs/libkoreader-lfs")
-        if lfs_ok then
-            local function scan(dir, depth)
-                if depth > 4
-                    or lfs.attributes(dir, "mode") ~= "directory" then
-                    return
-                end
-                for entry in lfs.dir(dir) do
-                    if entry ~= "." and entry ~= ".." then
-                        local path = dir .. "/" .. entry
-                        if lfs.attributes(path, "mode") == "directory" then
-                            scan(path, depth + 1)
-                        elseif entry:match("%.ifo$") then
-                            local f = io.open(path, "r")
-                            if f then
-                                local content = f:read("*all")
-                                f:close()
-                                local name = content
-                                    and content:match("\nbookname=(.-)\r?\n")
-                                if name then
-                                    map[name] = path:gsub("%.ifo$", ".idx")
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-            for _i, d in ipairs(dirs) do pcall(scan, d, 0) end
-        end
-        self._dict_idx_paths = map
+        self._dict_idx_paths = require("quran_dict").idxPaths(dirs)
     end
     return self._dict_idx_paths[bookname]
 end
@@ -3590,15 +3478,7 @@ end
 function Quran:_dictIfoInfo(bookname)
     local idx = self:_dictIdxPath(bookname)
     if not idx then return {} end
-    local f = io.open(idx:gsub("%.idx$", ".ifo"), "r")
-    if not f then return {} end
-    local content = f:read("*all")
-    f:close()
-    if not content then return {} end
-    return {
-        wordcount = tonumber(content:match("\nwordcount=(%d+)")),
-        description = content:match("\ndescription=(.-)\r?\n"),
-    }
+    return require("quran_dict").ifoInfo(idx)
 end
 
 --- Enumerate an ayah-keyed dictionary as browsable items (cached).
@@ -3610,11 +3490,8 @@ function Quran:_dictAyahItems(bookname)
     if cached then return cached.items, cached.by_surah end
     local idx = self:_dictIdxPath(bookname)
     if not idx then return end
-    local f = io.open(idx, "rb")
-    if not f then return end
-    local data = f:read("*all")
-    f:close()
-    if not data or #data == 0 then return end
+    local data = require("quran_dict").readIdx(idx)
+    if not data then return end
     local items, by_surah = groupAyahKeys(parseStarDictIdx(data))
     self._dict_items_cache[bookname] = { items = items, by_surah = by_surah }
     return items, by_surah

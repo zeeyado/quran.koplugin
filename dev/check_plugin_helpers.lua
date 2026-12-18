@@ -1491,7 +1491,8 @@ do
     -- round 10 (owner 2026-07-27): the word-study ref pick is
     -- locus-true. The position filter stashes the detected tap ayah
     -- (reset every lookup, cleared on book close), and _popupWordInfo
-    -- rides parseRefWordIdNear with it — a multi-instance entry's
+    -- rides wordIdNear (quran_dict.lua, where the readers of an entry
+    -- are since 2026-12-18) with it — a multi-instance entry's
     -- first ref is only the fallback, never the silent identity.
     local main10 = io.open(PLUGIN_DIR .. "/main.lua"):read("*a")
     local fw = main10:match(
@@ -1503,7 +1504,7 @@ do
         ~= nil, true, "locus: detection success stashes the tap ayah")
     local pwi = main10:match("function Quran:_popupWordInfo.-\nend")
     eq(pwi ~= nil, true, "locus: _popupWordInfo sliced")
-    eq(pwi:find("parseRefWordIdNear", 1, true) ~= nil, true,
+    eq(pwi:find("QDict.wordIdNear(def,", 1, true) ~= nil, true,
         "locus: ref pick rides the locus-aware parser")
     local ocd = main10:match("function Quran:onCloseDocument.-\nend")
     eq(ocd and ocd:find("_last_word_ayah", 1, true) ~= nil, true,
@@ -5031,6 +5032,371 @@ do
     eq(at_rows[1].arabic, "a", "totals: nil map is a no-op")
 end
 end
+
+-- quran_dict.lua (2026-12-18): what an entry of the word dictionary says of
+-- its word is read in ONE file: the place, the root (from the hidden root
+-- comment; from the visible line where an entry has none), the choice among
+-- several entries by place. The patterns of the readers from before the
+-- root comment are copied here as they stood. They run over entries with
+-- the comment, made-up ones and every entry of the word dictionary: a
+-- plugin from before the comment must read such an entry exactly as it
+-- reads the same entry without it.
+--   QURAN_HARNESS_DICT=dir   the folder of the word dictionary these checks
+--                            read (default: the book repository's
+--                            output/stardict), to run them on another build
+do (function()
+    local QD = require("quran_dict")
+    local LRM = "\226\128\142"
+    local KEY = "<!-- " .. QD.ROOT_KEY .. ":"
+
+    local PRIOR = {}
+    -- quran_roots.lua until this module (parseRootFromDefinition): the one
+    -- reader of the visible root line there has been
+    function PRIOR.root(def)
+        local seg = def:match("root:%s*([^<\n]+)")
+        if not seg then return end
+        seg = seg:gsub("\226\128\142", "")
+        seg = seg:match("^%s*(%S+)")
+        if not seg then return end
+        seg = seg:gsub("%-", "")
+        if seg == "" then return end
+        return seg
+    end
+    -- quran_roots.lua (parseRefWordId)
+    function PRIOR.first(def)
+        local s, a, w = def:match("<!%-%- ref:(%d+):(%d+):(%d+)")
+        if not s then return end
+        return tonumber(s) * 1000000 + tonumber(a) * 1000 + tonumber(w)
+    end
+    -- quran_roots.lua (parseRefWordIdNear)
+    function PRIOR.near(def, surah, ayah)
+        local refs = def:match("<!%-%- ref:([%d:,]+)")
+        if not refs then return end
+        local first
+        for s, a, w in refs:gmatch("(%d+):(%d+):(%d+)") do
+            local id = tonumber(s) * 1000000 + tonumber(a) * 1000 + tonumber(w)
+            first = first or id
+            if surah and tonumber(s) == surah and tonumber(a) == ayah then
+                return id
+            end
+        end
+        return first
+    end
+    -- main.lua's position filter, and the same lines in the packaged plugin
+    -- 1.10: whether an entry names a place in an ayah
+    function PRIOR.in_ayah(def, surah, ayah)
+        local prefix = surah .. ":" .. ayah .. ":"
+        local refs = def:match("<!%-%- ref:(.-) %-%->")
+        if refs then
+            for ref in refs:gmatch("[^,]+") do
+                if ref:sub(1, #prefix) == prefix then return true end
+            end
+        end
+        return false
+    end
+    -- main.lua's resultsForWordRef: whether an entry names a word
+    function PRIOR.is_word(def, surah, ayah, word)
+        local key = string.format("%s:%s:%s", tostring(surah), tostring(ayah), tostring(word))
+        for refs in def:gmatch("<!%-%- ref:(.-) %-%->") do
+            for one in refs:gmatch("[^,%s]+") do
+                if one == key then return true end
+            end
+        end
+        return false
+    end
+    -- main.lua's position filter: whether an entry is a word's
+    function PRIOR.has_place(def) return def:find("<!-- ref:", 1, true) ~= nil end
+    -- main.lua's text mode drops an entry's comments by this line (the
+    -- packaged plugin 1.10 has the same one)
+    function PRIOR.text(html) return (html:gsub("<!%-%-.-%-%->\n?", "")) end
+    -- KOReader's plain-text maker (util.htmlToPlainText) ends a tag at the
+    -- first ">"
+    function PRIOR.plain(html) return (html:gsub("<[^>]*>", "")) end
+    -- the readers of a tafsir entry's range comment (main.lua, quran_reader.lua)
+    function PRIOR.range(def)
+        return def:match("^%s*<!%-%- range:[^>]*%-%->")
+            or def:match("<!%-%- range:(%d+):(%d+)%-(%d+) %-%->")
+    end
+
+    -- THE KEY
+    eq(QD.ROOT_KEY, "radicals", "entry: the root comment's key")
+    eq(KEY:find("root:", 1, true), nil,
+        "entry: the key does not hold the label of the visible line (an older reader would take the comment for the root)")
+    eq(KEY:find("ref:", 1, true) == nil and KEY:find("range:", 1, true) == nil, true,
+        "entry: nor the key of a place or of a range")
+
+    -- MADE-UP ENTRIES
+    local ROOT = "\216\185\216\176\216\168"                 -- the letters ayn, dhal, ba
+    local DASHED = "\216\185-\216\176-\216\168"
+    local OTHER = "\217\131-\216\170-\216\168"              -- kaf, ta, ba: another root
+    local OTHER_BARE = "\217\131\216\170\216\168"
+    local PLACES = "<!-- ref:2:7:11,3:4:9 -->"
+    local body = "punishment<br/>noun \194\183 lemma: " .. LRM .. "x \194\183 root: " .. LRM .. DASHED
+        .. '<br/><span style="color:#555">' .. LRM .. DASHED .. LRM .. " (\195\151373)</span>"
+    local old_entry = PLACES .. body
+    local new_entry = PLACES .. KEY .. ROOT .. " -->" .. body
+
+    eq(QD.root(old_entry), ROOT, "entry: no root comment: the root from the visible line, as before")
+    eq(QD.root(new_entry), ROOT, "entry: the root from the root comment")
+    -- which of the two is read: an entry whose visible line says another root
+    local two = PLACES .. KEY .. ROOT .. " -->x \194\183 root: " .. LRM .. OTHER .. "<br/>"
+    eq(QD.root(two), ROOT, "entry: comment and visible line disagree: the comment is read")
+    eq(PRIOR.root(two), OTHER_BARE, "entry: (a reader from before takes the visible line of that entry)")
+    -- a dictionary in another language: its label is another word
+    local de = PLACES .. "Strafe<br/>Wurzel: " .. LRM .. DASHED .. "<br/>"
+    eq(QD.root(de), nil, "entry: a translated label and no comment: no root, and no error")
+    eq(QD.wordId(de), 2007011, "entry: (its place is read all the same)")
+    eq(QD.root(PLACES .. KEY .. ROOT .. " -->Strafe<br/>Wurzel: " .. LRM .. DASHED .. "<br/>"), ROOT,
+        "entry: a translated label with the comment: the root from the comment")
+    -- an entry without a place (a lemma's, a root's) has the visible line alone
+    eq(QD.root("<i>Root</i><br/>root: " .. LRM .. DASHED .. "<br/>"), ROOT, "entry: a root's own entry: the visible line")
+    eq(QD.hasPlace("<i>Root</i><br/>root: " .. LRM .. DASHED), false, "entry: and it is no word's entry")
+    eq(QD.root("<p>no root here</p>"), nil, "entry: no comment and no line: nil")
+    eq(QD.root(nil), nil, "entry: no entry: nil")
+    eq(QD.root(5), nil, "entry: not a text: nil")
+    -- a comment that does not keep the rules is not read: the visible line is
+    eq(QD.root(PLACES .. KEY .. " -->x root: " .. LRM .. OTHER), OTHER_BARE,
+        "entry: an empty root comment: the visible line")
+    eq(QD.root(PLACES .. KEY .. "abc -->x root: " .. LRM .. OTHER), OTHER_BARE,
+        "entry: a root comment in other letters than Arabic: the visible line")
+    eq(QD.root(PLACES .. KEY .. ROOT .. "-->x root: " .. LRM .. OTHER), OTHER_BARE,
+        "entry: a root comment that does not end as one: the visible line")
+    eq(QD.root(PLACES .. KEY .. ROOT .. " \216\168 -->x"), nil,
+        "entry: two words in a root comment, and no visible line: nil")
+    eq(QD.root(PLACES .. KEY .. LRM .. DASHED .. " -->x"), ROOT,
+        "entry: dashes or a direction mark between the comment's letters are dropped")
+    eq(QD.root(PLACES .. KEY .. "\216\185\226\128\143\216\176\216\156\216\168 -->x"), ROOT,
+        "entry: a right-to-left mark or an Arabic letter mark between the comment's letters is dropped")
+    -- the comment is read only in a word's entry, one with a place comment
+    eq(QD.root(KEY .. OTHER_BARE .. " -->x root: " .. LRM .. DASHED), ROOT,
+        "entry: a root comment without a place comment is not read: the visible line")
+    eq(QD.root(KEY .. ROOT .. " -->x"), nil,
+        "entry: a root comment without a place comment, and no visible line: nil")
+    eq(QD.root("<p>notice</p>" .. new_entry), ROOT, "entry: a notice put before the entry does not hide its root")
+
+    -- THE PLACE
+    eq(QD.hasPlace(new_entry), true, "entry: a word's entry has a place comment")
+    eq(QD.hasPlace(body), false, "entry: an entry without one")
+    eq(QD.hasPlace(nil), false, "entry: no entry has none")
+    eq(QD.wordId(new_entry), 2007011, "entry: the first place as the word data key it")
+    eq(QD.wordId("no place"), nil, "entry: no place: nil")
+    eq(QD.wordId(7), nil, "entry: not a text: no place")
+    eq(QD.wordIdNear(new_entry, 3, 4), 3004009, "entry: several places: the one in the held ayah")
+    eq(QD.wordIdNear(new_entry, 9, 9), 2007011, "entry: none in the held ayah: the first")
+    eq(QD.wordIdNear(new_entry, nil, nil), 2007011, "entry: no held ayah: the first")
+    eq(QD.wordIdNear("<p>notice</p>" .. new_entry, 3, 4), 3004009, "entry: a notice before the entry does not hide its places")
+    eq(QD.namesAyah(new_entry, 2, 7), true, "entry: names a place in its first ayah")
+    eq(QD.namesAyah(new_entry, 3, 4), true, "entry: and in its second")
+    eq(QD.namesAyah(new_entry, 2, 70), false, "entry: ayah 70 is not ayah 7")
+    eq(QD.namesAyah("<!-- ref:12:7:3,2:70:1 -->x", 2, 7), false, "entry: nor is surah 12's ayah 7 surah 2's")
+    eq(QD.namesAyah("<!-- ref:12:7:3,2:70:1 -->x", 12, 7), true, "entry: (surah 12's ayah 7 is named)")
+    eq(QD.namesAyah("no place", 2, 7), false, "entry: no place names no ayah")
+    eq(QD.namesAyah(nil, 2, 7), false, "entry: no entry names no ayah")
+    eq(QD.namesWord(new_entry, 2, 7, 11), true, "entry: names its word")
+    eq(QD.namesWord(new_entry, 3, 4, 9), true, "entry: names its last word")
+    eq(QD.namesWord(new_entry, 2, 7, 1), false, "entry: word 1 is not word 11")
+    eq(QD.namesWord(new_entry, 2, 7, 111), false, "entry: nor is word 111")
+    eq(QD.namesWord("no place", 2, 7, 11), false, "entry: no place names no word")
+
+    -- THE CHOICE AMONG SEVERAL ENTRIES
+    local rA = { definition = "<!-- ref:2:255:7,3:2:5 -->" .. KEY .. ROOT .. " -->A" }
+    local rB = { definition = "<!-- ref:2:255:3 -->B" }
+    local rC = { definition = "<!-- ref:1:1:1 -->" .. KEY .. ROOT .. " -->C" }
+    local rD = { definition = "another dictionary's entry" }
+    local rN = {}                                            -- a result without a text
+    local function names(list)
+        local t = {}
+        for _i, r in ipairs(list) do
+            t[#t + 1] = r == rA and "A" or r == rB and "B" or r == rC and "C" or r == rD and "D" or r == rN and "N" or "?"
+        end
+        return table.concat(t)
+    end
+    eq(QD.anyPlace({ rD, rN }), false, "choice: no word's entry among the results")
+    eq(QD.anyPlace({ rD, rN, rC }), true, "choice: one word's entry among them")
+    eq(QD.anyPlace({}), false, "choice: no results, no place")
+    local kept, named = QD.keepAyah({ rA, rB, rC, rD, rN }, 2, 255)
+    eq(names(kept) .. tostring(named), "AB2", "choice: the entries that name a place in the held ayah, and how many")
+    kept, named = QD.keepAyah({ rA, rB, rC, rD }, 3, 2)
+    eq(names(kept) .. tostring(named), "A1", "choice: an entry is found by its second place too")
+    kept, named = QD.keepAyah({ rA, rB, rC, rD }, 9, 9)
+    eq(names(kept) .. tostring(named), "ABCD0", "choice: no entry names the ayah: all of them")
+    kept, named = QD.keepAyah({ rC }, 9, 9)
+    eq(names(kept) .. tostring(named), "Cnil", "choice: one result stays as it is")
+    eq(QD.keepAyah(nil, 1, 1), nil, "choice: no results stay no results")
+    eq(names(QD.keepWord({ rA, rB, rC, rD, rN }, { surah = 3, ayah = 2, word = 5 })), "A",
+        "choice: the entry that names the held word")
+    eq(names(QD.keepWord({ rA, rB, rC }, { surah = 2, ayah = 255, word = 9 })), "AB",
+        "choice: none names the word: the entries of its ayah")
+    eq(names(QD.keepWord({ rA, rB, rC }, { surah = 9, ayah = 9, word = 9 })), "ABC",
+        "choice: none names its ayah: all of them")
+    eq(names(QD.keepWord({ rB }, { surah = 9, ayah = 9, word = 9 })), "B", "choice: one result stays as it is")
+    eq(names(QD.keepWord({ rA, rB }, nil)), "AB", "choice: no held word: all of them")
+
+    -- A READER FROM BEFORE, OVER AN ENTRY WITH THE ROOT COMMENT
+    eq(PRIOR.root(new_entry), PRIOR.root(old_entry), "older reader: the root of an entry with the comment, as without it")
+    eq(PRIOR.root(new_entry), ROOT, "older reader: (and it is the root)")
+    eq(PRIOR.first(new_entry), PRIOR.first(old_entry), "older reader: the first place, as without the comment")
+    eq(PRIOR.first(new_entry), 2007011, "older reader: (and it is the place)")
+    eq(PRIOR.near(new_entry, 3, 4), 3004009, "older reader: the place in the held ayah")
+    eq(PRIOR.in_ayah(new_entry, 3, 4) and not PRIOR.in_ayah(new_entry, 4, 9), true,
+        "older reader: the position filter finds the entry by its last place, and by no other")
+    eq(PRIOR.is_word(new_entry, 3, 4, 9) and not PRIOR.is_word(new_entry, 3, 4, 90), true,
+        "older reader: the choice by word finds the last place whole")
+    eq(PRIOR.has_place(new_entry), true, "older reader: the entry is a word's")
+    eq(PRIOR.text(new_entry), PRIOR.text(old_entry), "older reader: the text mode's line leaves the same text")
+    eq(PRIOR.text(new_entry), body, "older reader: (the entry's body alone)")
+    eq(PRIOR.plain(new_entry), PRIOR.plain(old_entry), "older reader: KOReader's plain text is the same text")
+    eq(PRIOR.plain(new_entry):find(QD.ROOT_KEY, 1, true), nil, "older reader: (with nothing of the comment in it)")
+    eq(PRIOR.range(new_entry), nil, "older reader: a word's entry has no range")
+
+    -- THE PLUGIN'S TEXT MODE, the function itself, cut out by its name
+    local cut = src:match("local function htmlToText%(html%).-\nend")
+    eq(cut ~= nil, true, "text mode: the function is cut out of main.lua")
+    local toText = assert(loadstring("local PTF_HEADER, PTF_BOLD_START, PTF_BOLD_END = '\\1', '\\2', '\\3'\n"
+        .. (cut or "local function htmlToText() end") .. "\nreturn htmlToText\n"))()
+    local shown = toText(new_entry)
+    eq(shown, toText(old_entry), "text mode: an entry with the root comment shows the text it shows without it")
+    eq(shown:find("<!", 1, true) == nil and shown:find(QD.ROOT_KEY, 1, true) == nil
+        and shown:find("ref:", 1, true) == nil, true, "text mode: nothing of either comment is shown")
+    eq(shown:sub(1, 10), "punishment", "text mode: the entry starts with its own first word")
+
+    -- EVERY ENTRY OF THE WORD DICTIONARY, in both forms: as the dictionary
+    -- has it, and with the root comment put in (a dictionary without it) or
+    -- taken out (a dictionary with it)
+    local dir = os.getenv("QURAN_HARNESS_DICT") or (DATA_ROOT .. "/output/stardict")
+    local idx_blob = QD.readIdx(dir .. "/quran_qpc_en.idx")
+    local pipe = idx_blob and io.popen("gzip -dc '" .. dir .. "/quran_qpc_en.dict.dz' 2>/dev/null", "r")
+    local dict = pipe and pipe:read("*a")
+    if pipe then pipe:close() end
+    if not (idx_blob and dict and #dict > 0) then
+        -- a folder named on purpose that holds no dictionary is the
+        -- caller's mistake, not a repository that is not there
+        if os.getenv("QURAN_HARNESS_DICT") then
+            return harness.fail("entry: every entry of the word dictionary: QURAN_HARNESS_DICT names a folder"
+                .. " without quran_qpc_en.idx and .dict.dz (or there is no gzip)")
+        end
+        harness.skip("entry: every entry of the word dictionary (no quran_qpc_en.idx and .dict.dz in "
+            .. (os.getenv("QURAN_HARNESS_DICT") and "QURAN_HARNESS_DICT" or "the book repository's output/stardict")
+            .. ", or no gzip)")
+        return
+    end
+    local n = { entries = 0, words = 0, rooted = 0, with_comment = 0, tails = 0 }
+    local bad = { size = 0, comment_alone = 0, comment_place = 0, comment_root = 0, module_root = 0,
+        module_first = 0, module_near = 0, module_ayah = 0, module_word = 0, module_tail = 0, old_root = 0, old_first = 0,
+        old_near = 0, old_ayah = 0, old_word = 0, old_text = 0, old_plain = 0, old_range = 0, text_mode = 0 }
+    local seen, named_root, named_near = {}, nil, nil
+    for _i, rec in ipairs(QD.parseIdx(idx_blob)) do
+        local at = rec.offset .. ":" .. rec.size
+        if not seen[at] then
+            seen[at] = true
+            n.entries = n.entries + 1
+            local def = dict:sub(rec.offset + 1, rec.offset + rec.size)
+            if #def ~= rec.size then bad.size = bad.size + 1 end
+            local key_at = def:find(KEY, 1, true)
+            local has_comment = key_at ~= nil
+            -- (taken out up to its end, whatever it holds: a comment that
+            -- breaks its rules is still a comment to take out)
+            local without = has_comment and def:gsub("<!%-%- " .. QD.ROOT_KEY .. ":.- %-%->", "", 1) or def
+            local place = without:match("^<!%-%- ref:[%d:,]+ %-%->")
+            local visible = PRIOR.root(without)
+            local with = def
+            if has_comment then
+                n.with_comment = n.with_comment + 1
+                -- the comment's own rules: after a place comment, directly;
+                -- the root the visible line says
+                if not place then
+                    bad.comment_alone = bad.comment_alone + 1
+                elseif def:sub(#place + 1, #place + #KEY) ~= KEY or def:find(KEY, key_at + 1, true) then
+                    bad.comment_place = bad.comment_place + 1
+                end
+                if def:match("<!%-%- " .. QD.ROOT_KEY .. ":([^%s>]+) %-%->") ~= visible then
+                    bad.comment_root = bad.comment_root + 1
+                end
+            elseif place and visible then
+                with = place .. KEY .. visible .. " -->" .. without:sub(#place + 1)
+            end
+            if place then
+                n.words = n.words + 1
+                if visible then n.rooted = n.rooted + 1 end
+            end
+            -- the entry's last place, and a place it does not name
+            local ls, la, lw
+            for s, a, w in (place or ""):gmatch("(%d+):(%d+):(%d+)") do ls, la, lw = tonumber(s), tonumber(a), tonumber(w) end
+            -- the module, on the entry with the comment (where it has a
+            -- root and a place): what the readers before gave without it
+            if QD.root(with) ~= visible then bad.module_root = bad.module_root + 1 end
+            if QD.root(without) ~= visible then bad.module_root = bad.module_root + 1 end
+            if QD.wordId(with) ~= PRIOR.first(without) then bad.module_first = bad.module_first + 1 end
+            if QD.wordIdNear(with, ls, la) ~= PRIOR.near(without, ls, la) then bad.module_near = bad.module_near + 1 end
+            if QD.hasPlace(with) ~= (place ~= nil) then bad.module_first = bad.module_first + 1 end
+            if ls then
+                if QD.namesAyah(with, ls, la) ~= PRIOR.in_ayah(without, ls, la)
+                        or QD.namesAyah(with, ls, la + 1000) ~= PRIOR.in_ayah(without, ls, la + 1000) then
+                    bad.module_ayah = bad.module_ayah + 1
+                end
+                if QD.namesWord(with, ls, la, lw) ~= PRIOR.is_word(without, ls, la, lw)
+                        or QD.namesWord(with, ls, la, lw + 1000) ~= PRIOR.is_word(without, ls, la, lw + 1000) then
+                    bad.module_word = bad.module_word + 1
+                end
+                -- the place whose surah number is the last digit of this
+                -- one's (surah 12's place taken for surah 2's): named only
+                -- where the entry lists it too
+                local tail = ls % 10
+                if tail > 0 and tail ~= ls then
+                    n.tails = n.tails + 1
+                    if QD.namesAyah(with, tail, la) ~= PRIOR.in_ayah(without, tail, la)
+                            or QD.namesWord(with, tail, la, lw) ~= PRIOR.is_word(without, tail, la, lw) then
+                        bad.module_tail = bad.module_tail + 1
+                    end
+                end
+                if not named_root and QD.namesWord(with, 1, 1, 1) then named_root = QD.root(with) end
+                if not named_near and QD.namesWord(with, 2, 255, 7) then named_near = QD.wordIdNear(with, 3, 2) end
+            end
+            -- the readers before, on the entry with the comment: what they
+            -- give without it
+            if with ~= without and ls then
+                if PRIOR.root(with) ~= visible then bad.old_root = bad.old_root + 1 end
+                if PRIOR.first(with) ~= PRIOR.first(without) then bad.old_first = bad.old_first + 1 end
+                if PRIOR.near(with, ls, la) ~= PRIOR.near(without, ls, la) then bad.old_near = bad.old_near + 1 end
+                if PRIOR.in_ayah(with, ls, la) ~= true or PRIOR.in_ayah(with, ls, la + 1000) then bad.old_ayah = bad.old_ayah + 1 end
+                if PRIOR.is_word(with, ls, la, lw) ~= true or PRIOR.is_word(with, ls, la, lw + 1000) then bad.old_word = bad.old_word + 1 end
+                if PRIOR.text(with) ~= PRIOR.text(without) then bad.old_text = bad.old_text + 1 end
+                if PRIOR.plain(with) ~= PRIOR.plain(without) then bad.old_plain = bad.old_plain + 1 end
+                if PRIOR.range(with) ~= nil then bad.old_range = bad.old_range + 1 end
+                if toText(with) ~= toText(without) then bad.text_mode = bad.text_mode + 1 end
+            end
+        end
+    end
+    -- the meter is not at zero: the entries were read, and the kinds found
+    eq(n.entries > 30000 and n.words > 30000 and n.rooted > 20000, true,
+        "dictionary: its entries were read (" .. n.entries .. " entries, " .. n.words .. " of words, "
+        .. n.rooted .. " of them with a root)")
+    eq(bad.size, 0, "dictionary: every entry is whole")
+    eq(named_root, "\216\179\217\133\217\136", "dictionary: the first word of the Quran has its root (the letters sin, mim, waw)")
+    eq(named_near, 3002007, "dictionary: an entry for two places gives the place in the held ayah")
+    eq(n.with_comment == 0 or n.with_comment == n.rooted, true,
+        "dictionary: no entry has the root comment, or every word's entry with a root has it ("
+        .. n.with_comment .. " of " .. n.rooted .. ")")
+    eq(bad.comment_alone, 0, "dictionary: a root comment stands only in a word's entry")
+    eq(bad.comment_place, 0, "dictionary: directly after the place comment, and once")
+    eq(bad.comment_root, 0, "dictionary: with the root the visible line says, bare")
+    eq(bad.module_root, 0, "dictionary: the module reads every entry's root as the reader before did, with the comment and without")
+    eq(bad.module_first, 0, "dictionary: and every entry's first place")
+    eq(bad.module_near, 0, "dictionary: and the place in a held ayah")
+    eq(bad.module_ayah, 0, "dictionary: and whether an entry names an ayah")
+    eq(bad.module_word, 0, "dictionary: and whether it names a word")
+    eq(n.tails > 10000 and bad.module_tail, 0,
+        "dictionary: and never a place of surah 12 for one of surah 2 (" .. n.tails .. " entries tried)")
+    eq(bad.old_root, 0, "dictionary, older reader: the root of every entry with the comment is the root without it")
+    eq(bad.old_first, 0, "dictionary, older reader: the first place too")
+    eq(bad.old_near, 0, "dictionary, older reader: the place in a held ayah too")
+    eq(bad.old_ayah, 0, "dictionary, older reader: the position filter finds every entry by its last place")
+    eq(bad.old_word, 0, "dictionary, older reader: the choice by word finds every entry's last place")
+    eq(bad.old_text, 0, "dictionary, older reader: the text mode's line leaves the same text")
+    eq(bad.old_plain, 0, "dictionary, older reader: KOReader's plain text is the same text")
+    eq(bad.old_range, 0, "dictionary, older reader: no word's entry is taken for a tafsir's")
+    eq(bad.text_mode, 0, "dictionary: the plugin's text mode shows every entry as it shows it without the comment")
+end)() end
 
 -- ND-20: the browser word-study LANDING page — the popup's three inline
 -- buttons deep-link THROUGH it (pushed beneath their targets), so ←
@@ -16021,6 +16387,35 @@ do
         if keep[k] == nil then package.loaded[k] = nil end
     end
 end
+
+-- 2026-12-18: the root comment of a word's entry holds Arabic letters, and
+-- the popup's fonts wrap the runs of Arabic letters of an entry in spans. A
+-- span inside the comment would end it at the span's ">" and show the rest
+-- as text: the comments of the copy that is drawn stay as they are.
+do (function()
+    local fh = assert(io.open(PLUGIN_DIR .. "/quran_popupfont.lua", "r"))
+    local psrc = fh:read("*a"); fh:close()
+    local a = psrc:find("-- [popup-font]", 1, true)
+    local b = psrc:find("-- [/popup-font]", 1, true)
+    local PF = assert(loadstring(psrc:sub(a, b - 1) .. "\nreturn { SCRIPTS = SCRIPTS }\n"))()
+    local PM = dofile(PLUGIN_DIR .. "/quran_popupfont.lua")
+    local QD = require("quran_dict")
+    local fonts = { dir = "/ko/fonts", scripts = PF.SCRIPTS, has_bold = {} }
+    local quran = { _is_quran_book = true, settings = { isFalse = function() return false end } }
+    local ROOT = "\216\185\216\176\216\168"
+    local head = "<!-- ref:2:7:11,3:4:9 --><!-- " .. QD.ROOT_KEY .. ":" .. ROOT .. " -->"
+    local def = head .. "punishment<br/>root: \226\128\142\216\185-\216\176-\216\168<br/>"
+    local res = { is_html = true, definition = def }
+    local popup = { is_html = true, definition = def, results = { res }, dict_index = 1 }
+    local drawn = PM.prepareDict(popup, def, nil, nil, quran, fonts)
+    eq(type(drawn) == "string" and drawn:find('<span class="qpf-ar">', 1, true) ~= nil, true,
+        "dict-font: an entry with the root comment: its visible Arabic gets the span")
+    eq(type(drawn) == "string" and drawn:sub(1, #head), head,
+        "dict-font: and both comments are passed on as they are, with no span inside")
+    eq(QD.root(drawn), ROOT, "dict-font: the root reads from the drawn copy as from the result")
+    eq(QD.wordId(drawn), 2007011, "dict-font: and so does the place")
+    eq(rawequal(res.definition, def), true, "dict-font: the result keeps its own text")
+end)() end
 
 -- plugin-home: what the Quran home shows (quran_home_data.lua), its pure
 -- part. A kept place names its book, its riwayah and its numbering, and is
