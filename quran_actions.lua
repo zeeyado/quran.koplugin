@@ -185,13 +185,13 @@ local function findByPage(doc, surah, count, pageno, prefix)
     end
     local p1 = anchorPage(1)
     if not p1 then
-        logger.info("quran.koplugin: findAyah page-path: no anchors")
+        logger.dbg("quran.koplugin: findAyah page-path: no anchors")
         return nil  -- anchorless (pre-v0.11) book
     end
     for a = 1, count do
         local page = anchorPage(a)
         if page and page >= pageno then
-            logger.info("quran.koplugin: findAyah page-path hit", a,
+            logger.dbg("quran.koplugin: findAyah page-path hit", a,
                 "page", page, "cur", pageno, "p1", p1)
             return a
         end
@@ -200,7 +200,7 @@ local function findByPage(doc, surah, count, pageno, prefix)
     -- surah's last ayah; on-device it also fires spuriously (DEFERRED
     -- detection bug, owner 2026-07-11) — so default to ayah 1 (nil), the
     -- less-wrong end, rather than claiming the last ayah.
-    logger.info("quran.koplugin: findAyah page-path exhausted; cur", pageno,
+    logger.dbg("quran.koplugin: findAyah page-path exhausted; cur", pageno,
         "p1", p1, "plast", anchorPage(count))
     return nil
 end
@@ -253,7 +253,7 @@ function M.findAyahForPage(quran, pageno)
                         hs, ha = html:match('class="ayah%-ref">(%d+):(%d+)<')
                     end
                     if hs then
-                        logger.info("quran.koplugin: findAyah containment",
+                        logger.dbg("quran.koplugin: findAyah containment",
                             hs, ha)
                         return tonumber(hs), tonumber(ha)
                     end
@@ -266,7 +266,7 @@ function M.findAyahForPage(quran, pageno)
             -- before a; nil = invalid xpointer (then fall back to pages).
             local c1 = doc:compareXPointers(anchorXP(surah, 1, prefix), cur)
             local clast = doc:compareXPointers(anchorXP(surah, count, prefix), cur)
-            logger.info("quran.koplugin: findAyah dom-path surah", surah,
+            logger.dbg("quran.koplugin: findAyah dom-path surah", surah,
                 "count", count, "prefix", tostring(prefix),
                 "c1", tostring(c1), "clast", tostring(clast),
                 "cur", tostring(cur))
@@ -369,13 +369,13 @@ function M.resolveAnchorRef(quran, surah, ayah)
             page = try(ref)
             if page then
                 quran._frag_offset = off
-                logger.info("quran.koplugin: anchor", id, "resolved page",
+                logger.dbg("quran.koplugin: anchor", id, "resolved page",
                     page, "frag offset", off)
                 return ref, page
             end
         end
     end
-    logger.info("quran.koplugin: anchor", id, "unresolved (no offset matched)")
+    logger.dbg("quran.koplugin: anchor", id, "unresolved (no offset matched)")
     return nil
 end
 

@@ -4283,6 +4283,735 @@ do (function()
         "taps: the landing after opening a book from outside pushes nothing")
 end)() end
 
+-- plugin-core-guards (2026-12-18): the plugin's own part of each of its six
+-- patches of KOReader's classes runs under a protected call, and so do its
+-- wrapper of the page's drawing, the popup's two key handlers, the status
+-- bar's text and the word buttons' test. With an error planted in the
+-- plugin's part: KOReader's own function still runs, once, with what
+-- KOReader passed; all it returns is passed on; no error reaches the
+-- caller; the log names the patch once (later failures are counted). An
+-- error of KOReader's own function comes out as it was. A half-made popup
+-- is undone. On the code before, every one of these planted errors reached
+-- KOReader: its main loop has no protected call (the app ends), and a
+-- lookup runs in a coroutine that ends without a window.
+do (function()
+    local lines = {}
+    local logger = { dbg = function() end, warn = function() end,
+        info = function(...)
+            local parts = {}
+            for i = 1, select("#", ...) do parts[i] = tostring((select(i, ...))) end
+            lines[#lines + 1] = table.concat(parts, " ")
+        end }
+    local function logged(patch)
+        local n = 0
+        for _, line in ipairs(lines) do
+            if line:find("quran.koplugin: " .. patch .. ":", 1, true) then n = n + 1 end
+        end
+        return n
+    end
+    -- KOReader, standing in: each function notes its call, hands back four
+    -- results (one of them nil) and raises an error of its own when told to
+    local OWN = { "an error of KOReader's own" }
+    local ran, raise, before_raise = {}, nil, nil
+    local function stock(name)
+        return function(...)
+            ran[#ran + 1] = { name = name, n = select("#", ...), ... }
+            if raise == name then
+                if before_raise then before_raise(...) end
+                error(OWN)
+            end
+            return name, "second", nil, "fourth"
+        end
+    end
+    local function packResults(ok, ...) return { ok = ok, n = select("#", ...), ... } end
+    local function try(fn, ...) return packResults(pcall(fn, ...)) end
+    local function allFour(out, name)
+        return out.ok == true and out.n == 4 and out[1] == name and out[2] == "second"
+            and out[3] == nil and out[4] == "fourth"
+    end
+    -- the one call of KOReader's function `name`, or nil when it ran
+    -- another number of times
+    local function ranOnce(name)
+        local n, last = 0, nil
+        for _, c in ipairs(ran) do
+            if c.name == name then n, last = n + 1, c end
+        end
+        return n == 1 and last or nil
+    end
+    local DQL = { init = stock("init"), update = stock("update"),
+        buildButtonLayout = stock("buildButtonLayout"),
+        onReadNextResult = stock("onReadNextResult"),
+        onReadPrevResult = stock("onReadPrevResult") }
+    local RD = { showDict = stock("showDict"), onLookupWord = stock("onLookupWord"),
+        cleanSelection = function(_, t) return t end }
+    local RL = { onGotoLink = stock("onGotoLink") }
+    local open, ui_closed = {}, 0
+    local UI = { show = function() end,
+        close = function(_, w) ui_closed = ui_closed + 1; open[w] = nil end,
+        isWidgetShown = function(_, w) return open[w] == true end }
+    local chunk = "local _ = function(s) return s end\n"
+        .. "local logger, DictQuickLookup, UIManager, TextBoxWidget, Size, Screen, Math, Geom = ...\n"
+        .. "local Quran = {}\n"
+        .. extract("local UTF8_CHAR = ", "-- Juz boundary data")
+        .. extract("--- Parse a dictionary lookup word", "-- ---------------------------------------------------------------------------")
+        .. extract("-- Text mode viewer", "-- Plugin methods")
+        .. "local function footerOf(self)\n"
+        -- the status bar's function and its guard after it, cut by their own
+        -- lines; without the guard there (the code before it, or the guard
+        -- moved above the function) the function alone, and the checks of
+        -- the status bar's text fail
+        .. assert(src:match("\n(    self%.additional_footer_content_func = function%(%)\n"
+                .. ".-\n        self%.additional_footer_content_func%)\n)")
+            or src:match("\n(    self%.additional_footer_content_func = function%(%)\n.-\n    end\n)"),
+            "the status bar's function")
+        .. "end\n"
+        .. extract("--- Register the word-popup buttons (KOReader",
+                   "--- Detect whether the current book is a quran-ebook EPUB")
+        .. extract("function Quran:supportsLanguage", "--- Standalone plugin settings menu")
+        -- the popups' functions, up to the end of the last of them
+        .. assert(src:match("(%-%-%- Open a FRESH ayah%-keyed dictionary popup.-"
+            .. "\nlocal function scrollBottomButton%(dict_popup%)\n.-\nend\n)"), "the popups' functions")
+        .. extract("--- Build the custom button layout", "function Quran:onDictButtonsReady")
+        .. assert(src:match("function Quran:_setupHeaderOverlay.-\nend"))
+        .. "\nreturn Quran, applyMonkeyPatches, footerOf, SURAH_NAMES\n"
+    local keep_rd = package.loaded["apps/reader/modules/readerdictionary"]
+    local keep_rl = package.loaded["apps/reader/modules/readerlink"]
+    package.loaded["apps/reader/modules/readerdictionary"] = RD
+    package.loaded["apps/reader/modules/readerlink"] = RL
+    local Q, apply, footerOf, NAMES = assert(loadstring(chunk))(logger, DQL, UI,
+        { PTF_HEADER = "\1", PTF_BOLD_START = "\2", PTF_BOLD_END = "\3" },
+        { margin = { default = 10 } },
+        { getHeight = function() return 1000 end, getWidth = function() return 600 end },
+        { round = function(x) return math.floor(x + 0.5) end },
+        { new = function(_, o) return o end })
+    local dismissed, dismiss_fails = 0, false
+    local rdict = setmetatable({ addToDictButtons = function() end,
+        dismissLookupInfo = function()
+            dismissed = dismissed + 1
+            if dismiss_fails then error("planted in the notice's closing") end
+        end }, { __index = RD })
+    local function instance(fields)
+        local o = {
+            _is_quran_book = true,
+            settings = { nilOrTrue = function() return true end,
+                readSetting = function(_, _k, d) return d end },
+            ui = { document = {}, dictionary = rdict },
+            _filterWordResultsByPosition = function(_, r) return r end,
+            _ayahCounts = function() return { [2] = 286 } end,
+            _popupButtonOn = function() return true end,
+            canReaderTafsir = function() return false end,
+        }
+        for k, v in pairs(fields or {}) do o[k] = v end
+        return setmetatable(o, { __index = Q })
+    end
+    -- an instance that raises at whatever the plugin's part reads from it first
+    local function failing(text)
+        return setmetatable({}, { __index = function(_, k)
+            error(text .. " (reading " .. tostring(k) .. ")")
+        end })
+    end
+    local q = instance()
+    apply(q)
+    local function failures(patch)
+        if type(Q._guardFailures) ~= "function" then return 0 end
+        return Q._guardFailures(q)[patch] or 0
+    end
+    -- an error of KOReader's own function `name` comes out as it was
+    local function koreadersOwn(what, name, patch, fn, ...)
+        local before = failures(patch)
+        raise, ran = name, {}
+        local got = try(fn, ...)
+        raise = nil
+        eq(got.ok == false and got[1] == OWN, true,
+            "guards: " .. what .. ": an error of KOReader's own function comes out as it was")
+        eq(failures(patch), before, "guards: " .. what .. ": and is not counted as the plugin's")
+        eq(ranOnce(name) ~= nil, true, "guards: " .. what .. ": KOReader's function ran once then, too")
+    end
+
+    -- the lookup's word (Patch 4)
+    ran = {}
+    local out = try(RD.onLookupWord, rdict, "kitab", "sane", "boxes")
+    local c = ranOnce("onLookupWord")
+    eq(c ~= nil and c.n == 4 and c[1] == rdict and c[2] == "kitab" and c[3] == "sane" and c[4] == "boxes", true,
+        "guards: the lookup's word, nothing failing: KOReader's lookup runs once with its arguments")
+    eq(allFour(out, "onLookupWord"), true, "guards: the lookup's word: all that KOReader's lookup returns is passed on")
+    eq(failures("ReaderDictionary.onLookupWord"), 0, "guards: the lookup's word, nothing failing: no failure counted")
+    apply(failing("planted in the lookup's word"))
+    ran = {}
+    out = try(RD.onLookupWord, rdict, "kitab", "sane")
+    apply(q)
+    c = ranOnce("onLookupWord")
+    eq(out.ok, true, "guards: the lookup's word, an error in the plugin's part: none reaches the caller")
+    eq(c ~= nil and c.n == 3 and c[2] == "kitab" and c[3] == "sane", true,
+        "guards: the lookup's word: KOReader's lookup still runs once, with the word as held")
+    eq(allFour(out, "onLookupWord"), true, "guards: the lookup's word: and what it returns is passed on")
+    eq(failures("ReaderDictionary.onLookupWord"), 1, "guards: the lookup's word: the failure is counted")
+    eq(logged("ReaderDictionary.onLookupWord"), 1, "guards: the lookup's word: the log names the patch")
+    -- the guards' own lines (another info line of the plugin may come between)
+    local function guardLines()
+        local own = {}
+        for _, line in ipairs(lines) do
+            if line:find("the plugin's part failed and was left out", 1, true) then own[#own + 1] = line end
+        end
+        return own
+    end
+    local first = guardLines()[1] or ""
+    eq(first:find("quran.koplugin: ReaderDictionary.onLookupWord: ", 1, true), 1,
+        "guards: the log line starts with the plugin's prefix and the patch's name")
+    eq(first:find("planted in the lookup's word", 1, true) ~= nil, true, "guards: the log line carries the error")
+    eq(first:find("stack traceback:", 1, true) ~= nil, true,
+        "guards: the log line carries the place the error came from")
+    apply(failing("planted again"))
+    try(RD.onLookupWord, rdict, "kitab")
+    apply(q)
+    eq(failures("ReaderDictionary.onLookupWord"), 2, "guards: a second failure of the same patch is counted")
+    eq(logged("ReaderDictionary.onLookupWord"), 1, "guards: and not logged again")
+    koreadersOwn("the lookup's word", "onLookupWord", "ReaderDictionary.onLookupWord",
+        RD.onLookupWord, rdict, "kitab")
+    if type(Q._guardFailures) == "function" then
+        Q._guardFailures(q)["ReaderDictionary.onLookupWord"] = 99
+    end
+    eq(failures("ReaderDictionary.onLookupWord"), 2, "guards: the counts are read as a copy")
+
+    -- the lookup's window (Patch 3)
+    local HEADED = '<p style="text-align:center">Al-Baqarah 255</p>\nthe entry'
+    local BOXES, LINK = { "boxes" }, { "link" }
+    local function onClosed() end
+    local function entries()
+        return { { dict = "one", definition = HEADED, is_html = true },
+            { dict = "two", definition = "plain", is_html = true } }
+    end
+    local res = entries()
+    ran = {}
+    out = try(RD.showDict, rdict, "kitab", res, BOXES, LINK, onClosed, "more")
+    c = ranOnce("showDict")
+    eq(c ~= nil and c[1] == rdict and c[2] == "kitab" and c[3] == res and c[4] == BOXES and c[5] == LINK
+        and c[6] == onClosed, true,
+        "guards: the lookup's window, nothing failing: KOReader's showDict runs once with its arguments")
+    eq(c ~= nil and c.n == 7 and c[7] == "more", true,
+        "guards: the lookup's window: an argument past the five known ones is passed on too")
+    eq(res[1].definition, "the entry", "guards: the lookup's window, nothing failing: the plugin's part did its work")
+    eq(allFour(out, "showDict"), true, "guards: the lookup's window: all that KOReader's showDict returns is passed on")
+    eq(failures("ReaderDictionary.showDict"), 0, "guards: the lookup's window, nothing failing: no failure counted")
+    -- an error at the part's first read of the instance
+    res = entries()
+    apply(failing("planted at the window's first step"))
+    ran = {}
+    out = try(RD.showDict, rdict, "kitab", res, BOXES, LINK, onClosed)
+    apply(q)
+    c = ranOnce("showDict")
+    eq(out.ok, true, "guards: the lookup's window, an error in the plugin's part: none reaches the caller")
+    eq(c ~= nil and c[2] == "kitab" and c[3] == res and c[4] == BOXES and c[5] == LINK and c[6] == onClosed, true,
+        "guards: the lookup's window: KOReader's showDict still runs once, with what KOReader passed")
+    eq(allFour(out, "showDict"), true, "guards: the lookup's window: and the window's results are passed on")
+    eq(failures("ReaderDictionary.showDict"), 1, "guards: the lookup's window: the failure is counted")
+    eq(logged("ReaderDictionary.showDict"), 1, "guards: the lookup's window: the log names the patch")
+    -- an error past the point where the definitions were changed (the
+    -- kind partition), with this lookup's flags set and another's too
+    res = entries()
+    local other = { dict = rdict, word = "another word" }
+    DQL._quran_suppress_next = other
+    DQL._quran_next_lookup = { dict = rdict, word = "kitab" }
+    DQL._quran_word_ref = { dict = rdict, word = "kitab", ref = { surah = 2, ayah = 255, word = 3 } }
+    q._dict_kind_scope, q._dict_first_name = "tafsir", "one"
+    q._actionsModule = function() error("planted in the kind partition") end
+    ran = {}
+    out = try(RD.showDict, rdict, "kitab", res, BOXES, LINK, onClosed)
+    q._actionsModule = nil
+    c = ranOnce("showDict")
+    eq(out.ok, true, "guards: the lookup's window, an error past the changed definitions: none reaches the caller")
+    eq(c ~= nil and c[3] == res and #res == 2 and res[1].definition == HEADED and res[2].definition == "plain", true,
+        "guards: the lookup's window: KOReader's showDict gets the results unfiltered, the definitions as they came")
+    eq(DQL._quran_next_lookup == nil and DQL._quran_word_ref == nil, true,
+        "guards: the lookup's window: no flag of the failed lookup stays set")
+    eq(DQL._quran_suppress_next, other, "guards: the lookup's window: another lookup's flag stays")
+    eq(q._dict_kind_scope == nil and q._dict_first_name == nil, true,
+        "guards: the lookup's window: the lookup's one-shot notes do not wait for the next lookup")
+    eq(failures("ReaderDictionary.showDict"), 2, "guards: the lookup's window: the second failure is counted")
+    eq(logged("ReaderDictionary.showDict"), 1, "guards: the lookup's window: and not logged again")
+    DQL._quran_suppress_next = nil
+    -- the divert stays the plugin's choice; an error on the way to it ends
+    -- in KOReader's own window
+    DQL._quran_suppress_next = { dict = rdict, word = "kitab" }
+    ran, dismissed = {}, 0
+    out = try(RD.showDict, rdict, "kitab", entries(), BOXES, LINK, onClosed)
+    eq(out.ok == true and out.n == 0 and #ran == 0 and dismissed == 1, true,
+        "guards: the lookup's window: a diverted lookup still opens no window")
+    DQL._quran_suppress_next = { dict = rdict, word = "kitab" }
+    dismiss_fails = true
+    ran = {}
+    out = try(RD.showDict, rdict, "kitab", entries(), BOXES, LINK, onClosed)
+    dismiss_fails = false
+    eq(out.ok == true and ranOnce("showDict") ~= nil, true,
+        "guards: the lookup's window: an error on the way to the divert ends in KOReader's own window")
+    eq(DQL._quran_suppress_next, nil, "guards: the lookup's window: and the divert's flag is let go")
+    -- the update in place stays the plugin's choice; an error on the way
+    -- closes the open popup, and KOReader's own window opens in its place
+    local function openPopup(fails)
+        local p = { results = { "old" }, word = "old", _quran_dict_name = "two", closed = 0 }
+        p.changeDictionary = function(self, index)
+            self.changed = index
+            if fails then error("planted in the popup's update") end
+        end
+        p.onClose = function(self)
+            self.closed, self.closed_with = self.closed + 1, { self.results, self.word }
+            open[self] = nil
+        end
+        open[p] = true
+        return p
+    end
+    local popup = openPopup(false)
+    res = entries()
+    DQL._quran_update_popup = { dict = rdict, word = "kitab", popup = popup }
+    ran, dismissed = {}, 0
+    out = try(RD.showDict, rdict, "kitab", res, BOXES, LINK, onClosed)
+    eq(out.ok == true and out.n == 0 and #ran == 0, true,
+        "guards: the lookup's window: an update in place still opens no second window")
+    eq(popup.results == res and popup.word == "kitab" and popup.changed == 2 and popup.closed == 0
+        and dismissed == 1, true,
+        "guards: the lookup's window: the open popup takes the new results, in the dictionary it showed")
+    popup = openPopup(true)
+    res = entries()
+    DQL._quran_update_popup = { dict = rdict, word = "kitab", popup = popup }
+    ran = {}
+    out = try(RD.showDict, rdict, "kitab", res, BOXES, LINK, onClosed)
+    c = ranOnce("showDict")
+    eq(out.ok == true and c ~= nil and c[3] == res and res[1].definition == HEADED, true,
+        "guards: the lookup's window: an error in the update in place ends in KOReader's own window")
+    eq(popup.closed, 1, "guards: the lookup's window: the half-changed popup is closed first")
+    eq(popup.closed_with ~= nil and popup.closed_with[1][1] == "old" and popup.closed_with[2] == "old", true,
+        "guards: the lookup's window: with its own results and word back (closing lets go of what they hold)")
+    eq(DQL._quran_update_popup, nil, "guards: the lookup's window: and its flag is let go")
+    popup = openPopup(false)
+    DQL._quran_update_popup = { dict = rdict, word = "kitab", popup = popup }
+    apply(failing("planted before the update in place"))
+    ran = {}
+    out = try(RD.showDict, rdict, "kitab", entries(), BOXES, LINK, onClosed)
+    apply(q)
+    eq(out.ok == true and ranOnce("showDict") ~= nil and popup.closed == 1
+        and DQL._quran_update_popup == nil, true,
+        "guards: the lookup's window: an error before the update in place closes the waiting popup too")
+    popup = openPopup(true)
+    open[popup] = nil
+    DQL._quran_update_popup = { dict = rdict, word = "kitab", popup = popup }
+    ran = {}
+    out = try(RD.showDict, rdict, "kitab", entries(), BOXES, LINK, onClosed)
+    eq(out.ok == true and ranOnce("showDict") ~= nil and popup.closed == 0, true,
+        "guards: the lookup's window: a popup that is no longer shown is not closed again")
+    DQL._quran_update_popup = nil
+    koreadersOwn("the lookup's window", "showDict", "ReaderDictionary.showDict",
+        RD.showDict, rdict, "kitab", entries(), BOXES, LINK, onClosed)
+
+    -- the popup's buttons (Patch 5)
+    local AYAH = NAMES[2] .. " 255"
+    local function window(fields)
+        local w = { word = "kitab", ui = { dictionary = rdict }, word_boxes = BOXES }
+        for k, v in pairs(fields or {}) do w[k] = v end
+        return setmetatable(w, { __index = DQL })
+    end
+    local w = window()
+    ran = {}
+    out = try(DQL.buildButtonLayout, w, "extra")
+    c = ranOnce("buildButtonLayout")
+    eq(c ~= nil and c.n == 2 and c[1] == w and c[2] == "extra" and allFour(out, "buildButtonLayout"), true,
+        "guards: the buttons, a word's popup: KOReader's layout runs once, its arguments and results passed on")
+    eq(rawget(w, "_quran_popup"), nil, "guards: the buttons: a word's popup is not made the plugin's")
+    w = window({ word = AYAH })
+    ran = {}
+    out = try(DQL.buildButtonLayout, w)
+    eq(out.ok == true and type(out[1]) == "table" and #out[1] == 2 and #ran == 0, true,
+        "guards: the buttons, an ayah's popup: the plugin's two rows, KOReader's layout not run")
+    eq(w._quran_popup == true and w._quran_surah == 2 and w._quran_ayah == 255 and w.word_boxes == nil
+        and type(rawget(w, "onReadNextResult")) == "function"
+        and type(rawget(w, "onReadPrevResult")) == "function", true,
+        "guards: the buttons: the popup is made the plugin's, with its two key handlers")
+    eq(failures("DictQuickLookup.buildButtonLayout"), 0, "guards: the buttons, nothing failing: no failure counted")
+    -- an error at the part's first read of the instance, before the popup
+    -- used the flag of its lookup
+    w = window({ word = AYAH })
+    DQL._quran_next_lookup = { dict = rdict, word = AYAH }
+    apply(failing("planted at the buttons' first step"))
+    ran = {}
+    out = try(DQL.buildButtonLayout, w, "extra")
+    apply(q)
+    c = ranOnce("buildButtonLayout")
+    eq(out.ok, true, "guards: the buttons, an error in the plugin's part: none reaches the caller")
+    eq(c ~= nil and c.n == 2 and c[1] == w and c[2] == "extra" and allFour(out, "buildButtonLayout"), true,
+        "guards: the buttons: KOReader's layout still runs once, its arguments and results passed on")
+    eq(DQL._quran_next_lookup, nil,
+        "guards: the buttons, an error before the popup used its lookup's flag: the flag does not stay")
+    eq(failures("DictQuickLookup.buildButtonLayout"), 1, "guards: the buttons: the failure is counted")
+    eq(logged("DictQuickLookup.buildButtonLayout"), 1, "guards: the buttons: the log names the patch")
+    -- an error past the point where the popup was marked
+    w = window({ word = AYAH })
+    DQL.temp_large_window_request = "a request"
+    DQL._quran_next_lookup = { dict = rdict, word = AYAH }
+    local counts = q._ayahCounts
+    q._ayahCounts = function() error("planted past the popup's marking") end
+    ran = {}
+    out = try(DQL.buildButtonLayout, w)
+    q._ayahCounts = counts
+    eq(out.ok == true and ranOnce("buildButtonLayout") ~= nil and allFour(out, "buildButtonLayout"), true,
+        "guards: the buttons, an error past the popup's marking: KOReader's layout builds the popup")
+    eq(rawget(w, "_quran_popup") == nil and w.word_boxes == BOXES and w._quran_surah == nil
+        and w._quran_ayah == nil, true,
+        "guards: the buttons: the half-made popup is undone (no mark, its word boxes back)")
+    eq(DQL.temp_large_window_request, "a request", "guards: the buttons: KOReader's large-window request is as it was")
+    eq(DQL._quran_next_lookup, nil, "guards: the buttons: the popup's own lookup flag does not stay")
+    DQL.temp_large_window_request = nil
+    -- an error after the key handlers were set
+    local theirs = function() return "another plugin's" end
+    for _, had in ipairs({ false, theirs }) do
+        w = window({ word = AYAH, onReadNextResult = had or nil })
+        q._setupQuranPopupButtons = function(self, dict_popup, rows)
+            Q._setupQuranPopupButtons(self, dict_popup, rows)
+            error("planted after the popup was made the plugin's")
+        end
+        ran = {}
+        out = try(DQL.buildButtonLayout, w)
+        q._setupQuranPopupButtons = nil
+        eq(out.ok == true and ranOnce("buildButtonLayout") ~= nil and rawget(w, "_quran_popup") == nil, true,
+            "guards: the buttons, an error after the key handlers were set: KOReader's layout builds the popup")
+        eq(rawget(w, "onReadNextResult") == (had or nil) and rawget(w, "onReadPrevResult") == nil
+            and w.onReadPrevResult == DQL.onReadPrevResult, true,
+            "guards: the buttons: the two key handlers are the ones the popup had"
+                .. (had and " (one set by another hand)" or " (KOReader's)"))
+    end
+    eq(failures("DictQuickLookup.buildButtonLayout"), 4, "guards: the buttons: four failures counted")
+    eq(logged("DictQuickLookup.buildButtonLayout"), 1, "guards: the buttons: one line in the log")
+    koreadersOwn("the buttons", "buildButtonLayout", "DictQuickLookup.buildButtonLayout",
+        DQL.buildButtonLayout, window())
+
+    -- the popup's two keys, on a popup the plugin made its own
+    local nav, nav_fails = {}, false
+    local arrow = { enabled = true, enableDisable = function(self, on) self.enabled = on end }
+    q._navigateAyahPopup = function(_, dict_popup, dir)
+        nav[#nav + 1] = dir
+        if nav_fails then
+            -- what the step to an ayah moves before its lookup starts (_lookupAyah)
+            dict_popup._quran_ayah, dict_popup._quran_dict_name = 256, "one"
+            arrow:enableDisable(false)
+            q._dict_kind_scope = "tafsir"
+            DQL._quran_update_popup = { dict = rdict, word = NAMES[2] .. " 256", popup = dict_popup }
+            error("planted in the popup's navigation")
+        end
+    end
+    w = window({ word = AYAH })
+    try(DQL.buildButtonLayout, w)
+    w.button_table = { getButtonById = function(_, id) return id == "next_ayah" and arrow or nil end }
+    ran = {}
+    out = try(w.onReadNextResult, w)
+    eq(out.ok == true and out[1] == true and nav[1] == 1 and #ran == 0, true,
+        "guards: the keys, nothing failing: the plugin's navigation, KOReader's method not run")
+    eq(failures("DictQuickLookup.onReadNextResult"), 0, "guards: the keys, nothing failing: no failure counted")
+    nav_fails = true
+    local earlier = { dict = rdict, word = "an earlier press", popup = w }
+    for _, key in ipairs({ "onReadNextResult", "onReadPrevResult" }) do
+        DQL._quran_update_popup = key == "onReadPrevResult" and earlier or nil
+        ran = {}
+        out = try(w[key], w, "extra")
+        c = ranOnce(key)
+        eq(out.ok, true, "guards: the keys, an error in " .. key .. ": none reaches the caller")
+        eq(c ~= nil and c.n == 2 and c[1] == w and c[2] == "extra" and allFour(out, key), true,
+            "guards: the keys: KOReader's own " .. key .. " runs once on the popup, its results passed on")
+        eq(failures("DictQuickLookup." .. key), 1, "guards: the keys: the failure of " .. key .. " is counted")
+        eq(logged("DictQuickLookup." .. key), 1, "guards: the keys: the log names " .. key)
+        eq(w._quran_surah == 2 and w._quran_ayah == 255 and rawget(w, "_quran_dict_name") == nil
+            and arrow.enabled == true and q._dict_kind_scope == nil, true,
+            "guards: the keys: what the failed " .. key .. " moved is put back (the popup's ayah, its arrow, the ring)")
+        if key == "onReadPrevResult" then
+            eq(DQL._quran_update_popup, earlier, "guards: the keys: the flag of an earlier press's lookup stays")
+        else
+            eq(DQL._quran_update_popup, nil, "guards: the keys: no flag waits for a lookup that never started")
+        end
+    end
+    nav_fails = false
+    DQL._quran_update_popup = nil
+    -- a surah overview's popup: the same two keys
+    DQL._quran_next_lookup = { dict = rdict, word = NAMES[2] }
+    q._last_overview_surah = 2
+    q._lookupSurah = function() error("planted in the overview's navigation") end
+    w = window({ word = NAMES[2] })
+    out = try(DQL.buildButtonLayout, w)
+    eq(out.ok == true and type(out[1]) == "table" and w._quran_overview_surah == 2, true,
+        "guards: the keys: a surah overview's popup is made the plugin's")
+    ran = {}
+    out = try(w.onReadNextResult, w)
+    eq(out.ok == true and ranOnce("onReadNextResult") ~= nil and failures("DictQuickLookup.onReadNextResult") == 2, true,
+        "guards: the keys: an error in the overview's navigation ends in KOReader's own method too")
+    ran = {}
+    out = try(w.onReadPrevResult, w)
+    eq(out.ok == true and ranOnce("onReadPrevResult") ~= nil and failures("DictQuickLookup.onReadPrevResult") == 2, true,
+        "guards: the keys: and so for the other key")
+    q._lookupSurah = nil
+
+    -- the popup's size (Patch 1)
+    local freed, made = 0, 0
+    local function textWidget()
+        local tw = {}
+        tw.free = function() freed = freed + 1; tw.freed = true end
+        return tw
+    end
+    local function sized(fields)
+        local s = { _quran_popup = true, definition_line_height = 20, definition_height = 100, height = 300,
+            region = "KOReader's region", align = "center",
+            text_widget = textWidget(),
+            definition_widget = { getSize = function() return { h = 640 } end },
+            dict_frame = { {} }, [1] = { dimen = "KOReader's region", align = "center" },
+            _instantiateScrollWidget = function(self) made = made + 1; self.text_widget = textWidget() end,
+            results = { { dict = "one", definition = "<p>the entry</p>", is_html = true } },
+            dict_index = 1, is_html = true, definition = "<p>the entry</p>" }
+        for k, v in pairs(fields or {}) do s[k] = v end
+        return setmetatable(s, { __index = DQL })
+    end
+    local s = sized()
+    ran, freed, made = {}, 0, 0
+    out = try(DQL.init, s, "a", nil, "c")
+    c = ranOnce("init")
+    eq(c ~= nil and c.n == 4 and c[1] == s and c[2] == "a" and c[3] == nil and c[4] == "c", true,
+        "guards: the popup's size, nothing failing: KOReader's init runs once with its arguments")
+    eq(allFour(out, "init"), true, "guards: the popup's size: all that KOReader's init returns is passed on")
+    eq(s.definition_height == 640 and freed == 1 and made == 1 and ranOnce("update") ~= nil, true,
+        "guards: the popup's size, nothing failing: the plugin's popup is made taller and drawn again")
+    eq(failures("DictQuickLookup.init") + failures("DictQuickLookup.update"), 0,
+        "guards: the popup's size, nothing failing: no failure counted")
+    -- a window that is not as the plugin knows it: nothing is written
+    for _, missing in ipairs({ "definition_line_height", "height", "_instantiateScrollWidget", "dict_frame" }) do
+        s = sized({ [missing] = false })
+        ran, freed, made = {}, 0, 0
+        out = try(DQL.init, s, "a")
+        eq(out.ok == true and ranOnce("init") ~= nil and allFour(out, "init"), true,
+            "guards: the popup's size, no " .. missing .. " in the window: KOReader's init stands, no error")
+        local height = 300
+        if missing == "height" then height = false end
+        eq(s.definition_height == 100 and s.height == height and freed == 0 and made == 0, true,
+            "guards: the popup's size, no " .. missing .. ": nothing of the window was changed")
+    end
+    eq(failures("DictQuickLookup.init"), 4, "guards: the popup's size: four failures counted")
+    eq(logged("DictQuickLookup.init"), 1, "guards: the popup's size: one line in the log")
+    -- KOReader's update, which the plugin's part ran, counts as the plugin's part
+    s = sized()
+    raise, ran = "update", {}
+    out = try(DQL.init, s)
+    raise = nil
+    eq(out.ok == true and allFour(out, "init") and failures("DictQuickLookup.init") == 5
+        and failures("DictQuickLookup.update") == 0, true,
+        "guards: the popup's size: an error of the update the plugin's part asks for is the part's own")
+    -- an error after the part freed the window's text widget: the window is
+    -- made again as KOReader built it (a freed text widget would end
+    -- KOReader at the window's first paint); when even that fails, the
+    -- error goes on and no window shows
+    local function asBuilt(win)
+        return type(win.text_widget) == "table" and not win.text_widget.freed
+            and win.definition_widget[1] == win.text_widget and win.definition_height == 100
+            and win.height == 300 and win.region == "KOReader's region" and win[1].dimen == "KOReader's region"
+            and win.is_html == true and win.definition == "<p>the entry</p>" and win._quran_text_mode == nil
+    end
+    local makes_fail = 1
+    s = sized({ _instantiateScrollWidget = function(self)
+        made = made + 1
+        if makes_fail > 0 then
+            makes_fail = makes_fail - 1
+            error("planted in the making of the text widget")
+        end
+        self.text_widget = textWidget()
+    end })
+    ran, made = {}, 0
+    out = try(DQL.init, s, "a")
+    eq(out.ok == true and allFour(out, "init") and ranOnce("init") ~= nil and made == 2 and asBuilt(s), true,
+        "guards: the popup's size, an error after the resize freed the text widget: the window as KOReader built it")
+    s = sized()
+    raise, before_raise, ran = "update", function(dql) dql.text_widget:free() end, {}
+    out = try(DQL.init, s)
+    raise, before_raise = nil, nil
+    eq(out.ok == true and allFour(out, "init") and asBuilt(s), true,
+        "guards: the popup's size, KOReader's update freed the text widget, then failed: the window as KOReader built it")
+    s = sized({ _instantiateScrollWidget = function() error("planted: no text widget can be made") end })
+    ran = {}
+    out = try(DQL.init, s)
+    eq(out.ok == false and tostring(out[1]):find("planted: no text widget can be made", 1, true) ~= nil
+        and ranOnce("init") ~= nil, true,
+        "guards: the popup's size, the window cannot be made again either: the error goes on, no window shows")
+    eq(logged("DictQuickLookup.init"), 1, "guards: the popup's size: still one line in the log")
+    s = sized()
+    freed = 0
+    koreadersOwn("the popup's size", "init", "DictQuickLookup.init", DQL.init, s)
+    eq(freed, 0, "guards: the popup's size: after an error of KOReader's init the plugin's part does not run")
+
+    -- the popup's text mode (Patch 2)
+    s = sized()
+    ran = {}
+    out = try(DQL.update, s, "a")
+    c = ranOnce("update")
+    eq(c ~= nil and c.n == 2 and c[1] == s and c[2] == "a" and allFour(out, "update"), true,
+        "guards: the text mode, nothing failing: KOReader's update runs once, arguments and results passed on")
+    eq(s.is_html == false and s.definition == "the entry" and s._quran_text_mode == true, true,
+        "guards: the text mode, nothing failing: a prose dictionary shows as text")
+    -- an error after the popup was switched to text
+    s = sized({ results = { { dict = "one", definition = 5, is_html = true } } })
+    ran = {}
+    out = try(DQL.update, s, "a")
+    c = ranOnce("update")
+    eq(out.ok, true, "guards: the text mode, an error in the plugin's part: none reaches the caller")
+    eq(c ~= nil and c[2] == "a" and allFour(out, "update"), true,
+        "guards: the text mode: KOReader's update still runs once, arguments and results passed on")
+    eq(s.is_html == true and s.definition == "<p>the entry</p>", true,
+        "guards: the text mode: KOReader's update draws what KOReader had set (HTML, its own text)")
+    eq(failures("DictQuickLookup.update"), 1, "guards: the text mode: the failure is counted")
+    eq(logged("DictQuickLookup.update"), 1, "guards: the text mode: the log names the patch")
+    -- an error after KOReader's update, in the button's label
+    s = sized({ button_table = { getButtonById = function() error("planted in the button's label") end } })
+    ran = {}
+    out = try(DQL.update, s)
+    eq(out.ok == true and ranOnce("update") ~= nil and allFour(out, "update")
+        and failures("DictQuickLookup.update") == 2, true,
+        "guards: the text mode: an error after KOReader's update is counted, the update's results passed on")
+    koreadersOwn("the text mode", "update", "DictQuickLookup.update", DQL.update, sized())
+
+    -- a tapped link (Patch 6)
+    local rl = { ui = {} }
+    local link = { xpointer = "/body/DocFragment[3]/body/p[2]/a.0" }
+    local wants, sheets, sheet_fails, note_fails = nil, 0, false, false
+    q._markerModule = function()
+        return { wants = function() return wants, 2, 255 end,
+            show = function()
+                sheets = sheets + 1
+                if sheet_fails then error("planted in the marker's sheet") end
+            end }
+    end
+    q._setupModule = function()
+        return { notePopup = function()
+            if note_fails then error("planted in the note popup's rule") end
+            return "the plugin's answer"
+        end }
+    end
+    ran = {}
+    out = try(RL.onGotoLink, rl, link, "neglect", "allow", "extra")
+    c = ranOnce("onGotoLink")
+    eq(c ~= nil and c.n == 5 and c[1] == rl and c[2] == link and c[3] == "neglect"
+        and c[4] == "the plugin's answer" and c[5] == "extra" and allFour(out, "onGotoLink"), true,
+        "guards: a tapped link, nothing failing: KOReader's function runs once, the note popup by the plugin's rule")
+    wants = "mark"
+    ran = {}
+    out = try(RL.onGotoLink, rl, link, "neglect", "allow")
+    eq(out.ok == true and out[1] == true and sheets == 1 and #ran == 0, true,
+        "guards: a tapped link: an ayah's mark still opens the plugin's sheet and the link is not followed")
+    eq(failures("ReaderLink.onGotoLink"), 0, "guards: a tapped link, nothing failing: no failure counted")
+    sheet_fails = true
+    ran = {}
+    out = try(RL.onGotoLink, rl, link, "neglect", "allow", "extra")
+    sheet_fails, wants = false, nil
+    c = ranOnce("onGotoLink")
+    eq(out.ok, true, "guards: a tapped link, an error in the plugin's part: none reaches the caller")
+    eq(c ~= nil and c.n == 5 and c[2] == link and c[3] == "neglect" and c[4] == "allow" and c[5] == "extra"
+        and allFour(out, "onGotoLink"), true,
+        "guards: a tapped link: KOReader's function still runs once with the link as tapped, its results passed on")
+    eq(failures("ReaderLink.onGotoLink"), 1, "guards: a tapped link: the failure is counted")
+    eq(logged("ReaderLink.onGotoLink"), 1, "guards: a tapped link: the log names the patch")
+    note_fails = true
+    ran = {}
+    out = try(RL.onGotoLink, rl, link, "neglect", "allow")
+    note_fails = false
+    c = ranOnce("onGotoLink")
+    eq(out.ok == true and c ~= nil and c[4] == "allow", true,
+        "guards: a tapped link: an error in the note popup's rule leaves KOReader's own answer")
+    apply(failing("planted at the link's first step"))
+    ran = {}
+    out = try(RL.onGotoLink, rl, link, "neglect", "allow")
+    apply(q)
+    eq(out.ok == true and ranOnce("onGotoLink") ~= nil and failures("ReaderLink.onGotoLink") == 3, true,
+        "guards: a tapped link: an error at the part's first step, the link is followed")
+    koreadersOwn("a tapped link", "onGotoLink", "ReaderLink.onGotoLink", RL.onGotoLink, rl, link)
+    q._markerModule, q._setupModule = nil, nil
+
+    -- the page's drawing (the header and the marks, drawn after KOReader's page)
+    local view = { paintTo = stock("paintTo") }
+    local drawn, draw_fails = {}, false
+    local reader = instance({ ui = { document = {}, dictionary = rdict, view = view },
+        _header_overlay_enabled = true,
+        _drawHeaderOverlay = function(_, bb, x, y)
+            drawn[#drawn + 1] = { bb, x, y, #ran }
+            if draw_fails then error("planted in the header's drawing") end
+        end,
+        _marksModule = function() return nil end })
+    reader:_setupHeaderOverlay()
+    ran = {}
+    out = try(view.paintTo, view, "bb", 3, 4, "extra")
+    c = ranOnce("paintTo")
+    eq(c ~= nil and c.n == 5 and c[1] == view and c[2] == "bb" and c[3] == 3 and c[4] == 4 and c[5] == "extra", true,
+        "guards: the page's drawing, nothing failing: KOReader's paint runs once with its arguments")
+    eq(allFour(out, "paintTo"), true, "guards: the page's drawing: all that KOReader's paint returns is passed on")
+    eq(#drawn == 1 and drawn[1][1] == "bb" and drawn[1][2] == 3 and drawn[1][3] == 4 and drawn[1][4] == 1, true,
+        "guards: the page's drawing, nothing failing: the header is drawn after KOReader's page")
+    eq(failures("ReaderView.paintTo"), 0, "guards: the page's drawing, nothing failing: no failure counted")
+    draw_fails = true
+    for _ = 1, 3 do
+        ran = {}
+        out = try(view.paintTo, view, "bb", 3, 4)
+    end
+    draw_fails = false
+    eq(out.ok, true, "guards: the page's drawing, an error in the plugin's part: none reaches the caller")
+    eq(ranOnce("paintTo") ~= nil and allFour(out, "paintTo"), true,
+        "guards: the page's drawing: KOReader's paint still runs once, its results passed on")
+    eq(failures("ReaderView.paintTo"), 3, "guards: the page's drawing: three failing paints are counted")
+    eq(logged("ReaderView.paintTo"), 1, "guards: the page's drawing: and logged once")
+    drawn = {}
+    koreadersOwn("the page's drawing", "paintTo", "ReaderView.paintTo", view.paintTo, view, "bb", 3, 4)
+    eq(#drawn, 0, "guards: the page's drawing: after an error of KOReader's paint the header is not drawn")
+
+    -- the language question: an instance whose init did not get as far as its settings
+    local bare = setmetatable({ ui = {} }, { __index = Q })
+    out = try(bare.supportsLanguage, bare, "ar")
+    eq(out.ok == true and out[1] == false, true,
+        "guards: supportsLanguage without settings: an answer (false) and no error")
+    out = try(q.supportsLanguage, q, "ar")
+    eq(out.ok == true and out[1] == true, true, "guards: supportsLanguage with settings: Arabic is the plugin's")
+
+    -- the status bar's text
+    local foot_fails = false
+    local foot = instance({ _getJuzFooterString = function()
+        if foot_fails then error("planted in the status bar's text") end
+        return "Juz 3"
+    end })
+    footerOf(foot)
+    out = try(foot.additional_footer_content_func)
+    eq(out.ok == true and out[1] == "Juz 3", true, "guards: the status bar's text, nothing failing: the text")
+    foot_fails = true
+    out = try(foot.additional_footer_content_func)
+    try(foot.additional_footer_content_func)
+    eq(out.ok == true and out[1] == nil, true,
+        "guards: the status bar's text, an error in it: no text and no error")
+    eq(failures("the status bar's text") == 2 and logged("the status bar's text") == 1, true,
+        "guards: the status bar's text: counted twice, logged once")
+
+    -- the word buttons' test, which KOReader's own layout asks
+    local specs, info_fails = {}, false
+    local words = instance({ ui = { document = {}, dictionary = { addToDictButtons = function(_, spec)
+            specs[#specs + 1] = spec
+        end } },
+        _popupWordInfo = function()
+            if info_fails then error("planted in the reading of the entry") end
+            return "root", "2:255:3"
+        end })
+    words:_registerWordStudyDictButton()
+    out = try(specs[1].show_func, {})
+    local out3 = try(specs[3].show_func, {})
+    eq(#specs == 3 and out.ok == true and out[1] == true and out3.ok == true and out3[1] == true, true,
+        "guards: the word buttons, nothing failing: a word with a root and a place shows them")
+    info_fails = true
+    out = try(specs[1].show_func, {})
+    out3 = try(specs[3].show_func, {})
+    eq(out.ok == true and out[1] == false and out3.ok == true and out3[1] == false, true,
+        "guards: the word buttons, an error in the reading of the entry: no button and no error")
+    eq(failures("the word buttons") == 2 and logged("the word buttons") == 1, true,
+        "guards: the word buttons: counted twice, logged once")
+
+    -- one line for each patch that failed, and none for another
+    eq(#guardLines(), 11, "guards: eleven places failed in this block, eleven lines in the log")
+    package.loaded["apps/reader/modules/readerdictionary"] = keep_rd
+    package.loaded["apps/reader/modules/readerlink"] = keep_rl
+end)() end
+
 -- _findSurahForPosition: DOM-order rewrite (owner repro 2026-07-16 —
 -- clamped TOC pages credited surah 83/84 for presses in surah 80;
 -- popup keyed "Al-Inshiqaq 31" and fuzzy-matched ayah 1)

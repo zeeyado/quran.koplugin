@@ -908,11 +908,28 @@ end
 -- Monkey-patches (applied once at first plugin init)
 -- ---------------------------------------------------------------------------
 
+--- Whether a dictionary window is built as this plugin knows it: the
+-- fields and the method of KOReader's window that resizeToMedium and the
+-- undo of the init patch read and write (an upstream change may rename one).
+local function windowKnown(dql)
+    return type(dql.definition_line_height) == "number" and type(dql.definition_height) == "number"
+        and type(dql.height) == "number" and type(dql._instantiateScrollWidget) == "function"
+        and type(dql.text_widget) == "table" and type(dql.definition_widget) == "table"
+        and type(dql.dict_frame) == "table" and type(dql[1]) == "table"
+end
+
 --- Resize a DictQuickLookup popup after init to use ~65% of available height.
 -- Called from the monkey-patched init when _quran_popup flag is set.
 -- The default dict popup uses ~35% height. We expand the definition area
 -- and update the widget tree so the larger window renders correctly.
 local function resizeToMedium(dql)
+    -- What follows reads and writes KOReader's own fields of the window. A
+    -- window that is not built as this plugin knows it stays at KOReader's
+    -- size: told before the first write, because a text widget freed and
+    -- not made again would end KOReader at the window's next paint.
+    if not windowKnown(dql) then
+        error("the dictionary window is not built as this plugin knows it: it stays at KOReader's size", 0)
+    end
     local margin_top = Size.margin.default
     local margin_bottom = Size.margin.default
     if dql.ui and dql.ui.view and dql.ui.view.footer_visible then
@@ -968,6 +985,113 @@ end
 -- so patches must not close over `self` — they go through this upvalue,
 -- refreshed on every Quran:init().
 local _active_quran = nil
+
+-- The guards (2026-12-18). KOReader calls the functions this file puts in
+-- its place with no protected call of its own: an error in the plugin's
+-- part would end KOReader (its main loop has none) or end a lookup without
+-- a window. So the plugin's part of each patch runs under a protected
+-- call. When it fails, KOReader's own function still runs, once, with what
+-- KOReader passed, and the log names the patch: the first failure of a
+-- patch in a run of the app is written with the place it came from, later
+-- ones are counted only (a failing page drawing would write a line at
+-- every paint). An error of KOReader's own function is never caught here:
+-- it comes out as it was.
+local GUARD_FAILURES = {}
+
+--- A failure of the plugin's part of `patch`.
+local function guardFailed(patch, err)
+    local n = (GUARD_FAILURES[patch] or 0) + 1
+    GUARD_FAILURES[patch] = n
+    if n == 1 then
+        logger.info("quran.koplugin: " .. patch .. ": the plugin's part failed and was left out:",
+            tostring(err))
+    end
+end
+
+local function guardSorted(patch, ok, ...)
+    if ok then return true, ... end
+    guardFailed(patch, (...))
+    return false, (...)
+end
+
+--- The plugin's part of `patch`, fn(...), under a protected call: true and
+-- what fn returned, or false and the error (with its traceback) after the
+-- failure was counted.
+local function ownPart(patch, fn, ...)
+    return guardSorted(patch, xpcall(fn, debug.traceback, ...))
+end
+
+local function packed(...)
+    return { n = select("#", ...), ... }
+end
+
+--- fn as a function that cannot raise: what fn returns, or, after a failure
+-- (counted under `name`), what `otherwise` returns when there is one. Both
+-- get the caller's arguments.
+local function guarded(name, fn, otherwise)
+    return function(...)
+        local out = packed(ownPart(name, fn, ...))
+        if out[1] then return unpack(out, 2, out.n) end
+        if otherwise then return otherwise(...) end
+    end
+end
+
+-- A key handler of the plugin's popups moves, before its lookup starts,
+-- the popup's own place (the ayah or surah its keys count from), its
+-- arrows, the dictionary it stays in, the ring of the next window and the
+-- flag of its lookup (_lookupAyah, _lookupSurah).
+local KEY_KEPT = { "_quran_surah", "_quran_ayah", "_quran_overview_surah", "_quran_dict_name" }
+local KEY_ARROWS = { "next_ayah", "prev_ayah", "next_surah", "prev_surah" }
+
+local function keptForKey(dql)
+    local had = { fields = {}, arrows = {}, flag = DictQuickLookup._quran_update_popup }
+    for _, key in ipairs(KEY_KEPT) do had.fields[key] = rawget(dql, key) end
+    local buttons = rawget(dql, "button_table")
+    for _, id in ipairs(KEY_ARROWS) do
+        local button = buttons and buttons:getButtonById(id)
+        if button then had.arrows[button] = button.enabled ~= false end
+    end
+    if _active_quran then
+        had.scope, had.first = _active_quran._dict_kind_scope, _active_quran._dict_first_name
+    end
+    return had
+end
+
+local function undoKey(dql, had)
+    for _, key in ipairs(KEY_KEPT) do rawset(dql, key, had.fields[key]) end
+    for button, enabled in pairs(had.arrows) do
+        if (button.enabled ~= false) ~= enabled then button:enableDisable(enabled) end
+    end
+    DictQuickLookup._quran_update_popup = had.flag
+    if _active_quran then
+        _active_quran._dict_kind_scope, _active_quran._dict_first_name = had.scope, had.first
+    end
+end
+
+--- The plugin's handler fn of a key of its popups, under a protected call;
+-- the log names it "DictQuickLookup.<method>". When it fails, what it moved
+-- is put back as it stood before the press (so a flag that an earlier
+-- press set for a lookup still running stays), and KOReader's own handler
+-- of the key runs: the class's method.
+local function ownKey(method, fn)
+    local name = "DictQuickLookup." .. method
+    return function(self_dql, ...)
+        local kept, had = pcall(keptForKey, self_dql)
+        local out = packed(ownPart(name, fn, self_dql, ...))
+        if out[1] then return unpack(out, 2, out.n) end
+        if kept then ownPart(name, undoKey, self_dql, had) end
+        return DictQuickLookup[method](self_dql, ...)
+    end
+end
+
+--- How often the plugin's part of each patch has failed in this run of the
+-- app: a copy, patch name -> count. The patches are put in once for a run
+-- while the instance changes with each book, so the counts are the file's.
+function Quran:_guardFailures()
+    local counts = {}
+    for patch, n in pairs(GUARD_FAILURES) do counts[patch] = n end
+    return counts
+end
 
 -- The lookup flags. The plugin leaves four notes on DictQuickLookup for
 -- a lookup still to come: _quran_suppress_next (a held mark's own window
@@ -1064,13 +1188,68 @@ local function applyMonkeyPatches(quran)
     -- Patch 1: DictQuickLookup.init — resize Quran popups to medium height
     -- and apply content-type-aware text mode via update() (Patch 2).
     local orig_init = DictQuickLookup.init
-    DictQuickLookup.init = function(self_dql, ...)
-        orig_init(self_dql, ...)
+    local function quranInit(self_dql)
         if self_dql._quran_popup then
             resizeToMedium(self_dql)
             -- Re-run update so Patch 2 auto-determines rendering mode
             self_dql:update()
         end
+    end
+    -- What the plugin's part changes in a window it knows (the guards,
+    -- above): its sizes, its place, its text. Nil for any other window:
+    -- the part leaves it alone, or resizeToMedium refuses it before its
+    -- first change.
+    local function quranInitKept(self_dql)
+        if not self_dql._quran_popup or not windowKnown(self_dql) then return nil end
+        return { definition_height = self_dql.definition_height, height = self_dql.height,
+            region = self_dql.region, align = self_dql.align,
+            dimen = self_dql[1].dimen, align_1 = self_dql[1].align,
+            is_html = self_dql.is_html, definition = self_dql.definition,
+            text_mode = self_dql._quran_text_mode }
+    end
+    -- The window made again as KOReader built it. The resize and KOReader's
+    -- update (which the part asks for) both free the text widget before
+    -- they make the next one: after a failure in between, the window holds
+    -- a freed text widget, and its first paint would end KOReader.
+    local function quranInitUndo(self_dql, had)
+        self_dql.definition_height, self_dql.height = had.definition_height, had.height
+        self_dql.region, self_dql.align = had.region, had.align
+        self_dql[1].dimen, self_dql[1].align = had.dimen, had.align_1
+        self_dql.is_html, self_dql.definition = had.is_html, had.definition
+        self_dql._quran_text_mode = had.text_mode
+        if self_dql.text_widget and self_dql.text_widget.free then
+            self_dql.text_widget:free()
+        end
+        self_dql:_instantiateScrollWidget()
+        -- one text widget, of one kind, as KOReader's own update keeps it
+        if self_dql.is_html then self_dql.stw_widget = nil else self_dql.shw_widget = nil end
+        self_dql.definition_widget[1] = self_dql.text_widget
+        local vg = self_dql.dict_frame[1]
+        if vg then
+            for i = 1, #vg do
+                if type(vg[i]) == "table" and vg[i][1] == self_dql.definition_widget then
+                    vg[i].dimen.h = self_dql.definition_widget:getSize().h
+                    break
+                end
+            end
+        end
+    end
+    -- KOReader's init first, whole; then the plugin's part. When the part
+    -- fails, the window is the one KOReader built: its size, its text as
+    -- KOReader draws it (the TXT button says OFF and turns the text on), a
+    -- text widget made again. When even that fails, the part's error goes
+    -- on: the lookup ends without a window (KOReader logs the error), as it
+    -- did before the guards, and no window with a freed text widget shows.
+    DictQuickLookup.init = function(self_dql, ...)
+        local out = packed(orig_init(self_dql, ...))
+        local kept, had = ownPart("DictQuickLookup.init", quranInitKept, self_dql)
+        if kept then
+            local ok, err = ownPart("DictQuickLookup.init", quranInit, self_dql)
+            if not ok and had and not ownPart("DictQuickLookup.init", quranInitUndo, self_dql, had) then
+                error(err, 0)
+            end
+        end
+        return unpack(out, 1, out.n)
     end
 
     -- Patch 2: DictQuickLookup.update — auto-select rendering mode.
@@ -1079,7 +1258,7 @@ local function applyMonkeyPatches(quran)
     -- Manual toggle via TXT button sets _quran_text_override, which is
     -- cleared when the dictionary changes so the new dict gets its default.
     local orig_update = DictQuickLookup.update
-    DictQuickLookup.update = function(self_dql, ...)
+    local function quranBeforeUpdate(self_dql)
         if self_dql._quran_popup then
             local result = self_dql.results and self_dql.results[self_dql.dict_index]
             if result then
@@ -1101,7 +1280,8 @@ local function applyMonkeyPatches(quran)
                 end
             end
         end
-        orig_update(self_dql, ...)
+    end
+    local function quranAfterUpdate(self_dql)
         -- Update TXT button label to reflect the (possibly auto-changed) mode
         if self_dql._quran_popup and self_dql.button_table then
             local btn = self_dql.button_table:getButtonById("text_mode")
@@ -1112,6 +1292,18 @@ local function applyMonkeyPatches(quran)
             end
         end
     end
+    -- The plugin's part before KOReader's update may switch the window to
+    -- text: when it fails, KOReader's update draws what stood there before
+    -- the part ran. Its part after the update only names the button.
+    DictQuickLookup.update = function(self_dql, ...)
+        local is_html, definition, text_mode = self_dql.is_html, self_dql.definition, self_dql._quran_text_mode
+        if not ownPart("DictQuickLookup.update", quranBeforeUpdate, self_dql) then
+            self_dql.is_html, self_dql.definition, self_dql._quran_text_mode = is_html, definition, text_mode
+        end
+        local out = packed(orig_update(self_dql, ...))
+        ownPart("DictQuickLookup.update", quranAfterUpdate, self_dql)
+        return unpack(out, 1, out.n)
+    end
 
     -- Patch 3: ReaderDictionary.showDict — per-instance word filtering and
     -- in-place update for Quran nav. Filtering happens here (before the popup
@@ -1119,7 +1311,10 @@ local function applyMonkeyPatches(quran)
     -- event this used to rely on was removed upstream in May 2026 (#15184).
     local ReaderDictionary = require("apps/reader/modules/readerdictionary")
     local orig_showDict = ReaderDictionary.showDict
-    ReaderDictionary.showDict = function(self_dict, word, results, boxes, link, dict_close_callback)
+    -- The plugin's part. It ends with true and the results KOReader's
+    -- window is to show, or with nothing where it ends the lookup itself
+    -- (the divert, the update in place).
+    local function quranShowDict(self_dict, word, results)
         -- The lookup flags act on their own lookup alone (lookupFlag): a
         -- flag whose lookup has ended is let go here.
         tidyLookupFlags(false)
@@ -1261,7 +1456,54 @@ local function applyMonkeyPatches(quran)
             self_dict:dismissLookupInfo()
             return
         end
-        return orig_showDict(self_dict, word, results, boxes, link, dict_close_callback)
+        return true, results
+    end
+    -- After a failure of the part, before KOReader's own window opens:
+    -- KOReader's results get their own text back (the part writes into
+    -- them in place); no flag of this lookup stays set; its one-shot notes
+    -- do not wait for the next lookup; and a popup this lookup was to
+    -- update in place is closed. That popup may be half changed, and its
+    -- own state (the ayah its buttons count from) has moved on already:
+    -- KOReader's window opens in its place, never over it. The popup gets
+    -- its own results and word back before it closes: closing a window
+    -- lets go of what its results hold (their images), and this lookup's
+    -- results are KOReader's new window's.
+    local function quranShowDictUndo(self_dict, word, texts, updating, before)
+        for _, kept in pairs(texts) do kept[1].definition = kept[2] end
+        for _, key in ipairs(LOOKUP_FLAGS) do
+            if flagFits(DictQuickLookup[key], self_dict, word) then DictQuickLookup[key] = nil end
+        end
+        if _active_quran then
+            _active_quran._dict_kind_scope = nil
+            _active_quran._dict_first_name = nil
+        end
+        local popup = flagFits(updating, self_dict, word) and updating.popup
+        if popup and UIManager:isWidgetShown(popup) then
+            if before and before.popup == popup then
+                popup.results, popup.word = before.results, before.word
+            end
+            if not xpcall(popup.onClose, debug.traceback, popup) then UIManager:close(popup) end
+        end
+    end
+    ReaderDictionary.showDict = function(self_dict, word, results, boxes, link, dict_close_callback, ...)
+        -- what KOReader passed, kept for the case that the part fails
+        local texts = {}
+        if type(results) == "table" then
+            for i, r in ipairs(results) do
+                if type(r) == "table" then texts[i] = { r, r.definition } end
+            end
+        end
+        local updating = DictQuickLookup._quran_update_popup
+        local popup = type(updating) == "table" and type(updating.popup) == "table" and updating.popup
+        local before = popup and { popup = popup, results = popup.results, word = popup.word } or nil
+        local ok, go_on, filtered = ownPart("ReaderDictionary.showDict", quranShowDict, self_dict, word, results)
+        if ok and not go_on then return end
+        if ok then
+            results = filtered
+        else
+            ownPart("ReaderDictionary.showDict", quranShowDictUndo, self_dict, word, texts, updating, before)
+        end
+        return orig_showDict(self_dict, word, results, boxes, link, dict_close_callback, ...)
     end
 
     -- Patch 4: ReaderDictionary.onLookupWord — normalize QPC tanween BEFORE
@@ -1272,12 +1514,18 @@ local function applyMonkeyPatches(quran)
     -- press may not be resolved yet — it hooks onWordLookup instead, and
     -- the popup is suppressed at showDict time via _quran_suppress_next.)
     local orig_onLookupWord = ReaderDictionary.onLookupWord
-    ReaderDictionary.onLookupWord = function(self_dict, word, ...)
+    local function quranLookupWord(word)
         -- Bookless too (⑤C): FileManager lookups of Quran words hit the
         -- QPC-encoded headwords; normalize is a no-op on other text.
         if word and _active_quran and quranChromeEligible(_active_quran) then
             word = normalizeQpcTanween(word)
         end
+        return word
+    end
+    -- When the part fails, KOReader looks the word up as it was held.
+    ReaderDictionary.onLookupWord = function(self_dict, word, ...)
+        local ok, normalized = ownPart("ReaderDictionary.onLookupWord", quranLookupWord, word)
+        if ok then word = normalized end
         return orig_onLookupWord(self_dict, word, ...)
     end
 
@@ -1290,13 +1538,43 @@ local function applyMonkeyPatches(quran)
     -- doesn't exist there, so this patch is skipped.
     if DictQuickLookup.buildButtonLayout then
         local orig_buildButtonLayout = DictQuickLookup.buildButtonLayout
-        DictQuickLookup.buildButtonLayout = function(self_dql, ...)
+        local function quranButtonLayout(self_dql)
             -- only where the plugin's windows belong (⑤C)
             if _active_quran and quranChromeEligible(_active_quran) then
                 local rows = {}
                 if _active_quran:_setupQuranPopupButtons(self_dql, rows) then
                     return rows
                 end
+            end
+        end
+        -- A half-made popup is undone: when the part fails after it marked
+        -- the window as the plugin's, the window gets back what it had (the
+        -- mark, its word boxes, its two key handlers) and KOReader's
+        -- request for a large window is as it was, so that KOReader's
+        -- layout builds KOReader's window whole. The init and update
+        -- patches act on the mark, and the page-turn keys would run the
+        -- plugin's navigation.
+        local function quranButtonLayoutUndo(self_dql, had)
+            rawset(self_dql, "_quran_popup", had.mark)
+            rawset(self_dql, "word_boxes", had.boxes)
+            rawset(self_dql, "onReadNextResult", had.next_key)
+            rawset(self_dql, "onReadPrevResult", had.prev_key)
+            self_dql._quran_overview_surah, self_dql._quran_surah, self_dql._quran_ayah = nil, nil, nil
+            DictQuickLookup.temp_large_window_request = had.large
+            if flagFits(DictQuickLookup._quran_next_lookup,
+                    self_dql.ui and self_dql.ui.dictionary, self_dql.word) then
+                DictQuickLookup._quran_next_lookup = nil
+            end
+        end
+        DictQuickLookup.buildButtonLayout = function(self_dql, ...)
+            local had = { mark = rawget(self_dql, "_quran_popup"), boxes = rawget(self_dql, "word_boxes"),
+                next_key = rawget(self_dql, "onReadNextResult"),
+                prev_key = rawget(self_dql, "onReadPrevResult"),
+                large = DictQuickLookup.temp_large_window_request }
+            local ok, rows = ownPart("DictQuickLookup.buildButtonLayout", quranButtonLayout, self_dql)
+            if ok and rows then return rows end
+            if not ok then
+                ownPart("DictQuickLookup.buildButtonLayout", quranButtonLayoutUndo, self_dql, had)
             end
             return orig_buildButtonLayout(self_dql, ...)
         end
@@ -1318,7 +1596,9 @@ local function applyMonkeyPatches(quran)
     -- allowed" (quran_setup.lua, notePopup, says when).
     local ReaderLink = require("apps/reader/modules/readerlink")
     local orig_onGotoLink = ReaderLink.onGotoLink
-    ReaderLink.onGotoLink = function(self_link, link, neglect_current_location, allow_footnote_popup, ...)
+    -- The plugin's part: true when it took the tap, else false and whether
+    -- a note popup is allowed.
+    local function quranGotoLink(self_link, link, allow_footnote_popup)
         local q = _active_quran
         if q and q._is_quran_book and link and link.xpointer
             and not (self_link.ui and self_link.ui.paging) then
@@ -1337,6 +1617,16 @@ local function applyMonkeyPatches(quran)
             if setup and setup.notePopup then
                 allow_footnote_popup = setup.notePopup(q, allow_footnote_popup)
             end
+        end
+        return false, allow_footnote_popup
+    end
+    -- When the part fails, KOReader follows the link as it was tapped.
+    ReaderLink.onGotoLink = function(self_link, link, neglect_current_location, allow_footnote_popup, ...)
+        local ok, taken, allow = ownPart("ReaderLink.onGotoLink", quranGotoLink,
+            self_link, link, allow_footnote_popup)
+        if ok then
+            if taken then return true end
+            allow_footnote_popup = allow
         end
         return orig_onGotoLink(self_link, link, neglect_current_location, allow_footnote_popup, ...)
     end
@@ -1407,6 +1697,13 @@ function Quran:init()
         if not self._is_quran_book then return end
         return self:_getJuzFooterString()
     end
+    -- KOReader asks for this text, with no protected call, each time it
+    -- writes its status bar while that shows its item "External content"
+    -- (at every page turn): an error here would end KOReader, and again
+    -- when it reopens the book at its next start. With the guard the
+    -- status bar goes without the plugin's text.
+    self.additional_footer_content_func = guarded("the status bar's text",
+        self.additional_footer_content_func)
 
 
     self.ui.menu:registerToMainMenu(self)
@@ -1446,6 +1743,16 @@ function Quran:_registerWordStudyDictButton()
             return
         end
         return quran:_popupWordInfo(popup)
+    end
+    -- KOReader's own layout asks each button whether it shows, with no
+    -- protected call: an error in the reading of the entry would take the
+    -- whole dictionary window away, for every word. With the guard the
+    -- three buttons do not show.
+    local readInfo = info
+    info = function(popup)
+        local ok, root, word_id = xpcall(readInfo, debug.traceback, popup)
+        if ok then return root, word_id end
+        guardFailed("the word buttons", root)
     end
     local function jump(popup, target)
         local root, word_id = quran:_popupWordInfo(popup)
@@ -2393,7 +2700,10 @@ end
 
 
 function Quran:supportsLanguage(language_code)
-    if not self.settings:nilOrTrue("grammar_lookup") then return false end
+    -- An instance whose init did not get as far as opening its settings
+    -- stays registered with KOReader, which asks this at every hold with no
+    -- protected call: such an instance takes no language.
+    if not self.settings or not self.settings:nilOrTrue("grammar_lookup") then return false end
     -- A book that is not a Quran book is not the plugin's (⑤C)
     if not quranChromeEligible(self) then return false end
     return language_code == "ar" or language_code == "ara"
@@ -2559,11 +2869,11 @@ function Quran:onWordSelection(args)
             local sid = ok and html and html:match('surah%-(%d+)"')
             local surah_num = sid and tonumber(sid)
             if surah_num and surah_num >= 1 and surah_num <= 114 then
-                logger.info("quran.koplugin: plain header detected, surah", surah_num)
+                logger.dbg("quran.koplugin: plain header detected, surah", surah_num)
                 self._stashed_surah_glyph = surah_num
                 return nil
             end
-            logger.info("quran.koplugin: header name matched but no surah id;",
+            logger.dbg("quran.koplugin: header name matched but no surah id;",
                         "html head:", html and html:sub(1, 120) or tostring(html))
         end
     end
@@ -2601,7 +2911,7 @@ function Quran:onWordSelection(args)
             if m_surah then m_ayah = marker_cp - 0xF500 + 1 end
         end
         if m_surah and m_ayah then
-            logger.info("quran.koplugin: IndoPak marker -> ayah", m_surah, m_ayah)
+            logger.dbg("quran.koplugin: IndoPak marker -> ayah", m_surah, m_ayah)
             self._stashed_surah = m_surah
             self._stashed_surah_name = SURAH_NAMES[m_surah]
             self._stashed_qcf_ayah = m_ayah
@@ -2630,7 +2940,7 @@ function Quran:onWordSelection(args)
     if kind == "header" then
         local s = id_surah or self:_findSurahForPosition(args.pos0)
         if s and s >= 1 and s <= 114 then
-            logger.info("quran.koplugin: header number -> surah", s)
+            logger.dbg("quran.koplugin: header number -> surah", s)
             self._stashed_surah_glyph = s
         end
         return nil
@@ -3129,7 +3439,7 @@ function Quran:_detectAyahFromXPointer(pos0, pos1)
     if ok and html then
         local surah_str, ayah_str = html:match('ayah%-(%d+)%-(%d+)')
         if surah_str and ayah_str then
-            logger.info("QURAN: detect: ancestor match", surah_str, ayah_str)
+            logger.dbg("quran.koplugin: detect: ancestor match", surah_str, ayah_str)
             return tonumber(surah_str), tonumber(ayah_str)
         end
     end
@@ -3140,7 +3450,7 @@ function Quran:_detectAyahFromXPointer(pos0, pos1)
         return doc:getPageFromXPointer(pos0)
     end)
     if not ok2 or not pageno then
-        logger.info("QURAN: detect: could not get page")
+        logger.dbg("quran.koplugin: detect: could not get page")
         return nil, nil
     end
 
@@ -3153,7 +3463,7 @@ function Quran:_detectAyahFromXPointer(pos0, pos1)
             return doc:getPageXPointer(pageno + 1)
         end)
         if not ok3 or not ext_xp then
-            logger.info("QURAN: detect: could not get extended xpointer")
+            logger.dbg("quran.koplugin: detect: could not get extended xpointer")
             return nil, nil
         end
     end
@@ -3164,12 +3474,12 @@ function Quran:_detectAyahFromXPointer(pos0, pos1)
     if ok4 and ext_html then
         local surah_str, ayah_str = ext_html:match('ayah%-(%d+)%-(%d+)')
         if surah_str and ayah_str then
-            logger.info("QURAN: detect: extended match", surah_str, ayah_str)
+            logger.dbg("quran.koplugin: detect: extended match", surah_str, ayah_str)
             return tonumber(surah_str), tonumber(ayah_str)
         end
     end
 
-    logger.info("QURAN: detect: no ayah found")
+    logger.dbg("quran.koplugin: detect: no ayah found")
     return nil, nil
 end
 
@@ -3939,20 +4249,20 @@ function Quran:_setupQuranPopupButtons(dict_popup, buttons)
         })
 
         -- Volume/page-turn keys for surah navigation
-        dict_popup.onReadNextResult = function(self_dql)
+        dict_popup.onReadNextResult = ownKey("onReadNextResult", function(self_dql)
             local s = (self_dql._quran_overview_surah or 0) + 1
             if s <= 114 then
                 self:_lookupSurah(s, self_dql)
             end
             return true
-        end
-        dict_popup.onReadPrevResult = function(self_dql)
+        end)
+        dict_popup.onReadPrevResult = ownKey("onReadPrevResult", function(self_dql)
             local s = (self_dql._quran_overview_surah or 2) - 1
             if s >= 1 then
                 self:_lookupSurah(s, self_dql)
             end
             return true
-        end
+        end)
 
         return true  -- block VocabBuilder
     end
@@ -4076,14 +4386,14 @@ function Quran:_setupQuranPopupButtons(dict_popup, buttons)
     table.insert(buttons, row2)
 
     -- Override volume/page-turn keys for ayah navigation
-    dict_popup.onReadNextResult = function(self_dql)
+    dict_popup.onReadNextResult = ownKey("onReadNextResult", function(self_dql)
         self:_navigateAyahPopup(self_dql, 1)
         return true
-    end
-    dict_popup.onReadPrevResult = function(self_dql)
+    end)
+    dict_popup.onReadPrevResult = ownKey("onReadPrevResult", function(self_dql)
         self:_navigateAyahPopup(self_dql, -1)
         return true
-    end
+    end)
 
     -- Block VocabBuilder from adding its button
     return true
@@ -4784,8 +5094,7 @@ function Quran:_setupHeaderOverlay()
 
     local quran = self
     local orig_paintTo = self.ui.view.paintTo
-    self.ui.view.paintTo = function(view_self, bb, x, y)
-        orig_paintTo(view_self, bb, x, y)
+    local function drawOverlays(bb, x, y)
         if quran._header_overlay_enabled and quran._is_quran_book then
             quran:_drawHeaderOverlay(bb, x, y)
         end
@@ -4796,6 +5105,17 @@ function Quran:_setupHeaderOverlay()
                 marks.drawMarks(quran, bb, x, y)
             end
         end
+    end
+    -- KOReader's paint first, with all it was given and all it returns;
+    -- then the plugin's drawing over the page, under a protected call (the
+    -- guards, above the patches): KOReader paints with none of its own, so
+    -- an error in the header or the marks would end it at every paint.
+    local function thenOverlays(bb, x, y, ...)
+        ownPart("ReaderView.paintTo", drawOverlays, bb, x, y)
+        return ...
+    end
+    self.ui.view.paintTo = function(view_self, bb, x, y, ...)
+        return thenOverlays(bb, x, y, orig_paintTo(view_self, bb, x, y, ...))
     end
 end
 
