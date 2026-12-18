@@ -87,19 +87,11 @@ end
 -- inner screen directly (e.g. the word popup's Root button). opts:
 -- optional, forwarded too (the Quran home's, quran_browser.lua's show).
 function M.showBrowser(quran, land, opts)
-    -- D-R3-19: BOOKLESS (the FileManager instance — no document at
-    -- all) is welcome: browse/search/Library work without a book and
-    -- go-to routes through the preferred-book seam. Only a NON-Quran
-    -- BOOK refuses (gestures stay inert in other books).
-    local bookless = not (quran.ui and quran.ui.document)
-    if not quran._is_quran_book and not bookless then
-        local InfoMessage = require("ui/widget/infomessage")
-        UIManager:show(InfoMessage:new{
-            icon = "notice-warning",
-            text = _("The Quran Explorer is only available in a Quran book."),
-        })
-        return
-    end
+    -- The Explorer opens everywhere (since 2026-12-18): in a Quran book
+    -- of ours, over any other book and with no book at all (D-R3-19, the
+    -- FileManager instance). Browse, search and the Library need no book;
+    -- without a book of ours its first row and every go-to route through
+    -- the preferred-book seam (quran_browser.lua asks quran_book.lua).
     if quran._browser_mod == nil then
         local ok, mod = pcall(dofile, (quran.path or "") .. "/quran_browser.lua")
         quran._browser_mod = (ok and type(mod) == "table") and mod or false
@@ -1370,13 +1362,10 @@ function M._panelRegistry(quran)
 end
 
 function M.showQuickPanel(quran)
-    -- ⑤C: bookless (the FileManager instance) gets a launcher shape; only a
-    -- non-Quran BOOK refuses (inert there, like gestures).
-    local bookless = not (quran.ui and quran.ui.document)
-    if not quran._is_quran_book and not bookless then
-        notifyWarn(_("Quick panel is only available in a Quran book."))
-        return
-    end
+    -- ⑤C: with no Quran book of ours open (the FileManager instance, or
+    -- any other book, since 2026-12-18) the panel has a launcher shape:
+    -- "bookless" here means that, and no place is read from the open book.
+    local bookless = require("quran_book").noOursOpen(quran)
 
     local ctx = { bookless = bookless }
     local surah, ayah

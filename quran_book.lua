@@ -22,9 +22,15 @@ detection) and for Setup (quran_setup.lua, before and after loading):
    "indopak"). For a book without the tag the riwayah comes from the
    words of its description or title, as before, and the script is not
    known (nil).
-3. Is it a Quran book? One of ours, or any book whose subject or
-   description mentions the Quran: the plugin's broad rule, kept as it
-   is for now (main.lua adds books whose contents list juz entries).
+3. Does the plugin act in it? Only in a book of ours (since 2026-12-18):
+   the status bar's items, the header, the marks, a held number as an
+   ayah, "the last Quran book" and the popup fonts need a book whose
+   markup the plugin knows. main.lua's flag _is_quran_book is true for
+   a book of ours alone, and `oursOpen` / `noOursOpen` below are the two
+   questions every other module asks. Until then the flag followed a
+   broad rule (any book whose subject or description mentions the Quran,
+   or whose contents list juz entries); `describe` still reports that
+   rule's first half as `quran`, and nothing acts on it.
 
 Forks and Calibre (measured 2026-12-11 with Calibre 9.19.0 on a book of
 today, and the results read through KOReader's own engine):
@@ -131,8 +137,9 @@ function M.hasOurSubject(keywords)
     return false
 end
 
---- The plugin's broad rule: the subject or the description holds
--- "Quran" somewhere.
+--- The broad rule the plugin went by until 2026-12-18 (`describe` still
+-- reports it as `quran`; nothing acts on it): the subject or the
+-- description holds "Quran" somewhere.
 function M.mentionsQuran(keywords, description)
     return (type(keywords) == "string" and keywords:find("Quran", 1, true) ~= nil)
         or (type(description) == "string" and description:find("Quran", 1, true) ~= nil)
@@ -351,7 +358,9 @@ end
 --- The answer for the book open in a reader (KOReader's ReaderUI). The
 --- identifiers come from the document itself: KOReader's own copy of the
 --- metadata (`ui.doc_props`) leaves them out on both builds of 2026. The
---- package file is read only for a book with our subject line and no tag.
+--- package file is read only for a book with our subject line and no tag;
+--- when it could not be read there, the answer says so (`unread`): such a
+--- book is not known to be ours, and not known to be somebody else's.
 function M.ofOpenBook(ui)
     local doc = type(ui) == "table" and ui.document or nil
     local shown = type(ui) == "table" and type(ui.doc_props) == "table" and ui.doc_props or {}
@@ -364,12 +373,30 @@ function M.ofOpenBook(ui)
         identifiers = props.identifiers or shown.identifiers,
         keywords = props.keywords or shown.keywords,
     }
-    local pm
-    if not M.variantOf(own.identifiers) and M.hasOurSubject(own.keywords)
-        and type(doc) == "table" and type(doc.file) == "string" then
-        pm = M.packageMeta((M.readEpub(doc.file)))
+    local pm, asked
+    if not M.variantOf(own.identifiers) and M.hasOurSubject(own.keywords) then
+        asked = true
+        if type(doc) == "table" and type(doc.file) == "string" then
+            pm = M.packageMeta((M.readEpub(doc.file)))
+        end
     end
-    return M.describe(own, shown, pm)
+    local book = M.describe(own, shown, pm)
+    if asked and type(pm) ~= "table" then book.unread = true end
+    return book
+end
+
+--- Is a Quran book of ours open? quran: a plugin instance (main.lua sets
+--- its _is_quran_book when a book opens, from `ofOpenBook`: true for a
+--- book of ours alone). What needs an open Quran book asks this.
+function M.oursOpen(quran)
+    return type(quran) == "table" and quran._is_quran_book == true
+end
+
+--- Is no Quran book of ours open: another book, or none (the file
+--- browser)? The Explorer, the quick panel, Go to ayah and the home's card
+--- have one shape for both, and open the reader's Quran book from there.
+function M.noOursOpen(quran)
+    return not M.oursOpen(quran)
 end
 
 return M

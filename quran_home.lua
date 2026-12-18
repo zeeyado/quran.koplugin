@@ -2,10 +2,11 @@
 quran_home.lua: the Quran home. A full-screen window with four tabs at its
 foot (the maintainer chose this shape on 2026-12-10, from three prototypes
 tried in KOReader):
-  Read     the card, "Continue" (no book open: the last Quran book, where
-           the reader stopped, its progress) or "Back to the book" (in a
-           Quran book); under it up to six covers of the reader's other
-           Quran books, headed "Your Quran books" with "All N" to My books
+  Read     the card, "Continue" (no Quran book of ours open: the last
+           Quran book, where the reader stopped, its progress) or "Back
+           to the book" (in a Quran book of ours); under it up to six
+           covers of the reader's other Quran books, headed "Your Quran
+           books" with "All N" to My books
   Quran    Surahs, Juz, Go to ayah, Search
   Study    the Explorer's three groups
   Library  My books, Get books, Content & features, Library & assets, and
@@ -543,7 +544,9 @@ function Home:openBook(file)
     if ui and ui.document and ui.document.file == file then
         self:closeHome()
     elseif ui then
-        ui:switchDocument(file)
+        -- KOReader's switch, taken from its module (another plugin may put
+        -- a function of its own on the reader), as Go to ayah does
+        ReaderUI.switchDocument(ui, file)
     else
         ReaderUI:showReader(file)
     end
@@ -652,17 +655,10 @@ end
 -- ---------------------------------------------------------------------
 
 --- Show the home (main.lua: Quran:launch). One at a time: a home already
---- up is closed first.
+--- up is closed first. It opens in a Quran book of ours, over any other
+--- book and in the file browser (since 2026-12-18); over another book it
+--- is as in the file browser (the card: quran_home_data.lua, cardInfo).
 function M.show(quran)
-    -- in a book, a Quran book only: the home's doors open the Explorer, which
-    -- serves Quran books and the file browser
-    if quran.ui and quran.ui.document and not quran._is_quran_book then
-        local InfoMessage = require("ui/widget/infomessage")
-        UIManager:show(InfoMessage:new{
-            text = _("The Quran home opens in a Quran book or in the file browser."),
-        })
-        return nil
-    end
     local data = quran._homeDataModule and quran:_homeDataModule()
     if not data then return nil end
     local old = quran._home_window

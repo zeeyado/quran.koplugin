@@ -6340,8 +6340,13 @@ do
         package.preload["ui/widget/notification"] or function()
             return { new = function(_, o) return o end }
         end
+    -- (since 2026-12-18 the piece asks the plugin's rule about the lookup;
+    -- here the lookup is one the rule gives the plugin: ours-rule checks
+    -- the other answer)
     local pos_chunk = "local _ = function(s) return s end\n"
         .. "local UIManager = require('ui/uimanager')\n"
+        .. "local function quranChromeEligible() return true end\n"
+        .. "local self_dict, word\n"
         .. "return function(_active_quran, results)\n"
         .. extract("-- One-shot dictionary POSITIONER",
                    "local target = DictQuickLookup._quran_update_popup")
@@ -6364,7 +6369,10 @@ end
 -- scope the ring to ONE resource kind (◀▶ stays within tafsirs); an
 -- absent kind keeps the FULL ring (fallback, the positioner notifies)
 do
-    local part_chunk = "return function(_active_quran, results)\n"
+    -- (the rule's answer stood in, as for the positioner above)
+    local part_chunk = "local function quranChromeEligible() return true end\n"
+        .. "local self_dict, word\n"
+        .. "return function(_active_quran, results)\n"
         .. extract("-- ND-25 P1 KIND PARTITION",
                    "-- One-shot dictionary POSITIONER")
         .. "\nreturn results\nend\n"
@@ -10560,7 +10568,8 @@ end
 -- The panel's BOOKLESS shape (FileManager instance): a pure launcher —
 -- Open Quran book → / Search / Browser / Library & assets / More settings…,
 -- no chips, no book-scoped rows, no Close cell; the gear is still present. A
--- non-Quran BOOK refuses with the warn notice.
+-- book that is not ours gets the same launcher since 2026-12-18 (until then
+-- it refused with the warn notice).
 do
     local blset = {}
     local blq = {
@@ -10595,9 +10604,16 @@ do
     eq(pj:find("Minimal popups", 1, true), nil, "bl-panel: no display chips bookless")
     eq(pj:find("This surah", 1, true), nil, "bl-panel: no book-scoped rows bookless")
     eq(type(_shown.left_icon_tap_callback), "function", "bl-panel: gear present bookless too")
-    QA.showQuickPanel({ ui = { document = {} } })  -- a non-Quran BOOK
-    eq(_shown.icon, "notice-warning", "bl-panel: non-Quran book still refuses the panel")
-    eq(_shown.buttons, nil, "bl-panel: refusal shows a notice, not a dialog")
+    -- a book that is not ours: the same launcher, word for word
+    _shown = {}
+    QA.showQuickPanel({ ui = { document = {}, dictionary = {} }, _is_quran_book = false,
+        openBookAt = function() end, settings = blq.settings })
+    local ntexts = {}
+    for _i, r in ipairs(_shown.buttons or {}) do
+        for _j, b in ipairs(r) do table.insert(ntexts, b.text) end
+    end
+    eq(_shown.icon, nil, "bl-panel: a book that is not ours no longer refuses the panel (it did until 2026-12-18)")
+    eq(table.concat(ntexts, "|"), pj, "bl-panel: over a book that is not ours, the launcher's cells word for word")
 end
 
 -- plugin-menu-fixes (2026-12-11): a hold on every tile of the quick panel
@@ -13413,13 +13429,22 @@ do
             _detectQuranBook = DET._detectQuranBook,
         }
     end
-    local d1 = dinst({ keywords = "Quran" }, false)
-    eq(d1:_detectQuranBook(), true, "detect: our EPUB is recognised by its subject")
-    eq(d1._riwayah, "hafs", "detect: riwayah defaults to hafs")
+    -- Since 2026-12-18 only a book of ours counts: these stand-ins carry
+    -- the identity tag (until then the subject "Quran" alone was enough,
+    -- and the riwayah of d2 was read from its description).
+    local d1 = dinst({ keywords = "Quran",
+        identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" }, false)
+    eq(d1:_detectQuranBook(), true, "detect: our EPUB is recognised by its tag")
+    eq(d1._riwayah, "hafs", "detect: the riwayah of a Hafs book of ours is hafs")
     local d2 = dinst({ keywords = "Quran",
+        identifiers = "urn:quran-ebook:quran_warsh-uthmani_kfgqpc_flow_ar",
         description = "Riwayat Warsh 'an Nafi'" }, false)
-    eq(d2:_detectQuranBook(), true, "detect: a Warsh EPUB is recognised")
-    eq(d2._riwayah, "warsh", "detect: Warsh read from the description")
+    eq(d2:_detectQuranBook(), true, "detect: a Warsh EPUB of ours is recognised")
+    eq(d2._riwayah, "warsh", "detect: Warsh read from the tag")
+    local d1b = dinst({ keywords = "Quran" }, false)
+    eq(d1b:_detectQuranBook(), false,
+        "detect: the subject alone, with no tag and no package file to read, is not a book of ours (it was a Quran book until 2026-12-18)")
+    eq(d1b._our_book, nil, "detect: and nothing is kept about it (its package file could not be looked into)")
     local d3 = dinst({ keywords = "Quran; Original layout; Vector PDF" }, true)
     eq(d3:_detectQuranBook(), false,
         "detect: a PDF with Quran keywords is refused")
@@ -13428,11 +13453,12 @@ do
     eq(d4:_detectQuranBook(), false,
         "detect: a paged document is refused even when juz entries exist")
     local d5 = dinst({}, false, { 1, 22 })
-    eq(d5:_detectQuranBook(), true,
-        "detect: the juz-TOC fallback still works for reflowable books")
+    eq(d5:_detectQuranBook(), false,
+        "detect: juz entries in the contents make no Quran book of ours (the fallback went on 2026-12-18)")
     local d6 = dinst({ keywords = "Novel" }, false)
     eq(d6:_detectQuranBook(), false, "detect: an unrelated EPUB is not claimed")
-    local d7 = { ui = { doc_props = { keywords = "Quran" } },
+    local d7 = { ui = { doc_props = { keywords = "Quran",
+                     identifiers = "urn:quran-ebook:quran_hafs-uthmani_kfgqpc_flow_ar" } },
                  _getJuzTocPages = function() end,
                  _bookModule = function() return dofile(PLUGIN_DIR .. "/quran_book.lua") end,
                  _detectQuranBook = DET._detectQuranBook }
@@ -13445,8 +13471,10 @@ end
 -- (every book since 2026-11-11), or, for a book from before it, the
 -- subject line "Quran" and the publisher "quran-ebook" of its package
 -- file. The riwayah and the script come from the tag. "A Quran book"
--- keeps the broad rule. The detection cases here failed on the code from
--- before the module (main.lua knew no "ours" and no script).
+-- kept the broad rule until 2026-12-18; since then the plugin acts in a
+-- book of ours alone, and the cases below that expected the broad rule
+-- are turned round (each says so). The detection cases here failed on the
+-- code from before the module (main.lua knew no "ours" and no script).
 do
     local BK = dofile(PLUGIN_DIR .. "/quran_book.lua")
     local B = {}
@@ -13524,7 +13552,7 @@ do
     eq(BK.hasOurSubject("quran"), false, "book-ours: the exact spelling")
     eq(BK.hasOurSubject(nil), false, "book-ours: no subject")
     eq(BK.hasOurSubject({}), false, "book-ours: an odd type")
-    eq(BK.mentionsQuran("Quranic studies", nil), true, "book-broad: a subject that mentions the Quran makes a Quran book")
+    eq(BK.mentionsQuran("Quranic studies", nil), true, "book-broad: a subject that mentions the Quran (the broad rule, which nothing acts on since 2026-12-18)")
     eq(BK.mentionsQuran(nil, "A commentary on the Quran"), true, "book-broad: so does a description")
     eq(BK.mentionsQuran("Tafsir\nQuran", ""), true, "book-broad: one subject among several")
     eq(BK.mentionsQuran("Fiction", "A short test book."), false, "book-broad: a novel does not")
@@ -13704,12 +13732,12 @@ do
     -- other people's books
     package.loaded["ffi/archiver"] = B.book((B.V010:gsub("quran%-ebook</dc:publisher>", "Dar al-Kitab</dc:publisher>")))
     B.q = B.open({ keywords = "Quran", description = "The Noble Quran" })
-    eq(B.q:_detectQuranBook(), true, "detect-other: another publisher's book with the subject Quran is a Quran book (the broad rule)")
-    eq(B.q._our_book, false, "detect-other: but not one of ours")
+    eq(B.q:_detectQuranBook(), false, "detect-other: another publisher's book with the subject Quran is no Quran book for the plugin (it was one by the broad rule until 2026-12-18)")
+    eq(B.q._our_book, false, "detect-other: it is not one of ours")
     B.opens = 0
     B.q = B.open({ keywords = "Quranic studies", description = "An introduction" })
-    eq(B.q:_detectQuranBook(), true, "detect-other: a book with the subject Quranic studies is a Quran book, as before")
-    eq(B.q._our_book, false, "detect-other: and not one of ours")
+    eq(B.q:_detectQuranBook(), false, "detect-other: a book with the subject Quranic studies is no Quran book for the plugin (it was one until 2026-12-18)")
+    eq(B.q._our_book, false, "detect-other: it is not one of ours")
     eq(B.opens, 0, "detect-other: and its file is not looked into")
     B.q = B.open({ keywords = "Fiction", description = "A tale" })
     eq(B.q:_detectQuranBook(), false, "detect-other: a novel is not a Quran book")
@@ -13717,14 +13745,14 @@ do
     eq(B.opens, 0, "detect-other: nor looked into")
     package.loaded["ffi/archiver"] = { Reader = { new = function() error("not a zip") end } }
     B.q = B.open({ keywords = "Quran" })
-    eq(B.q:_detectQuranBook(), true, "detect-old: a file that cannot be read, with our subject, is a Quran book")
-    eq(B.q._our_book, false, "detect-old: not known to be ours")
+    eq(B.q:_detectQuranBook(), false, "detect-old: a file that cannot be read, with our subject, is left alone (a Quran book until 2026-12-18)")
+    eq(B.q._our_book, nil, "detect-old: not known to be ours, and not known to be somebody else's (false until 2026-12-18)")
     -- a book of our first release, v0.1.0: no tag, no subject, no
     -- publisher (its creator is "quran-ebook"); juz entries in its contents
     B.q = B.open({ authors = "quran-ebook" })
     B.q._getJuzTocPages = function() return { 1 } end
-    eq(B.q:_detectQuranBook(), true, "detect-old: a book known only by its juz entries (v0.1.0) is a Quran book, as before")
-    eq(B.q._our_book, false, "detect-old: but not ours any more (Setup leaves it alone)")
+    eq(B.q:_detectQuranBook(), false, "detect-old: a book known only by its juz entries (v0.1.0) is no Quran book for the plugin (it was one until 2026-12-18)")
+    eq(B.q._our_book, false, "detect-old: it is not ours (Setup leaves it alone)")
     -- KOReader's own copy of the metadata keeps no identifiers on either
     -- build of 2026; a document that cannot hand over its own is read by
     -- that copy, and a fault there changes nothing
@@ -13734,26 +13762,29 @@ do
     eq(B.q._our_book, true, "detect-tag: a copy that keeps the identifiers is read too")
     B.q.ui.document.getProps = function() error("engine gone") end
     eq(B.q:_detectQuranBook(), true, "detect-tag: a document that raises does not break the detection")
-    -- the broad rule stays the detection's for every book that is not
-    -- ours: compared with main.lua's own rule as it stood before the module
-    -- (e84c976, copied here word for word), on the samples of the guard's
-    -- agreement check until 2026-12-11 (the file cannot be read here, so
-    -- no sample is ours by its package)
+    -- Until 2026-12-18 the broad rule stayed the detection's for every
+    -- book that is not ours (main.lua's own rule from before the module,
+    -- e84c976, copied here word for word). Since then the same samples (of
+    -- the guard's agreement check until 2026-12-11; the file cannot be
+    -- read here, so no sample is ours by its package) all answer "not a
+    -- Quran book of ours", the three the old rule took included.
     function B.oldRule(props)
         local kw = props.keywords or ""
         local desc = props.description or ""
         if kw:find("Quran") or desc:find("Quran") then return true end
         return false
     end
-    B.same = {}
+    B.same, B.old_yes = {}, 0
     for _i, s in ipairs({ { "Quran", nil }, { nil, "Riwayat Warsh 'an Nafi', Quran" }, { "Fiction", "x" },
                           { nil, nil }, { "Quranic studies", "" }, { "quran", "" } }) do
         B.p = { keywords = s[1], description = s[2] }
-        if B.open(B.p):_detectQuranBook() ~= B.oldRule(B.p) then
+        if B.oldRule(B.p) then B.old_yes = B.old_yes + 1 end
+        if B.open(B.p):_detectQuranBook() ~= false then
             B.same[#B.same + 1] = tostring(s[1]) .. "/" .. tostring(s[2])
         end
     end
-    eq(table.concat(B.same, ", "), "", "detect-broad: for a book that is not ours the detection answers as main.lua's rule did")
+    eq(table.concat(B.same, ", "), "", "detect-broad: for a book that is not ours the detection answers no, whatever main.lua's old rule said")
+    eq(B.old_yes, 3, "detect-broad: (three of the six samples were Quran books by that rule)")
     package.loaded["ffi/archiver"] = B.keep
 
     -- TO-038, the identity-tag half: the tag read by KOReader's own engine
@@ -13850,7 +13881,9 @@ do
         -- the whole way: KOReader's engine opens the book, the detection
         -- reads what it hands over and looks inside the file
         if cre_ok then
-            for _i, c in ipairs({ { "other.epub", false, "another publisher's book is a Quran book and not ours" },
+            -- (until 2026-12-18 the first answer was "a Quran book" for
+            -- both; since then it is the second: ours or not)
+            for _i, c in ipairs({ { "other.epub", false, "another publisher's book is not ours, and no Quran book for the plugin" },
                                   { "ours.epub3", true, "a book of ours from before the tag named .epub3 is ours" } }) do
                 B.path = harness.tmp(c[1])
                 if exists(B.path) then
@@ -13858,7 +13891,7 @@ do
                     B.props = B.doc:loadDocument(B.path) and B.doc:getDocumentProps() or {}
                     B.doc:close()
                     B.q = B.open(B.props, nil, B.path)
-                    eq(tostring(B.q:_detectQuranBook()) .. "/" .. tostring(B.q._our_book), "true/" .. tostring(c[2]),
+                    eq(tostring(B.q:_detectQuranBook()) .. "/" .. tostring(B.q._our_book), tostring(c[2]) .. "/" .. tostring(c[2]),
                         "book-real: " .. c[3])
                 else
                     harness.skip("book-real: " .. c[1] .. " was not written")
@@ -18580,8 +18613,9 @@ do (function()
 end)() end
 
 -- plugin-home: the window's tabs and rows are one table, the one to change
--- when the tabs change; every row has its door; the home refuses a book
--- that is not a Quran book, and says where it opens
+-- when the tabs change; every row has its door; the home opens over a
+-- book that is not ours too (until 2026-12-18 it refused there, and said
+-- where it opens)
 do (function()
     local names = { "ffi/blitbuffer", "ui/widget/container/centercontainer", "ui/font",
         "ui/widget/container/framecontainer", "ui/geometry", "ui/gesturerange", "ui/widget/horizontalgroup",
@@ -18628,11 +18662,701 @@ do (function()
     eq(doors.my_books.right, "2", "home-window: My books says how many books")
     local keep_show, shown = UIM.show, nil
     UIM.show = function(_, w) shown = w end
-    eq(H.show({ ui = { document = {} }, _is_quran_book = false }), nil, "home-window: not over another book")
-    eq(shown and shown.text, "The Quran home opens in a Quran book or in the file browser.",
-        "home-window: it says where it opens")
+    local over = { ui = { document = {} }, _is_quran_book = false, _homeDataModule = function() return {} end }
+    local hw = H.show(over)
+    eq(hw ~= nil and shown == hw and hw.quran == over, true,
+        "home-window: it opens over a book that is not ours (until 2026-12-18: nothing, and a notice)")
+    eq(shown and shown.text, nil, "home-window: with no notice that it opens only in a Quran book")
+    eq(over._home_window == hw, true, "home-window: and it is the instance's one home, as in a Quran book")
     UIM.show = keep_show
     for _i, n in ipairs(names) do package.loaded[n] = keep[n] end
+end)() end
+
+-- 2026-12-18: what needs an open Quran book acts only in a book of ours
+-- (the identity tag, or the subject and publisher of our books from before
+-- it); the Explorer, the quick panel and Go to ayah open in any book and
+-- with none, in the shape they have without a book; a lookup the plugin
+-- itself starts over another book gets the plugin's popup treatment, a
+-- word the reader holds in that book never does. On the code before, a
+-- book with "Quran" in its subject or description and a book with juz
+-- entries in its contents counted as the reader's Quran book, and the
+-- three ways in refused every other book.
+do (function()
+    -- a call the code before may refuse or raise in: its results, or nil
+    local function try(fn, ...)
+        local ok, a, b, c = pcall(fn, ...)
+        if ok then return a, b, c end
+        return nil, "raised: " .. tostring(a)
+    end
+    local function mkset(store)
+        return {
+            isTrue = function(_, k) return store[k] == true end,
+            isFalse = function(_, k) return store[k] == false end,
+            nilOrTrue = function(_, k) return store[k] ~= false end,
+            readSetting = function(_, k) return store[k] end,
+            saveSetting = function(_, k, v) store[k] = v end,
+            delSetting = function(_, k) store[k] = nil end,
+            flush = function() end,
+        }
+    end
+
+    -- 1. one place says whether a Quran book of ours is open
+    local BK = dofile(PLUGIN_DIR .. "/quran_book.lua")
+    local has = type(BK.oursOpen) == "function" and type(BK.noOursOpen) == "function"
+    eq(has, true, "ours-open: quran_book.lua has the two questions")
+    eq(has and BK.oursOpen({ _is_quran_book = true, ui = { document = {} } }), true,
+        "ours-open: a book of ours is open")
+    eq(has and BK.oursOpen({ _is_quran_book = false, ui = { document = {} } }), false,
+        "ours-open: another book is open: not ours")
+    eq(has and BK.oursOpen({ ui = {} }), false, "ours-open: no book: not ours")
+    eq(has and BK.oursOpen(nil), false, "ours-open: no instance does not raise")
+    eq(has and BK.noOursOpen({ _is_quran_book = true, ui = { document = {} } }), false,
+        "ours-open: with a book of ours, \"no book of ours\" is false")
+    eq(has and BK.noOursOpen({ _is_quran_book = false, ui = { document = {} } }), true,
+        "ours-open: over another book, no book of ours is open")
+    eq(has and BK.noOursOpen({ ui = {} }), true, "ours-open: nor in the file browser")
+
+    -- 2. the detection (extracted live) answers "ours"
+    local DET = assert(loadstring("local logger = { dbg = function() end, info = function() end }\n"
+        .. "local Quran = {}\n"
+        .. extract("--- Detect whether the current book is a quran-ebook EPUB", "--- Warsh->Hafs alignment map")
+        .. "\nreturn Quran\n"))()
+    local OPF = '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        .. '<dc:identifier id="bookid">urn:uuid:d5111c45-aeb7-57a4-99af-c37921c8639a</dc:identifier>'
+        .. '<dc:title>t</dc:title><dc:subject>Quran</dc:subject>'
+        .. '<dc:publisher>quran-ebook</dc:publisher></metadata>'
+    local function archive(pkg)
+        local R = {}
+        R.__index = R
+        function R.new(cls) return setmetatable({ seen = {}, i = 0 }, cls) end
+        function R.open() return pkg ~= nil end
+        function R.iterate(self)
+            local files = { { "META-INF/container.xml", '<rootfile full-path="OEBPS/package.opf"/>' },
+                            { "OEBPS/package.opf", pkg } }
+            self.i = 0
+            return function()
+                self.i = self.i + 1
+                local f = files[self.i]
+                if not f then return nil end
+                self.seen[f[1]] = f[2]
+                return { path = f[1] }
+            end
+        end
+        function R.extractToMemory(self, p) return self.seen[p] end
+        function R.close() end
+        return { Reader = R }
+    end
+    local keep_arch = package.loaded["ffi/archiver"]
+    local juz_asked = 0
+    -- a plugin instance as Quran:init leaves it, with a book open
+    local function opened(props, pkg, juz)
+        package.loaded["ffi/archiver"] = archive(pkg)
+        local shown = {}
+        for k, val in pairs(props) do
+            if k ~= "identifiers" then shown[k] = val end
+        end
+        local inst = {
+            _riwayah = "hafs",
+            ui = { doc_props = shown,
+                   document = { file = "/books/b.epub", info = { has_pages = false },
+                                getProps = function() return props end } },
+            _getJuzTocPages = function() juz_asked = juz_asked + 1 return juz end,
+            _bookModule = function() return BK end,
+            _detectQuranBook = DET._detectQuranBook,
+        }
+        return inst, inst:_detectQuranBook()
+    end
+    local b, is = opened({ identifiers = "urn:uuid:a\nurn:quran-ebook:quran_warsh-uthmani_kfgqpc_flow_ar",
+        keywords = "Quran", description = "Continuous text" })
+    eq(tostring(is) .. "/" .. tostring(b._our_book) .. "/" .. tostring(b._riwayah) .. "/" .. tostring(b._script),
+        "true/true/warsh/uthmani", "ours-detect: a book with the identity tag is a Quran book of ours, its riwayah and script known")
+    b, is = opened({ identifiers = "urn:uuid:d5111c45-aeb7-57a4-99af-c37921c8639a", keywords = "Quran",
+        description = "Riwayat Warsh 'an Nafi', continuous text" }, OPF)
+    eq(tostring(is) .. "/" .. tostring(b._our_book) .. "/" .. tostring(b._riwayah), "true/true/warsh",
+        "ours-detect: a book of v0.10.0 is ours by the subject and publisher of its package file, its riwayah by its words")
+    b, is = opened({ keywords = "Quran", description = "The Noble Quran, riwayat Warsh" },
+        (OPF:gsub("quran%-ebook</dc:publisher>", "Dar al-Kitab</dc:publisher>")))
+    eq(is, false, "ours-detect: another publisher's Quran is not a Quran book for the plugin")
+    eq(b._our_book, false, "ours-detect: (it is not ours)")
+    eq(tostring(b._riwayah) .. "/" .. tostring(b._script) .. "/" .. tostring(b._variant), "hafs/nil/nil",
+        "ours-detect: and nothing is read from its description: the riwayah stays the plugin's default")
+    b, is = opened({ keywords = "Quranic studies", description = "An introduction to the Quran" })
+    eq(is, false, "ours-detect: a book about the Quran is not a Quran book for the plugin")
+    eq(b._our_book, false, "ours-detect: (nor ours)")
+    juz_asked = 0
+    b, is = opened({ authors = "quran-ebook" }, nil, { 1, 22, 42 })
+    eq(is, false, "ours-detect: a book with juz entries in its contents and no mark (v0.1.0) is not")
+    eq(juz_asked, 0, "ours-detect: the contents are not read to tell a Quran book")
+    eq(b._our_book, false, "ours-detect: (it is not ours)")
+    b, is = opened({ keywords = "Fiction", description = "A tale" }, nil, { 1, 2 })
+    eq(is, false, "ours-detect: a novel whose contents read like juz entries is not")
+    eq(b._our_book, false, "ours-detect: (nor ours)")
+    package.loaded["ffi/archiver"] = { Reader = { new = function() error("not a zip") end } }
+    b = { _riwayah = "hafs", ui = { doc_props = { keywords = "Quran" },
+            document = { file = "/books/b.epub", info = { has_pages = false },
+                         getProps = function() return { keywords = "Quran" } end } },
+        _getJuzTocPages = function() return { 1 } end, _bookModule = function() return BK end,
+        _detectQuranBook = DET._detectQuranBook }
+    eq(b:_detectQuranBook(), false,
+        "ours-detect: a book with our subject whose file cannot be read is not known to be ours: left alone")
+    eq(b._our_book, nil,
+        "ours-detect: and nothing is kept about it (not ours, not somebody else's): a failed read forgets no last Quran book")
+    package.loaded["ffi/archiver"] = keep_arch
+
+    -- 3. the popup treatment follows the lookup: the hooks and the patches,
+    -- live, against a fake KOReader (as the two blocks of the taps do)
+    local chunk = "local _ = function(s) return s end\n"
+        .. "local logger = { dbg = function() end, info = function() end, warn = function() end }\n"
+        .. "local DictQuickLookup, UIManager, Event = ...\n"
+        .. "local Quran = {}\n"
+        .. extract("local UTF8_CHAR = ", "-- Juz boundary data")
+        .. extract("--- Parse a dictionary lookup word", "-- ---------------------------------------------------------------------------")
+        .. extract("--- Strip the entry's own leading centered header", "--- Create a TXT ON/OFF toggle button")
+        .. assert(src:match("local function textModeButton.-\nend")) .. "\n"
+        .. extract("-- Active plugin instance for use inside monkeypatches", "-- Plugin methods")
+        .. extract("--- Register the word-popup buttons (KOReader", "--- Detect whether the current book is a quran-ebook EPUB")
+        .. extract("function Quran:supportsLanguage", "--- Standalone plugin settings menu")
+        .. extract("--- Open a FRESH ayah-keyed dictionary popup", "--- Common setup for all Quran custom popups.")
+        .. assert(src:match("local function setupQuranPopup.-\nend")) .. "\n"
+        .. assert(src:match("local function navButtons.-\nend")) .. "\n"
+        .. assert(src:match("local function scrollTopButton.-\nend")) .. "\n"
+        .. assert(src:match("local function scrollBottomButton.-\nend")) .. "\n"
+        .. extract("--- Build the custom button layout", "function Quran:onDictButtonsReady")
+        .. assert(src:match("function Quran:_filterWordResultsByPosition.-\nend"))
+        .. "\n" .. assert(src:match("function Quran:lookupQuranWord.-\nend"))
+        .. "\nreturn Quran, applyMonkeyPatches, quranChromeEligible\n"
+    local DQL = { init = function() end, update = function() end,
+        buildButtonLayout = function() return "stock" end }
+    -- a Quran word as the books write it (a QPC tanween at its end) and
+    -- as the dictionaries' headwords have it
+    local TW = "\216\185\217\132\217\133\217\151"
+    local TWN = "\216\185\217\132\217\133\217\139"
+    local HEAD = '<p style="text-align:center"><b>Al-Baqarah</b></p>'
+    local function resultsFor(word)
+        if word == TW or word == TWN then
+            return {
+                { dict = "w", word = word, is_html = true,
+                  definition = "<!-- ref:3:2:5 --> another place" },
+                { dict = "w", word = word, is_html = true,
+                  definition = "<!-- ref:2:255:3 --> x \194\183 root: \226\128\142\216\185-\217\132-\217\133</span>" },
+            }
+        end
+        return { { dict = "Tafsir", word = word, is_html = true, definition = HEAD .. "<p>body</p>" } }
+    end
+    local windows, looked, specs = {}, {}, {}
+    local current, hook_on = nil, true
+    local RD = {}
+    -- KOReader's window for a lookup: its buttons are built when it opens,
+    -- and its own layout asks every registered button whether it shows
+    RD.showDict = function(self_dict, word, results)
+        if not (results and results[1]) then return end
+        local win = { word = word, results = results, dict_index = 1, ui = { dictionary = self_dict },
+            dictionary = results[1].dict, changes = 0,
+            button_table = { getButtonById = function() end },
+            changeDictionary = function(self, i) self.dict_index = i; self.changes = self.changes + 1 end,
+            onClose = function() end }
+        win.layout = DQL.buildButtonLayout(win)
+        win.buttons = {}
+        if win.layout == "stock" then
+            for id, spec in pairs(specs[self_dict] or {}) do
+                win.buttons[id] = spec.show_func(win) and true or false
+            end
+        end
+        windows[#windows + 1] = win
+    end
+    -- KOReader's lookup: the word cleaned, then a coroutine of its own with
+    -- the language plugins' hook and the window
+    RD.onLookupWord = function(self_dict, word)
+        word = RD.cleanSelection(self_dict, word)
+        looked[#looked + 1] = word
+        local co = coroutine.create(function()
+            if hook_on and current then current:onWordLookup({ text = word }) end
+            self_dict:showDict(word, resultsFor(word))
+        end)
+        assert(coroutine.resume(co))
+    end
+    -- KOReader's cleanSelection, cut down: punctuation off both ends
+    RD.cleanSelection = function(_, t) return (t:gsub("^%p+", ""):gsub("%p+$", "")) end
+    local keep_rd = package.loaded["apps/reader/modules/readerdictionary"]
+    local keep_rl = package.loaded["apps/reader/modules/readerlink"]
+    package.loaded["apps/reader/modules/readerdictionary"] = RD
+    package.loaded["apps/reader/modules/readerlink"] = { onGotoLink = function() end }
+    local EV = { new = function(_, name, ...) return { name = name, args = { ... } } end }
+    local Q, apply, rule = assert(loadstring(chunk))(DQL, { show = function() end }, EV)
+    local html_reads = 0
+    -- a plugin instance: ours true (a book of ours), false (another book),
+    -- nil (no book: the file browser's instance)
+    local function instance(ours)
+        local dict = setmetatable({ dismissLookupInfo = function() end }, { __index = RD })
+        dict.addToDictButtons = function(self, spec)
+            specs[self] = specs[self] or {}
+            specs[self][spec.id] = spec
+        end
+        local inst = setmetatable({
+            _is_quran_book = ours,
+            _riwayah = "hafs",
+            settings = { nilOrTrue = function() return true end,
+                readSetting = function(_, _k, d) return d end },
+            ui = { dictionary = dict, highlight = {} },
+            _rootsModule = function() return QR end,
+            _popupButtonOn = function() return true end,
+            canReaderTafsir = function() return false end,
+            _ayahCounts = function() return { [2] = 286 } end,
+            _markerModule = function() return nil end,
+            _actionsModule = function() return nil end,
+            _findSurahForPosition = function() return 2, nil end,
+            _warshToHafs = function(_, _s, a) return a end,
+            _divertAyahAction = function() return false end,
+            _detectAyahFromXPointer = function() return 2, 255 end,
+        }, { __index = Q })
+        if ours ~= nil then
+            inst.ui.document = { getHTMLFromXPointers = function()
+                html_reads = html_reads + 1
+                return '<span class="ayah-number" id="_doc_fragment_3_ ayah-2-255">255</span>'
+            end }
+        end
+        -- KOReader's LookupWord event (a Quran word held in the plugin's window)
+        inst.ui.handleEvent = function(_, ev)
+            if ev.name == "LookupWord" then RD.onLookupWord(dict, ev.args[1]) end
+            return true
+        end
+        inst:_registerWordStudyDictButton()
+        return inst
+    end
+    -- the instance that is open now: its hooks are the ones KOReader calls
+    local function use(inst)
+        current = inst
+        apply(inst)
+    end
+    local holds = 0
+    local function hold(inst, text)
+        holds = holds + 1
+        inst.ui.highlight.selected_text = { text = text, pos0 = "p0." .. holds, pos1 = "p1." .. holds }
+        inst:onWordSelection({ text = text, pos0 = "p0." .. holds, pos1 = "p1." .. holds })
+        RD.onLookupWord(inst.ui.dictionary, text)
+        return windows[#windows]
+    end
+    local function ids(win)
+        local t = {}
+        if type(win.layout) == "table" then
+            for _i, row in ipairs(win.layout) do
+                for _j, btn in ipairs(row) do t[#t + 1] = btn.id end
+            end
+        end
+        return table.concat(t, ",")
+    end
+    local AYAH_IDS = "scroll_top,prev_ayah,text_mode,next_ayah,scroll_bottom,quran_explore,quran_more,close"
+    local WORD_ON = "true/true/true"
+    local function wordButtons(win)
+        return tostring(win.buttons.quran_word_a_root) .. "/" .. tostring(win.buttons.quran_word_b_occurrences)
+            .. "/" .. tostring(win.buttons.quran_word_c_grammar)
+    end
+
+    -- A: a book of ours, as before
+    local ours = instance(true)
+    use(ours)
+    local w = hold(ours, TW)
+    eq(looked[#looked], TWN, "ours-popup: a word held in a book of ours is looked up in the dictionaries' spelling")
+    eq(#w.results, 1, "ours-popup: its results keep the occurrence at the reader's place")
+    eq(w.layout == "stock" and wordButtons(w), WORD_ON, "ours-popup: KOReader's window with the plugin's three word buttons")
+    eq(w._quran_own, true, "ours-popup: the window is marked as one the plugin treats")
+    ours:openAyahPopup(2, 255)
+    w = windows[#windows]
+    eq(w.word .. "|" .. w.results[1].definition, "Al-Baqarah 255|<p>body</p>",
+        "ours-popup: an ayah's entry opened by the plugin loses its doubled header")
+    eq(ids(w), AYAH_IDS, "ours-popup: and has the plugin's buttons")
+
+    -- B: another book, and the reader holds something in it
+    local novel = instance(false)
+    use(novel)
+    w = hold(novel, TW)
+    eq(looked[#looked], TW, "ours-popup: a word held in another book is looked up as KOReader has it")
+    eq(#w.results, 2, "ours-popup: its results are KOReader's own, all of them")
+    eq(w.layout == "stock" and wordButtons(w), "false/false/false",
+        "ours-popup: KOReader's window, none of the plugin's buttons")
+    eq(w._quran_own, nil, "ours-popup: the window is not the plugin's")
+    html_reads = 0
+    w = hold(novel, "255")
+    eq(w.word .. "|" .. tostring(w.layout) .. "|" .. w.results[1].definition, "255|stock|" .. HEAD .. "<p>body</p>",
+        "ours-popup: a number held in another book is KOReader's own lookup, its entry untouched")
+    eq(html_reads, 0, "ours-popup: and the book is not read for an ayah's mark")
+    eq(novel:supportsLanguage("ar"), false, "ours-popup: another book is not the plugin's language, as before")
+
+    -- C: another book, and the plugin itself starts the lookup
+    local nwin = #windows
+    novel:openAyahPopup(2, 255)
+    w = windows[#windows]
+    eq(#windows, nwin + 1, "ours-popup: over another book the plugin's ayah lookup opens its window")
+    eq(w.results[1].definition, "<p>body</p>", "ours-popup: its entry loses the doubled header, as in a book of ours")
+    eq(ids(w), AYAH_IDS, "ours-popup: with the plugin's buttons")
+    eq(w._quran_popup, true, "ours-popup: as one of the plugin's popups (its height, its text mode)")
+    eq(w._quran_own, true, "ours-popup: and marked, for the Quran faces")
+    eq(DQL._quran_next_lookup, nil, "ours-popup: the lookup's flag is used up by its own window")
+    -- the step to the next ayah, in place
+    nwin = #windows
+    try(novel._lookupAyah, novel, 2, 256, w)
+    eq(#windows == nwin and w.changes, 1, "ours-popup: the step to the next ayah updates that window in place")
+    eq(w.word .. "|" .. w.results[1].definition, "Al-Baqarah 256|<p>body</p>",
+        "ours-popup: and the entry it brings loses its doubled header too")
+    -- a Quran word held in the plugin's own reading window
+    try(novel.lookupQuranWord, novel, { surah = 2, ayah = 255, word = 3, text = TW })
+    w = windows[#windows]
+    eq(looked[#looked], TWN, "ours-popup: a Quran word held in the plugin's window is looked up in the dictionaries' spelling")
+    eq(#w.results == 1 and w.results[1].definition:find("ref:2:255:3", 1, true) ~= nil, true,
+        "ours-popup: its results keep that occurrence")
+    eq(w.layout == "stock" and wordButtons(w), WORD_ON,
+        "ours-popup: its window has the plugin's three word buttons, after the word's own flag is used up")
+    eq(w._quran_own, true, "ours-popup: and is marked")
+    eq(DQL._quran_word_ref, nil, "ours-popup: (the word's flag is used up)")
+    -- the same word again, by KOReader itself (a word held inside that
+    -- window): no lookup of the plugin's
+    RD.onLookupWord(novel.ui.dictionary, TW)
+    w = windows[#windows]
+    eq(looked[#looked], TW, "ours-popup: KOReader's own lookup of the same word afterwards is KOReader's own")
+    eq(tostring(w._quran_own) .. "|" .. wordButtons(w), "nil|false/false/false",
+        "ours-popup: its window is not the plugin's: the flags were that one lookup's")
+    eq(DQL._quran_own_lookup, nil, "ours-popup: and no flag of the plugin's lookup is left set")
+    -- without the language hook (a KOReader that does not call it)
+    hook_on = false
+    novel:openAyahPopup(2, 255)
+    w = windows[#windows]
+    eq(ids(w), AYAH_IDS, "ours-popup: the plugin's lookup is its own without the language hook too")
+    hook_on = true
+    -- a hold right after: nothing of the plugin's lookup is left for it
+    w = hold(novel, "Al-Baqarah 255")
+    eq(tostring(w.layout) .. "|" .. tostring(w._quran_own) .. "|" .. w.results[1].definition,
+        "stock|nil|" .. HEAD .. "<p>body</p>",
+        "ours-popup: the same key held by the reader in that book is KOReader's own")
+
+    -- D: no book (the file browser), as before
+    local fm = instance(nil)
+    use(fm)
+    fm:openAyahPopup(2, 255)
+    w = windows[#windows]
+    eq(w.results[1].definition .. "|" .. ids(w), "<p>body</p>|" .. AYAH_IDS,
+        "ours-popup: with no book open the plugin's popup is as before")
+    RD.onLookupWord(fm.ui.dictionary, TW)
+    eq(looked[#looked], TWN, "ours-popup: and a Quran word looked up there is put into the dictionaries' spelling, as before")
+
+    -- the rule itself
+    use(novel)
+    local nd = novel.ui.dictionary
+    for _i, key in ipairs({ "_quran_suppress_next", "_quran_next_lookup", "_quran_update_popup",
+                            "_quran_word_ref", "_quran_own_lookup" }) do
+        DQL[key] = nil
+    end
+    eq(tostring(rule(ours)) .. tostring(rule(novel)) .. tostring(rule(fm)), "truefalsetrue",
+        "ours-rule: asked about the book alone: ours yes, another book no, no book yes")
+    eq(rule(novel, nd, "w"), false, "ours-rule: over another book, a lookup nobody flagged is not the plugin's")
+    DQL._quran_next_lookup = { dict = nd, word = "w" }
+    eq(rule(novel, nd, "w"), true, "ours-rule: a lookup the plugin flagged is")
+    eq(rule(novel, nd, "x"), false, "ours-rule: another word is not")
+    eq(rule(novel, fm.ui.dictionary, "w"), false, "ours-rule: nor the same word in another dictionary object")
+    eq(rule(novel), false, "ours-rule: and the book alone stays no while the flag is set")
+    local done = coroutine.create(function() end)
+    coroutine.resume(done)
+    DQL._quran_next_lookup = { dict = nd, word = "w", co = done }
+    eq(rule(novel, nd, "w"), false, "ours-rule: a flag of a lookup that has ended is nobody's")
+    -- a window shown on the main thread, outside any lookup's coroutine:
+    -- the fifth flag is not set there (bound to no lookup, it would fit
+    -- every later lookup of the same word)
+    DQL._quran_own_lookup = nil
+    DQL._quran_next_lookup = { dict = nd, word = "w" }
+    RD.showDict(nd, "w", { { dict = "Tafsir", word = "w", is_html = true, definition = "<p>x</p>" } })
+    eq(DQL._quran_own_lookup, nil,
+        "ours-rule: outside a lookup's coroutine the plugin's lookup leaves no note of its own behind")
+    DQL._quran_next_lookup, DQL._quran_own_lookup = nil, nil
+    -- the same where the main thread answers (the main thread, true), as on
+    -- a LuaJIT built with the habits of Lua 5.2 (GitHub's runner's)
+    do
+        local real_running = coroutine.running
+        local main_thread = coroutine.create(function() end)
+        rawset(coroutine, "running", function() return main_thread, true end)
+        DQL._quran_next_lookup = { dict = nd, word = "w" }
+        local ok_sd = pcall(RD.showDict, nd, "w", { { dict = "Tafsir", word = "w", is_html = true, definition = "<p>x</p>" } })
+        rawset(coroutine, "running", real_running)
+        eq(tostring(ok_sd) .. "|" .. tostring(DQL._quran_own_lookup), "true|nil",
+            "ours-rule: (the same where the main thread is named, as on a LuaJIT with the habits of Lua 5.2)")
+        DQL._quran_next_lookup, DQL._quran_own_lookup = nil, nil
+    end
+    -- a choice the plugin leaves for the window of its next lookup (the
+    -- dictionary to show first, the kind of entry) when that window never
+    -- opens (no results, a quick cancel): over another book KOReader's own
+    -- next lookup does not take it, the plugin's own next lookup does
+    do
+        local notices = {}
+        local keep_nt = package.loaded["ui/widget/notification"]
+        package.loaded["ui/widget/notification"] = { new = function(_, t) notices[#notices + 1] = t.text; return t end }
+        novel._dict_first_name, novel._dict_kind_scope = "Grammar", "grammar"
+        local kw = hold(novel, "Al-Baqarah 255")
+        eq(#notices .. "|" .. kw.results[1].dict .. "|" .. tostring(kw._quran_own), "0|Tafsir|nil",
+            "ours-rule: over another book a choice the plugin left for a window that never opened does not reach KOReader's own lookup")
+        eq(tostring(novel._dict_first_name) .. "|" .. tostring(novel._dict_kind_scope), "Grammar|grammar",
+            "ours-rule: (the choice waits for a lookup of the plugin's)")
+        novel:openAyahPopup(2, 255)
+        eq(#notices .. "|" .. tostring(novel._dict_first_name), "1|nil",
+            "ours-rule: the plugin's own next lookup there takes it (its notice: no entry in that dictionary)")
+        novel._dict_kind_scope = nil
+        package.loaded["ui/widget/notification"] = keep_nt
+    end
+    package.loaded["apps/reader/modules/readerdictionary"] = keep_rd
+    package.loaded["apps/reader/modules/readerlink"] = keep_rl
+
+    -- 4. the Quran faces in KOReader's popups
+    local psrc = io.open(PLUGIN_DIR .. "/quran_popupfont.lua"):read("*a")
+    local SCRIPTS = assert(loadstring(psrc:sub(psrc:find("-- [popup-font]", 1, true),
+        psrc:find("-- [/popup-font]", 1, true) - 1) .. "\nreturn SCRIPTS\n"))()
+    local PM = dofile(PLUGIN_DIR .. "/quran_popupfont.lua")
+    local fonts = { dir = "/ko/fonts", scripts = SCRIPTS, has_bold = {} }
+    local def = "<p>\216\167</p>"
+    local function entry(own)
+        return { is_html = true, definition = def, results = { { is_html = true, definition = def } },
+            dict_index = 1, _quran_own = own }
+    end
+    local keep_ru = package.loaded["apps/reader/readerui"]
+    local function reader(ours_flag)
+        package.loaded["apps/reader/readerui"] = { instance = ours_flag ~= nil
+            and { quran = { _is_quran_book = ours_flag, settings = mkset({}) } } or nil }
+    end
+    reader(true)
+    eq((PM.prepareDict(entry(), def, nil, nil, nil, fonts)) ~= nil, true,
+        "ours-font: in a book of ours a dictionary popup gets the faces")
+    reader(false)
+    eq((PM.prepareDict(entry(), def, nil, nil, nil, fonts)), nil,
+        "ours-font: over another book a popup of KOReader's own lookup gets none")
+    eq((PM.prepareDict(entry(true), def, nil, nil, nil, fonts)) ~= nil, true,
+        "ours-font: over another book a popup of the plugin's own lookup gets them")
+    eq(PM.prepare({ html = def }, nil, fonts), nil, "ours-font: a note popup of another book is left alone")
+    reader(nil)
+    eq((PM.prepareDict(entry(true), def, nil, nil, nil, fonts)), nil,
+        "ours-font: with no book open there is no reader to ask, as before")
+    package.loaded["apps/reader/readerui"] = keep_ru
+
+    -- 5. the ways in, over a book that is not ours: its contents read
+    -- "1. One", and nothing of the plugin's may read a place from them
+    local reads, went = 0, {}
+    local counts = {}
+    for i = 1, 114 do counts[i] = 200 end
+    local function other()
+        return {
+            _is_quran_book = false, _riwayah = "hafs",
+            ui = { document = { file = "/books/novel.epub", getCurrentPage = function() return 5 end },
+                   dictionary = { enabled_dict_names = {} },
+                   view = { footer = { percent_finished = 0.3 } } },
+            _findSurahForPage = function() reads = reads + 1 return 1 end,
+            _getCurrentJuz = function() reads = reads + 1 return 1 end,
+            bookAyahCount = function() return 7 end,
+            surahName = function(_, s) return "Surah" .. s end,
+            surahNameArabic = function(_, s) return "AR" .. s end,
+            _warshToHafs = function(_, _s, a) return a end,
+            _hafsToWarsh = function(_, _s, a) return a end,
+            _hafsCounts = function() return counts end,
+            juzBoundary = function() return 2, 142 end,
+            openBookAt = function(_, s, a) went[#went + 1] = tostring(s) .. ":" .. tostring(a) end,
+            openAyahPopup = function() end,
+            openSurahOverviewPopup = function() end,
+            settings = mkset({}),
+        }
+    end
+    local keep_shown, keep_count = _shown, _show_count
+    -- the Explorer
+    local nov = other()
+    local handed
+    nov._browser_mod = { show = function(_q, a) handed = a end }
+    try(QA.showBrowser, nov)
+    eq(handed == QA, true, "ours-ways: the Explorer opens over a book that is not ours")
+    local QB2 = dofile(PLUGIN_DIR .. "/quran_browser.lua")
+    nov = other()
+    reads = 0
+    _shown = nil
+    local browser
+    try(QB2.show, nov, QA, function(br) browser = br end)
+    eq(_shown and _shown.item_table and _shown.item_table[1].text, "Open Quran book",
+        "ours-ways: its first row offers the reader's Quran book, as in the file browser")
+    eq(reads, 0, "ours-ways: no place is read from that book for it")
+    went, reads = {}, 0
+    if browser then try(browser.gotoAyah, browser, 18, 10) end
+    eq(table.concat(went, ","), "18:10", "ours-ways: a jump to an ayah from there opens the reader's Quran book at it")
+    eq(reads, 0, "ours-ways: and reads nothing from the open book")
+    -- the quick panel
+    nov = other()
+    reads = 0
+    _shown = nil
+    try(QA.showQuickPanel, nov)
+    local cells = {}
+    for _i, r in ipairs(_shown and _shown.buttons or {}) do
+        for _j, btn in ipairs(r) do cells[#cells + 1] = btn.text end
+    end
+    local joined = table.concat(cells, "|")
+    eq(cells[1] and cells[1]:find("Open Quran book", 1, true), 1,
+        "ours-ways: the quick panel opens over a book that is not ours, \"Open Quran book\" first")
+    eq(#cells .. "/" .. tostring(joined:find("Library & assets", 1, true) ~= nil) .. "/"
+        .. tostring(joined:find("This surah", 1, true) == nil and joined:find("Header bar", 1, true) == nil),
+        "6/true/true", "ours-ways: in its shape without a book: six tiles, the Library, nothing of the open book")
+    eq(_shown and _shown.title, "Quran quick panel", "ours-ways: its title names no place")
+    eq(reads, 0, "ours-ways: and no place is read for it")
+    -- Go to ayah
+    nov = other()
+    reads = 0
+    local keep_cls, keep_show = QA._gotoDialogClass, UIM.show
+    local gspec
+    QA._gotoDialogClass = function() return { new = function(_, s) gspec = s return s end } end
+    UIM.show = function() end
+    try(QA.showGotoAyah, nov)
+    eq(gspec and (gspec.surah .. ":" .. gspec.ayah), "1:1", "ours-ways: Go to ayah starts at 1:1 over a book that is not ours")
+    went = {}
+    if gspec then gspec.callback(18, 10) end
+    eq(table.concat(went, ",") .. "/" .. reads, "18:10/0",
+        "ours-ways: Go opens the reader's Quran book at the ayah, with nothing read from the open book")
+    QA._gotoDialogClass, UIM.show = keep_cls, keep_show
+    _shown, _show_count = keep_shown, keep_count
+
+    -- the home's card: "Back to the book" only for a book of ours
+    local HD = dofile(PLUGIN_DIR .. "/quran_home_data.lua")
+    local keep_mods = { lfs = package.loaded["libs/libkoreader-lfs"], ds = package.loaded["docsettings"] }
+    package.loaded["libs/libkoreader-lfs"] = { attributes = function(p, what)
+        if what == "mode" and (p == "/b/q.epub" or p == "/books/novel.epub") then return "file" end
+    end }
+    package.loaded["docsettings"] = {
+        hasSidecarFile = function() return true end,
+        open = function() return { readSetting = function(_, key)
+            return ({ percent_finished = 0.43, last_xpointer = "/x/2" })[key]
+        end } end,
+    }
+    nov = other()
+    reads = 0
+    nov._assets_mod = {}
+    nov._actionsModule = function() return QA end
+    local info = try(HD.cardInfo, nov, {})
+    eq(info, nil, "ours-home: over a book that is not ours, with no Quran book known, there is no card of a book")
+    nov.settings:saveSetting("last_quran_book", "/b/q.epub")
+    reads = 0
+    info = try(HD.cardInfo, nov, {})
+    eq(info and (tostring(info.in_book) .. "|" .. tostring(info.file) .. "|" .. tostring(info.percent)),
+        "nil|/b/q.epub|0.43", "ours-home: with one known, the card is the reader's Quran book to continue, not the open book")
+    eq(reads, 0, "ours-home: and no place is read from the open book")
+    package.loaded["libs/libkoreader-lfs"], package.loaded["docsettings"] = keep_mods.lfs, keep_mods.ds
+
+    -- 6. Go to ayah from an open book: KOReader's switch of documents
+    local seam = assert(loadstring("local _ = function(s) return s end\nlocal Quran = {}\n"
+        .. extract("--- D-R3-19 bookless go-to seam", "--- Register status bar content")
+        .. "\nreturn Quran\n"))()
+    local ob_calls = {}
+    local RU = {}
+    RU.showReader = function(_, f) ob_calls[#ob_calls + 1] = "show " .. f end
+    RU.switchDocument = function(ui, f)
+        ob_calls[#ob_calls + 1] = "switch " .. f .. (ui == RU.instance and " from the open reader" or "")
+    end
+    keep_ru = package.loaded["apps/reader/readerui"]
+    package.loaded["apps/reader/readerui"] = RU
+    local keep_lfs = package.loaded["libs/libkoreader-lfs"]
+    package.loaded["libs/libkoreader-lfs"] = { attributes = function(p, what)
+        if what == "mode" and (p == "/books/quran.epub" or p == "/books/novel.epub") then return "file" end
+    end }
+    local set = { preferred_book = "/books/quran.epub" }
+    local go = { settings = mkset(set), openBookAt = seam.openBookAt, _is_quran_book = false,
+        _gotoAyahInBook = function(_, s, a) ob_calls[#ob_calls + 1] = "in place " .. s .. ":" .. a end,
+        ui = { document = { file = "/books/novel.epub" } } }
+    -- the open reader, with a function of another plugin's on the object
+    RU.instance = { document = go.ui.document,
+        switchDocument = function() ob_calls[#ob_calls + 1] = "the object's own function" end }
+    try(go.openBookAt, go, 18, 10)
+    eq(table.concat(ob_calls, ", "), "switch /books/quran.epub from the open reader",
+        "ours-goto: from an open book the reader's Quran book opens by KOReader's switch of documents, taken from its module")
+    eq(set.quran_pending_goto and (set.quran_pending_goto[1] .. ":" .. set.quran_pending_goto[2]), "18:10",
+        "ours-goto: the ayah waits for the book that opens")
+    ob_calls = {}
+    RU.instance, go.ui = nil, {}
+    try(go.openBookAt, go, 18, 10)
+    eq(table.concat(ob_calls, ", "), "show /books/quran.epub", "ours-goto: with no book open the reader opens, as before")
+    -- the reader's own choice of a book that is not ours, and it is open
+    ob_calls = {}
+    go.ui = { document = { file = "/books/quran.epub" } }
+    RU.instance = { document = go.ui.document }
+    try(go.openBookAt, go, 18, 10)
+    eq(table.concat(ob_calls, ", ") .. "/" .. tostring(set.quran_pending_goto), "/nil",
+        "ours-goto: when the chosen book is the open one and not ours, nothing opens again and no jump is left waiting")
+    go._is_quran_book = true
+    try(go.openBookAt, go, 18, 10)
+    eq(table.concat(ob_calls, ", "), "in place 18:10", "ours-goto: in an open book of ours the jump is made in place")
+    -- the home's card and shelf open a book the same way
+    do
+        local hsrc = io.open(PLUGIN_DIR .. "/quran_home.lua"):read("*a")
+        local HB = assert(loadstring("local Home = {}\n"
+            .. assert(hsrc:match("function Home:openBook%(file%).-\nend")) .. "\nreturn Home\n"))()
+        local home = { openBook = HB.openBook,
+            closeHome = function() ob_calls[#ob_calls + 1] = "home closed" end }
+        ob_calls = {}
+        RU.instance = { document = { file = "/books/novel.epub" },
+            switchDocument = function() ob_calls[#ob_calls + 1] = "the object's own function" end }
+        try(home.openBook, home, "/books/quran.epub")
+        eq(table.concat(ob_calls, ", "), "switch /books/quran.epub from the open reader",
+            "ours-goto: the home opens a book over another by KOReader's switch of documents, taken from its module")
+        ob_calls = {}
+        try(home.openBook, home, "/books/novel.epub")
+        eq(table.concat(ob_calls, ", "), "home closed", "ours-goto: the home's own open book: the home only closes, as before")
+        ob_calls = {}
+        RU.instance = nil
+        try(home.openBook, home, "/books/quran.epub")
+        eq(table.concat(ob_calls, ", "), "show /books/quran.epub",
+            "ours-goto: with no book open the home opens the reader, as before")
+    end
+    package.loaded["apps/reader/readerui"] = keep_ru
+    package.loaded["libs/libkoreader-lfs"] = keep_lfs
+
+    -- 7. when a book opens: only a book of ours becomes the last Quran
+    -- book, and a kept name that turns out not to be ours is let go
+    local RR = assert(loadstring("local logger = { dbg = function() end, info = function() end }\nlocal Quran = {}\n"
+        .. assert(src:match("function Quran:onReaderReady.-\nend")) .. "\nreturn Quran\n"))()
+    -- is_ours: true, false, or nil for a book whose metadata could not be read
+    local function ready(is_ours, file, store)
+        local did = {}
+        local inst = { settings = mkset(store), ui = { document = { file = file } },
+            _detectQuranBook = function(self)
+                self._our_book = is_ours
+                return is_ours == true
+            end,
+            _setupModule = function() return nil end,
+            _addFooterContent = function() did[#did + 1] = "status bar" end,
+            _setupHeaderOverlay = function() did[#did + 1] = "header" end,
+            _checkOldSidecar = function() did[#did + 1] = "restore offer" end,
+            _gotoAyahInBook = function() end,
+            onReaderReady = RR.onReaderReady }
+        inst:onReaderReady()
+        return table.concat(did, ", ")
+    end
+    local store = { last_quran_book = "/books/other.epub", quran_pending_goto = { 18, 10 } }
+    eq(ready(false, "/books/other.epub", store), "", "ours-ready: a book that is not ours gets no status bar items, no header, no offer")
+    eq(store.last_quran_book, nil, "ours-ready: a kept last Quran book that is this very book, and not ours, is let go")
+    eq(store.quran_pending_goto, nil, "ours-ready: a jump that waited is let go there, not carried out")
+    store = { last_quran_book = "/books/quran.epub" }
+    ready(false, "/books/novel.epub", store)
+    eq(store.last_quran_book, "/books/quran.epub", "ours-ready: another book that opens leaves the kept name alone")
+    ready(nil, "/books/quran.epub", store)
+    eq(store.last_quran_book, "/books/quran.epub",
+        "ours-ready: so does the kept book itself when its metadata could not be read this time")
+    store = {}
+    eq(ready(true, "/books/quran.epub", store), "status bar, header, restore offer", "ours-ready: a book of ours gets them, as before")
+    eq(store.last_quran_book, "/books/quran.epub", "ours-ready: and becomes the last Quran book")
+
+    -- 8. the gestures: the four that need an open Quran book stay silent
+    -- outside our books; the ways in answer everywhere
+    local EVS = assert(loadstring("local Quran = {}\n"
+        .. extract("function Quran:onQuranQuickPanel()", "function Quran:_closeStrayDialogs()")
+        .. "\nreturn Quran\n"))()
+    local asked = {}
+    local function note(name) return function() asked[#asked + 1] = name end end
+    local evq = setmetatable({ _is_quran_book = false, ui = { document = {} },
+        _actionsModule = function()
+            return { showQuickPanel = note("panel"), openAyahLookup = note("ayah lookup"),
+                openSurahOverview = note("overview"), toggleHeader = note("header"),
+                toggleJuzFooter = note("footer"), showBrowser = note("explorer"), showGotoAyah = note("goto") }
+        end,
+        _homeModule = function() return { show = note("home") } end }, { __index = EVS })
+    evq:onQuranAyahLookup(); evq:onQuranSurahOverview(); evq:onQuranToggleHeader(); evq:onQuranToggleJuzFooter()
+    eq(table.concat(asked, ", "), "", "ours-events: the four gestures that need an open Quran book do nothing in another book")
+    evq:onQuranHome(); evq:onQuranBrowser(); evq:onQuranQuickPanel(); evq:onQuranGotoAyah()
+    eq(table.concat(asked, ", "), "home, explorer, panel, goto", "ours-events: the home, the Explorer, the quick panel and Go to ayah answer there")
 end)() end
 
 -- The end of the checks. The summary, and the pass line when the run has

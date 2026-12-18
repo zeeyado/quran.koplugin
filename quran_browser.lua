@@ -291,12 +291,14 @@ end
 -- through actions.resolveAnchorPage (fragment-prefixed ids — plain
 -- "#ayah-…" never resolves in EPUBs).
 function Browser:gotoAyah(surah, ayah)
-    -- D-R3-19: bookless (FileManager entry) — route through the
+    -- D-R3-19: with no Quran book of ours open (the FileManager entry,
+    -- or any other book, since 2026-12-18) — route through the
     -- preferred-book seam. The ayah reaching here is effectively Hafs
-    -- (bookless riwayah conversion at the call sites is identity);
-    -- the pending jump re-converts on the OPENED book's instance.
+    -- (without a book of ours the riwayah conversion at the call sites
+    -- is identity); the pending jump re-converts on the OPENED book's
+    -- instance.
     local quran = self.quran
-    if not (quran.ui and quran.ui.document) then
+    if require("quran_book").noOursOpen(quran) then
         if quran.openBookAt then
             self:closeThen(function() quran:openBookAt(surah, ayah) end)()
         end
@@ -1074,11 +1076,11 @@ function Browser:buildRootItems()
     local items = {}
 
     -- Current position header item (resolved fresh each build).
-    -- D-R3-19: bookless (FileManager entry) the row becomes the
+    -- D-R3-19: with no Quran book of ours open (the FileManager entry,
+    -- or any other book, since 2026-12-18) the row becomes the
     -- preferred-book opener — everything else on the root works
-    -- without a book.
-    local doc = quran.ui and quran.ui.document
-    if doc then
+    -- without a book, and no place is read from a book that is not ours.
+    if require("quran_book").oursOpen(quran) then
         -- the label carries the visible RANGE (owner 2026-07-26 round
         -- 7: same as the surah page's "On this page:" row), Hafs
         -- numbers (D8) like every other browser label

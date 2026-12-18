@@ -1107,8 +1107,21 @@ end
 -- own lookup alone. A new hold lets all of them go, and a flag whose
 -- lookup has ended (a quick cancel, "No results found") is let go at the
 -- next lookup, so none waits for whatever comes next.
+-- A fifth, _quran_own_lookup, is set inside the lookup itself
+-- (keepOwnLookup): it says that the plugin started this lookup, to the
+-- lookup's end, after the others are used up.
 local LOOKUP_FLAGS = { "_quran_suppress_next", "_quran_next_lookup", "_quran_update_popup",
-    "_quran_word_ref" }
+    "_quran_word_ref", "_quran_own_lookup" }
+
+--- The coroutine of the lookup that runs now, or nil on the main thread.
+-- KOReader's LuaJIT answers nil there; a LuaJIT built with the habits of
+-- Lua 5.2 (the CI runner's) names the main thread and adds true, so the
+-- flags answer alike on both (as quran_assets.inCoroutine reads it).
+local function lookupCoroutine()
+    local co, is_main = coroutine.running()
+    if is_main then return nil end
+    return co
+end
 
 --- A flag for the lookup of `word` by `dictionary`. inside: the caller
 -- runs inside that lookup (a hook), the word is the lookup's own and the
@@ -1119,7 +1132,7 @@ local LOOKUP_FLAGS = { "_quran_suppress_next", "_quran_next_lookup", "_quran_upd
 local function lookupFlag(dictionary, word, inside, popup)
     local flag = { dict = dictionary, word = word, popup = popup }
     if inside then
-        flag.co = coroutine.running()
+        flag.co = lookupCoroutine()
     elseif type(word) == "string" then
         local w = normalizeQpcTanween(word)
         local ok_rd, RD = pcall(require, "apps/reader/modules/readerdictionary")
@@ -1139,7 +1152,7 @@ local function flagFits(flag, dictionary, word)
     if type(flag) ~= "table" or flag.dict ~= dictionary or flag.word ~= word then
         return false
     end
-    if flag.co ~= nil then return flag.co == coroutine.running() end
+    if flag.co ~= nil then return flag.co == lookupCoroutine() end
     return true
 end
 
@@ -1155,7 +1168,7 @@ local function tidyLookupFlags(all, dictionary, word)
                 DictQuickLookup[key] = nil
             elseif flag.co == nil and dictionary ~= nil
                 and flag.dict == dictionary and flag.word == word then
-                flag.co = coroutine.running()
+                flag.co = lookupCoroutine()
             end
         end
     end
@@ -1170,13 +1183,41 @@ local function resultsForWordRef(results, ref)
     return require("quran_dict").keepWord(results, ref)
 end
 
--- ⑤C popup chrome eligibility: a Quran BOOK, or NO book at all (the
+-- ⑤C popup chrome eligibility: where the plugin's popup treatment
+-- applies. In a Quran book of ours, and with NO book at all (the
 -- FileManager instance — browser rows and word-study surfaces open
--- Quran dict popups bookless). A non-Quran BOOK stays excluded: the
--- plugin is inert there.
-local function quranChromeEligible(quran)
-    return quran._is_quran_book == true
-        or not (quran.ui and quran.ui.document)
+-- Quran dict popups bookless). Over a book that is not ours the plugin
+-- is inert, except for a lookup the plugin itself started there (an
+-- ayah's entries, a surah's overview, a Quran word held in the plugin's
+-- own window): dictionary and word name the lookup a caller asks about,
+-- and the answer is yes when one of the lookup flags fits it. A caller
+-- that leaves them out asks about the book alone.
+local function quranChromeEligible(quran, dictionary, word)
+    if quran._is_quran_book == true or not (quran.ui and quran.ui.document) then
+        return true
+    end
+    if dictionary == nil then return false end
+    for _, key in ipairs(LOOKUP_FLAGS) do
+        if flagFits(DictQuickLookup[key], dictionary, word) then return true end
+    end
+    return false
+end
+
+--- The fifth lookup flag. Some flags of a lookup the plugin started are
+-- used up before its window's buttons are built (the word's place, the
+-- popup to update). While one of them still fits the lookup that is
+-- running, the showDict patch sets _quran_own_lookup for it, bound to its
+-- coroutine: it answers for this lookup alone, to its end. Only inside a
+-- lookup's coroutine (KOReader runs every lookup in one): made on the
+-- main thread, the note would outlive its lookup.
+local function keepOwnLookup(dictionary, word)
+    if lookupCoroutine() == nil then return end
+    for _, key in ipairs(LOOKUP_FLAGS) do
+        if key ~= "_quran_own_lookup" and flagFits(DictQuickLookup[key], dictionary, word) then
+            DictQuickLookup._quran_own_lookup = lookupFlag(dictionary, word, true)
+            return
+        end
+    end
 end
 
 local function applyMonkeyPatches(quran)
@@ -1327,7 +1368,8 @@ local function applyMonkeyPatches(quran)
                 return
             end
         end
-        if _active_quran and results and quranChromeEligible(_active_quran) then
+        keepOwnLookup(self_dict, word)  -- a lookup the plugin started stays its own to its end (⑤C)
+        if _active_quran and results and quranChromeEligible(_active_quran, self_dict, word) then
             -- Per-instance filtering needs a reading position — book only.
             if _active_quran._is_quran_book then
                 results = _active_quran:_filterWordResultsByPosition(results)
@@ -1383,7 +1425,11 @@ local function applyMonkeyPatches(quran)
         -- like the positioner below (bookless direct-opens need it
         -- too). Nothing matching the kind → FULL ring kept (the
         -- positioner's notification covers the missing-dict case).
-        if _active_quran and results and _active_quran._dict_kind_scope then
+        -- Only for a lookup the plugin's rule gives it (⑤C): over another
+        -- book a choice left by a lookup that showed no window never
+        -- reaches KOReader's own lookup there.
+        if _active_quran and results and _active_quran._dict_kind_scope
+                and quranChromeEligible(_active_quran, self_dict, word) then
             local want_kind = _active_quran._dict_kind_scope
             _active_quran._dict_kind_scope = nil
             local actions = _active_quran._actionsModule
@@ -1410,7 +1456,9 @@ local function applyMonkeyPatches(quran)
         -- instance's browser rows in Minimal-popups mode) need it too —
         -- inside the gate they landed on whatever dict sdcv ordered
         -- first (owner repro: I'rab opened Tazkirul Quran, 2026-07-18).
-        if _active_quran and results and _active_quran._dict_first_name then
+        -- Only for a lookup the plugin's rule gives it, as the kind above.
+        if _active_quran and results and _active_quran._dict_first_name
+                and quranChromeEligible(_active_quran, self_dict, word) then
             local want_dict = _active_quran._dict_first_name
             _active_quran._dict_first_name = nil
             local first, rest = {}, {}
@@ -1513,17 +1561,17 @@ local function applyMonkeyPatches(quran)
     -- press may not be resolved yet — it hooks onWordLookup instead, and
     -- the popup is suppressed at showDict time via _quran_suppress_next.)
     local orig_onLookupWord = ReaderDictionary.onLookupWord
-    local function quranLookupWord(word)
+    local function quranLookupWord(self_dict, word)
         -- Bookless too (⑤C): FileManager lookups of Quran words hit the
         -- QPC-encoded headwords; normalize is a no-op on other text.
-        if word and _active_quran and quranChromeEligible(_active_quran) then
+        if word and _active_quran and quranChromeEligible(_active_quran, self_dict, lookupFlag(self_dict, word).word) then
             word = normalizeQpcTanween(word)
         end
         return word
     end
     -- When the part fails, KOReader looks the word up as it was held.
     ReaderDictionary.onLookupWord = function(self_dict, word, ...)
-        local ok, normalized = ownPart("ReaderDictionary.onLookupWord", quranLookupWord, word)
+        local ok, normalized = ownPart("ReaderDictionary.onLookupWord", quranLookupWord, self_dict, word)
         if ok then word = normalized end
         return orig_onLookupWord(self_dict, word, ...)
     end
@@ -1539,7 +1587,7 @@ local function applyMonkeyPatches(quran)
         local orig_buildButtonLayout = DictQuickLookup.buildButtonLayout
         local function quranButtonLayout(self_dql)
             -- only where the plugin's windows belong (⑤C)
-            if _active_quran and quranChromeEligible(_active_quran) then
+            if _active_quran and quranChromeEligible(_active_quran, self_dql.ui and self_dql.ui.dictionary, self_dql.word) then
                 local rows = {}
                 if _active_quran:_setupQuranPopupButtons(self_dql, rows) then
                     return rows
@@ -1647,9 +1695,9 @@ function Quran:init()
     self._cached_jh_pageno = nil -- page number the juz/hizb cache is valid for
     self._cached_surah = nil     -- cached surah number for current page
     self._cached_surah_pg = nil  -- page number the surah cache is valid for
-    self._juz_toc_pages = nil    -- juz TOC entry -> page mapping (book-detection only)
-    self._is_quran_book = nil    -- true if the open book is a Quran book (_detectQuranBook)
-    self._our_book = nil         -- true if it is one of ours (quran_book.lua; set with the next three)
+    self._juz_toc_pages = nil    -- juz TOC entry -> page mapping (_getJuzTocPages; the detection read it until 2026-12-18)
+    self._is_quran_book = nil    -- true only if the open book is a Quran book of OURS (_detectQuranBook, quran_book.lua)
+    self._our_book = nil         -- the same answer once the metadata was read: true, false; nil = not read (Setup's rows read it)
     self._variant = nil          -- its variant id, from the identity tag (nil without the tag)
     self._riwayah = "hafs"       -- set by _detectQuranBook ("hafs"|"warsh"|...), from the tag or the description
     self._script = nil           -- set by _detectQuranBook ("uthmani"|"indopak"), nil when not known (no tag)
@@ -1736,7 +1784,7 @@ function Quran:_registerWordStudyDictButton()
     -- never reach the button pool; these only see word popups.
     -- ⑤C: bookless is eligible — the surfaces are browser-based.
     local function info(popup)
-        if not quranChromeEligible(quran) then return end
+        if not quranChromeEligible(quran, popup.ui and popup.ui.dictionary, popup.word) then return end
         if quran._popupButtonOn
                 and not quran:_popupButtonOn("wordstudy") then
             return
@@ -2165,10 +2213,16 @@ end
 -- What the book is, as quran_book.lua reads it: one of ours (the
 -- identity tag urn:quran-ebook:<variant id>, or the subject "Quran" and
 -- the publisher "quran-ebook" of our books from before the tag), with
--- its riwayah and script. The answer is whether it is a Quran book at
--- all, by the broad rule kept for now: ours, or "Quran" anywhere in its
--- subject or description, or juz entries in its contents. What more it
--- learns stays on the instance: _our_book, _variant, _riwayah, _script.
+-- its riwayah and script. The answer is whether it is a Quran book of
+-- OURS: what needs an open Quran book (the status bar's items, the
+-- header, the marks, a held number as an ayah, the last Quran book, the
+-- popup fonts) reads this plugin's own markup, so another publisher's
+-- Quran, a book about the Quran and a book that only lists juz in its
+-- contents are other books (until 2026-12-18 they counted, by a broad
+-- rule). What more it learns stays on the instance: _our_book for every
+-- book whose metadata was read; _variant, _riwayah and _script for a
+-- book of ours alone (over any other book they keep the values of
+-- Quran:init, as with no book).
 function Quran:_detectQuranBook()
     -- Paged documents (PDF, DjVu, comics) are refused for now. Every
     -- position helper in this plugin speaks crengine xpointers, so a PDF
@@ -2188,22 +2242,16 @@ function Quran:_detectQuranBook()
     if QB and not ok then
         logger.info("quran.koplugin: the book's metadata could not be read:", tostring(book))
     end
-    -- ours or not, once the metadata was read (nil: not read)
-    if ok and type(book) == "table" then self._our_book = book.ours == true end
-    if ok and type(book) == "table" and book.quran then
+    -- ours or not, once the metadata was read (nil: not read, also a book
+    -- with our subject whose package file could not be looked into)
+    if ok and type(book) == "table" and not book.unread then self._our_book = book.ours == true end
+    if ok and type(book) == "table" and book.ours == true then
         self._variant, self._riwayah, self._script = book.variant, book.riwayah, book.script
-        logger.info("quran.koplugin: a Quran book; ours:", book.by or "no", "variant:", tostring(book.variant),
+        logger.info("quran.koplugin: a Quran book of ours, by:", tostring(book.by), "variant:", tostring(book.variant),
             "riwayah:", book.riwayah, "script:", tostring(book.script))
         return true
     end
-    -- Fallback: juz entries in the contents (our first books had them and
-    -- no subject; another book with such entries counts too, for now)
-    local juz_pages = self:_getJuzTocPages()
-    if juz_pages then
-        logger.dbg("quran.koplugin: detected Quran book via juz TOC entries")
-        return true
-    end
-    logger.dbg("quran.koplugin: not a Quran book")
+    logger.dbg("quran.koplugin: not a Quran book of ours")
     return false
 end
 
@@ -2417,6 +2465,10 @@ end
 -- ayah. The pending jump rides plugin SETTINGS across the
 -- FileManager→Reader instance swap (a fresh plugin instance serves
 -- the opened book) and is consumed in onReaderReady, quran-book-gated.
+-- Since 2026-12-18 also from an open book that is not ours (the
+-- Explorer, the quick panel and Go to ayah open over any book): the
+-- reader goes over to the Quran book by KOReader's own switch of
+-- documents.
 function Quran:openBookAt(surah, hafs_ayah)
     local lfs = require("libs/libkoreader-lfs")
     local function isFile(f)
@@ -2435,6 +2487,19 @@ function Quran:openBookAt(surah, hafs_ayah)
         end)
         return
     end
+    -- That book is the open one already (the reader's own choice of a
+    -- book that is not ours, or a caller that did not look): nothing to
+    -- open, and no jump is left waiting for a later book. In a book of
+    -- ours the jump is made in place.
+    local open_doc = self.ui and self.ui.document
+    if open_doc and open_doc.file == file then
+        self.settings:delSetting("quran_pending_goto")
+        self.settings:flush()
+        if surah and self._is_quran_book and self._gotoAyahInBook then
+            self:_gotoAyahInBook(surah, hafs_ayah or 1)
+        end
+        return
+    end
     if surah then
         self.settings:saveSetting("quran_pending_goto",
             { surah, hafs_ayah or 1 })
@@ -2443,7 +2508,14 @@ function Quran:openBookAt(surah, hafs_ayah)
     end
     self.settings:flush()
     local ok, ReaderUI = pcall(require, "apps/reader/readerui")
-    if ok and ReaderUI and ReaderUI.showReader then
+    if not (ok and type(ReaderUI) == "table") then return end
+    -- From an open book: KOReader's switch of documents, the function of
+    -- its module (it closes the open book first; a second reader opened
+    -- over it is a fault KOReader logs). With no book open: the reader.
+    local reader = ReaderUI.instance
+    if reader and reader.document and ReaderUI.switchDocument then
+        ReaderUI.switchDocument(reader, file)
+    elseif ReaderUI.showReader then
         ReaderUI:showReader(file)
     end
 end
@@ -2667,6 +2739,16 @@ function Quran:onReaderReady()
     if self._is_quran_book and doc_file
         and self.settings:readSetting("last_quran_book") ~= doc_file then
         self.settings:saveSetting("last_quran_book", doc_file)
+        self.settings:flush()
+    end
+    -- A name kept from before 2026-12-18 can be a book that is not ours
+    -- (another publisher's Quran, a book that only lists juz in its
+    -- contents). When that very book opens and its metadata says it is
+    -- not ours, the name is let go: "Continue" and Go to ayah would
+    -- otherwise keep leading to a book the plugin does nothing in.
+    if self._our_book == false and not self._is_quran_book and doc_file
+        and self.settings:readSetting("last_quran_book") == doc_file then
+        self.settings:delSetting("last_quran_book")
         self.settings:flush()
     end
 
@@ -3566,7 +3648,7 @@ end
 -- dictionaries).
 function Quran:_maybeAddWordStudyButton(dict_popup, row)
     -- ⑤C: bookless is eligible — the surfaces are browser-based.
-    if not quranChromeEligible(self) then return end
+    if not quranChromeEligible(self, dict_popup.ui and dict_popup.ui.dictionary, dict_popup.word) then return end
     -- D-R3-2 ext: popup-layer knob (off via its settings toggle)
     if self._popupButtonOn and not self:_popupButtonOn("wordstudy") then return end
     local root, word_id = self:_popupWordInfo(dict_popup)
@@ -4166,7 +4248,8 @@ end
 -- @return true if this was a Quran popup and the buttons were replaced
 function Quran:_setupQuranPopupButtons(dict_popup, buttons)
     -- only where the plugin's windows belong (⑤C)
-    if not quranChromeEligible(self) then return end
+    if not quranChromeEligible(self, dict_popup.ui and dict_popup.ui.dictionary, dict_popup.word) then return end
+    dict_popup._quran_own = true  -- the plugin treats this window: the popup fonts read it (quran_popupfont.lua)
     -- Try parsing the lookup word first (works for prev/next navigation)
     local surah, ayah = parseQuranKey(dict_popup.word)
 
@@ -4937,10 +5020,13 @@ end
 
 --- Invalidate caches on page turn.
 -- v1.12 hub: gesture-assignable events (registered in quran_actions.lua).
--- Handlers gate on _is_quran_book so gestures are inert in other books.
+-- The four that need an open Quran book (ayah lookup, surah overview, the
+-- header and footer switches) gate on _is_quran_book, a book of ours, so
+-- they are inert in other books. The home, the Explorer, the quick panel
+-- and Go to ayah answer in any book and with none (since 2026-12-18).
 function Quran:onQuranQuickPanel()
-    -- ⑤C: bookless gets a real launcher shape now (the old honest
-    -- notice is gone) — showQuickPanel branches on book state itself.
+    -- ⑤C: with no Quran book of ours open the panel has a launcher shape
+    -- (showQuickPanel branches on the book's state itself).
     local mod = self:_actionsModule()
     if mod then mod.showQuickPanel(self) end
     return true

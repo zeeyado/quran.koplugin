@@ -1,7 +1,9 @@
 --[[--
 quran_popupfont.lua: the right fonts in KOReader's note popup and its
 dictionary popup, while a Quran book is open (2026-11-19; the dictionary
-popup 2026-11-20).
+popup 2026-11-20). Since 2026-12-18 that means a Quran book of ours; over
+any other book only a dictionary popup the plugin itself opened there (a
+tafsir entry, a word's entry, an overview) gets them.
 
 Why. KOReader draws its note popup with another engine than the book:
 MuPDF's HTML engine. (The footnote popup of a book, and the plugin's own
@@ -407,12 +409,18 @@ local function fontsFolder()
     return found or nil
 end
 
--- The plugin of the book that is open now, when it is a Quran book
-local function openQuranBook()
+-- The plugin of the book that is open now: when it is a Quran book of
+-- ours, or, over any other book, for a dictionary popup the plugin itself
+-- treats (popup._quran_own, set where the popup's buttons are built: the
+-- window of a lookup the plugin started there). With no book open there
+-- is no reader to ask, and nothing is done.
+local function openQuranBook(popup)
     local ok, ReaderUI = pcall(require, "apps/reader/readerui")
     local ui = ok and type(ReaderUI) == "table" and ReaderUI.instance or nil
     local quran = ui and ui.quran
-    if quran and quran._is_quran_book == true then return quran end
+    if not quran then return nil end
+    if quran._is_quran_book == true then return quran end
+    if type(popup) == "table" and popup._quran_own == true then return quran end
     return nil
 end
 
@@ -474,7 +482,7 @@ end
 --- there is nothing to do (the call then goes on exactly as it was)
 function M.prepareDict(popup, body, css, resdir, quran, fonts)
     if not dictEntryWanted(popup, body, resdir) then return nil end
-    quran = quran or openQuranBook()
+    quran = quran or openQuranBook(popup)
     if not quran or not M.isOn(quran) then return nil end
     fonts = fonts or fontsFolder()
     if not fonts then return nil end

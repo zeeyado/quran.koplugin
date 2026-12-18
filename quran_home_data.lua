@@ -7,8 +7,8 @@ what the plugin and KOReader keep. Nothing here asks the network.
                    settings (main.lua: onCloseDocument, onSaveSettings),
                    with its book, the book's riwayah and the numbering the
                    record holds; shown while it is still the book's place
-  the card         "Continue" (no Quran book open: the last Quran book) or
-                   "Back to the book" (in a Quran book)
+  the card         "Continue" (no Quran book of ours open: the last Quran
+                   book) or "Back to the book" (in a Quran book of ours)
   the shelf        the reader's other Quran books, from My books' list
   needs a look     books with an update (the kept book list) and packages
                    with an update (the package list, when this session
@@ -263,12 +263,14 @@ local function visiblePlace(quran)
 end
 
 --- What the card shows, or nil when no Quran book is known. In a Quran
---- book: that book and its place now. With no book open: the last Quran
---- book, its progress, and the kept place while it is still the book's.
+--- book of ours: that book and its place now. With no book of ours open
+--- (the file browser, or any other book): the last Quran book, its
+--- progress, and the kept place while it is still the book's. Nothing is
+--- read from an open book that is not ours.
 function M.cardInfo(quran, books)
     local ui = quran.ui
     local doc = ui and ui.document
-    if doc then
+    if doc and require("quran_book").oursOpen(quran) then
         local s, h1, h2 = visiblePlace(quran)
         local pct
         pcall(function()
